@@ -1,0 +1,354 @@
+diff --git a/debug_intersection.py b/debug_intersection.py
+new file mode 100644
+index 0000000000..9b0386e079
+--- /dev/null
++++ b/debug_intersection.py
+@@ -0,0 +1,14 @@
++from sympy import FiniteSet, ProductSet
++
++# Reproduce the issue from the PR description
++a = FiniteSet(1, 2)
++b = ProductSet(a, a)
++c = FiniteSet((1, 1), (1, 2), (2, 1), (2, 2))
++
++print("b =", b)
++print("c =", c)
++print("b.intersection(c) =", b.intersection(c))
++print("c.intersection(b) =", c.intersection(c))
++print("b.intersection(c) == b:", b.intersection(c) == b)
++print("type(b.intersection(c)):", type(b.intersection(c)))
++print("type(b):", type(b))
+diff --git a/edge_case_test.py b/edge_case_test.py
+new file mode 100644
+index 0000000000..86b7e21679
+--- /dev/null
++++ b/edge_case_test.py
+@@ -0,0 +1,28 @@
++from sympy import FiniteSet, ProductSet, S
++
++# Test edge cases
++print("=== Edge Case Tests ===")
++
++# Test with infinite sets (should not cause issues)
++try:
++    # This should not cause infinite loops
++    a = FiniteSet(1, 2)
++    b = ProductSet(a, S.Integers)  # Infinite ProductSet
++    c = FiniteSet((1, 1), (2, 2))
++    print("Infinite ProductSet test:")
++    print("b.is_subset(c):", b.is_subset(c))  # Should be False
++    print("c.is_subset(b):", c.is_subset(b))  # Should be True
++except Exception as e:
++    print("Error with infinite sets:", e)
++
++print()
++
++# Test with empty ProductSet
++try:
++    d = ProductSet(S.EmptySet, FiniteSet(1, 2))  # Empty ProductSet
++    e = FiniteSet()
++    print("Empty ProductSet test:")
++    print("d.is_subset(e):", d.is_subset(e))  # Should be True
++    print("e.is_subset(d):", e.is_subset(d))  # Should be True
++except Exception as e:
++    print("Error with empty ProductSet:", e)
+diff --git a/insert_method.py b/insert_method.py
+new file mode 100644
+index 0000000000..da8727a9fb
+--- /dev/null
++++ b/insert_method.py
+@@ -0,0 +1,59 @@
++import re
++
++# Read the file
++with open('sympy/sets/sets.py', 'r') as f:
++    content = f.read()
++
++# Find the ProductSet class and the is_finite_set method
++pattern = r'(class ProductSet\(Set\):.*?is_finite_set\(self\):(.*?)(\n\s*@property|\n\w))'
++
++# The method to insert
++method = '''
++    def _eval_is_subset(self, other):
++        # Check if other is a Set
++        if not isinstance(other, Set):
++            return None
++        
++        # For ProductSet, we need to check if all elements of this ProductSet
++        # are contained in the other set
++        # Since ProductSet can be infinite, we can't enumerate all elements
++        # Instead, we'll try to use the contains method
++        
++        # If the other set is finite, we can check all its elements
++        if other.is_finite_set and other.is_iterable:
++            # Check if all elements of self are in other
++            # But we can't enumerate all elements of self if it's infinite
++            # So we'll check if self is finite first
++            if self.is_finite_set and self.is_iterable:
++                return fuzzy_and(other._contains(e) for e in self)
++            else:
++                # self is infinite but other is finite, so self can't be a subset
++                return False
++        
++        # If self is finite, we can check all its elements
++        if self.is_finite_set and self.is_iterable:
++            return fuzzy_and(other._contains(e) for e in self)
++        
++        # Fall back to the default behavior
++        return None
++'''
++
++# Find the position to insert (after is_finite_set property)
++lines = content.split('\n')
++insert_line = None
++for i, line in enumerate(lines):
++    if 'def is_finite_set(self):' in line and 'ProductSet' in content.split('\n')[i-10:i]:
++        # Find the end of the property
++        for j in range(i, len(lines)):
++            if lines[j].strip() == '' and lines[j-1].strip() != '' and not lines[j-1].startswith(' '):
++                insert_line = j
++                break
++        break
++
++if insert_line is not None:
++    lines.insert(insert_line, method)
++    with open('sympy/sets/sets.py', 'w') as f:
++        f.write('\n'.join(lines))
++    print("Method inserted successfully")
++else:
++    print("Could not find insertion point")
+diff --git a/insert_method_correctly.py b/insert_method_correctly.py
+new file mode 100644
+index 0000000000..38cddbdb91
+--- /dev/null
++++ b/insert_method_correctly.py
+@@ -0,0 +1,60 @@
++# Read the file
++with open('sympy/sets/sets.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the line with "def __bool__(self):"
++bool_line = None
++for i, line in enumerate(lines):
++    if "def __bool__(self):" in line and "ProductSet" in "".join(lines[max(0, i-20):i]):
++        bool_line = i
++        break
++
++if bool_line is not None:
++    # Find the end of the __bool__ method
++    end_bool_line = bool_line + 1
++    while end_bool_line < len(lines) and (lines[end_bool_line].strip() == '' or lines[end_bool_line].startswith('    ')):
++        end_bool_line += 1
++    
++    # Insert our method after the __bool__ method
++    method_lines = [
++        "    def _eval_is_subset(self, other):\n",
++        "        # Check if other is a Set\n",
++        "        if not isinstance(other, Set):\n",
++        "            return None\n",
++        "        \n",
++        "        # For ProductSet, we need to check if all elements of this ProductSet\n",
++        "        # are contained in the other set\n",
++        "        # Since ProductSet can be infinite, we can't enumerate all elements\n",
++        "        # Instead, we'll try to use the contains method\n",
++        "        \n",
++        "        # If the other set is finite, we can check all its elements\n",
++        "        if other.is_finite_set and other.is_iterable:\n",
++        "            # Check if all elements of self are in other\n",
++        "            # But we can't enumerate all elements of self if it's infinite\n",
++        "            # So we'll check if self is finite first\n",
++        "            if self.is_finite_set and self.is_iterable:\n",
++        "                return fuzzy_and(other._contains(e) for e in self)\n",
++        "            else:\n",
++        "                # self is infinite but other is finite, so self can't be a subset\n",
++        "                return False\n",
++        "        \n",
++        "        # If self is finite, we can check all its elements\n",
++        "        if self.is_finite_set and self.is_iterable:\n",
++        "            return fuzzy_and(other._contains(e) for e in self)\n",
++        "        \n",
++        "        # Fall back to the default behavior\n",
++        "        return None\n",
++        "\n"
++    ]
++    
++    # Insert the method lines
++    for i, method_line in enumerate(method_lines):
++        lines.insert(end_bool_line + i, method_line)
++    
++    # Write the file back
++    with open('sympy/sets/sets.py', 'w') as f:
++        f.writelines(lines)
++    
++    print("Method inserted successfully")
++else:
++    print("Could not find __bool__ method in ProductSet")
+diff --git a/productset_patch.py b/productset_patch.py
+new file mode 100644
+index 0000000000..6901cdfa59
+--- /dev/null
++++ b/productset_patch.py
+@@ -0,0 +1,52 @@
++# Test our fix
++import sys
++sys.path.insert(0, '.')
++
++from sympy import FiniteSet, ProductSet
++from sympy.core.compatibility import is_sequence
++from sympy.core.logic import fuzzy_and, fuzzy_not
++from sympy.core.sympify import _sympify
++from sympy.sets.sets import Set
++
++# Monkey patch ProductSet with our _eval_is_subset method
++def _eval_is_subset_productset(self, other):
++    # Check if other is a Set
++    if not isinstance(other, Set):
++        return None
++    
++    # For ProductSet, we need to check if all elements of this ProductSet
++    # are contained in the other set
++    # Since ProductSet can be infinite, we can't enumerate all elements
++    # Instead, we'll try to use the contains method
++    
++    # If the other set is finite, we can check all its elements
++    if other.is_finite_set and other.is_iterable:
++        # Check if all elements of self are in other
++        # But we can't enumerate all elements of self if it's infinite
++        # So we'll check if self is finite first
++        if self.is_finite_set and self.is_iterable:
++            return fuzzy_and(other._contains(e) for e in self)
++        else:
++            # self is infinite but other is finite, so self can't be a subset
++            return False
++    
++    # If self is finite, we can check all its elements
++    if self.is_finite_set and self.is_iterable:
++        return fuzzy_and(other._contains(e) for e in self)
++    
++    # Fall back to the default behavior
++    return None
++
++# Apply the patch
++import sympy.sets.sets
++sympy.sets.sets.ProductSet._eval_is_subset = _eval_is_subset_productset
++
++# Test the fix
++a = FiniteSet(1, 2)
++b = ProductSet(a, a)
++c = FiniteSet((1, 1), (1, 2), (2, 1), (2, 2))
++
++print("b =", b)
++print("c =", c)
++print("b.is_subset(c):", b.is_subset(c))
++print("c.is_subset(b):", c.is_subset(b))
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..c3e36fd0e4
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,21 @@
++from sympy import FiniteSet, ProductSet
++
++# Reproduce the issue from the PR description
++a = FiniteSet(1, 2)
++b = ProductSet(a, a)
++c = FiniteSet((1, 1), (1, 2), (2, 1), (2, 2))
++
++print("b =", b)
++print("c =", c)
++print("b.intersection(c) == c.intersection(b):", b.intersection(c) == c.intersection(b))
++print("b.is_subset(c):", b.is_subset(c))
++print("c.is_subset(b):", c.is_subset(b))
++
++# Try to simplify equality
++try:
++    from sympy import Eq
++    print("Eq(b, c).simplify():", Eq(b, c).simplify())
++except Exception as e:
++    print("Error in Eq(b, c).simplify():", e)
++
++print("b.rewrite(FiniteSet):", b.rewrite(FiniteSet))
+diff --git a/sympy/sets/sets.py b/sympy/sets/sets.py
+index 3c4aa86e36..620a447305 100644
+--- a/sympy/sets/sets.py
++++ b/sympy/sets/sets.py
+@@ -865,6 +865,34 @@ def __len__(self):
+     def __bool__(self):
+         return all([bool(s) for s in self.sets])
+ 
++    def _eval_is_subset(self, other):
++        # Check if other is a Set
++        if not isinstance(other, Set):
++            return None
++        
++        # For ProductSet, we need to check if all elements of this ProductSet
++        # are contained in the other set
++        # Since ProductSet can be infinite, we can't enumerate all elements
++        # Instead, we'll try to use the contains method
++        
++        # If the other set is finite, we can check all its elements
++        if other.is_finite_set and other.is_iterable:
++            # Check if all elements of self are in other
++            # But we can't enumerate all elements of self if it's infinite
++            # So we'll check if self is finite first
++            if self.is_finite_set and self.is_iterable:
++                return fuzzy_and(other._contains(e) for e in self)
++            else:
++                # self is infinite but other is finite, so self can't be a subset
++                return False
++        
++        # If self is finite, we can check all its elements
++        if self.is_finite_set and self.is_iterable:
++            return fuzzy_and(other._contains(e) for e in self)
++        
++        # Fall back to the default behavior
++        return None
++
+ 
+ class Interval(Set, EvalfMixin):
+     """
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..6de9f59f98
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,39 @@
++from sympy import FiniteSet, ProductSet
++
++# Test case 1: Original issue
++print("=== Test Case 1: Original Issue ===")
++a = FiniteSet(1, 2)
++b = ProductSet(a, a)
++c = FiniteSet((1, 1), (1, 2), (2, 1), (2, 2))
++print("b =", b)
++print("c =", c)
++print("b.is_subset(c):", b.is_subset(c))
++print("c.is_subset(b):", c.is_subset(b))
++print("b == c:", b == c)
++print()
++
++# Test case 2: ProductSet is not a subset
++print("=== Test Case 2: ProductSet is not a subset ===")
++d = FiniteSet((1, 1), (1, 2))
++print("d =", d)
++print("b.is_subset(d):", b.is_subset(d))
++print("d.is_subset(b):", d.is_subset(b))
++print()
++
++# Test case 3: Empty sets
++print("=== Test Case 3: Empty sets ===")
++e = FiniteSet()
++print("e =", e)
++print("b.is_subset(e):", b.is_subset(e))
++print("e.is_subset(b):", e.is_subset(b))
++print()
++
++# Test case 4: Single element sets
++print("=== Test Case 4: Single element sets ===")
++f = FiniteSet(1)
++g = ProductSet(f, f)
++h = FiniteSet((1, 1))
++print("g =", g)
++print("h =", h)
++print("g.is_subset(h):", g.is_subset(h))
++print("h.is_subset(g):", h.is_subset(g))

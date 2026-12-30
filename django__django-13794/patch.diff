@@ -1,0 +1,227 @@
+diff --git a/django/template/defaultfilters.py b/django/template/defaultfilters.py
+index 1c844580c6..03c6f09c4d 100644
+--- a/django/template/defaultfilters.py
++++ b/django/template/defaultfilters.py
+@@ -678,7 +678,7 @@ def add(value, arg):
+         return int(value) + int(arg)
+     except (ValueError, TypeError):
+         try:
+-            return value + arg
++            return str(value) + str(arg)
+         except Exception:
+             return ''
+ 
+diff --git a/test_add_fix.py b/test_add_fix.py
+new file mode 100644
+index 0000000000..7655b63f7b
+--- /dev/null
++++ b/test_add_fix.py
+@@ -0,0 +1,48 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        USE_TZ=True,
++        USE_I18N=True,
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        }
++    )
++
++django.setup()
++
++from django.template.defaultfilters import add
++from django.utils.translation import gettext_lazy
++
++def test_add_with_lazy_string():
++    """Test that the add filter can concatenate strings with lazy strings."""
++    # Create a lazy string
++    lazy_text = gettext_lazy("lazy")
++    
++    # Test concatenating a regular string with a lazy string
++    result1 = add("string_", lazy_text)
++    print(f"add('string_', lazy_text) = '{result1}'")
++    assert result1 == "string_lazy", f"Expected 'string_lazy', got '{result1}'"
++    
++    # Test concatenating a lazy string with a regular string
++    result2 = add(lazy_text, "_string")
++    print(f"add(lazy_text, '_string') = '{result2}'")
++    assert result2 == "lazy_string", f"Expected 'lazy_string', got '{result2}'"
++    
++    print("All tests passed!")
++
++if __name__ == "__main__":
++    test_add_with_lazy_string()
+diff --git a/test_template_add_fix.py b/test_template_add_fix.py
+new file mode 100644
+index 0000000000..1fa43758ca
+--- /dev/null
++++ b/test_template_add_fix.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.template import Context, Template
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        USE_TZ=True,
++        USE_I18N=True,
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'APP_DIRS': True,
++            'OPTIONS': {
++                'context_processors': [
++                    'django.template.context_processors.debug',
++                    'django.template.context_processors.request',
++                    'django.contrib.auth.context_processors.auth',
++                    'django.contrib.messages.context_processors.messages',
++                ],
++            },
++        }],
++    )
++
++django.setup()
++
++from django.utils.translation import gettext_lazy
++
++def test_template_add_with_lazy_string():
++    """Test that the add filter works with lazy strings in templates."""
++    # Create a lazy string
++    lazy_text = gettext_lazy("lazy")
++    
++    # Create a template that uses the add filter with a lazy string
++    template = Template("{{ s|add:lazy_text }}")
++    context = Context({"s": "string_", "lazy_text": lazy_text})
++    result = template.render(context)
++    print(f"Template result: '{result}'")
++    assert result == "string_lazy", f"Expected 'string_lazy', got '{result}'"
++    
++    # Test the reverse case
++    template2 = Template("{{ lazy_text|add:s }}")
++    context2 = Context({"s": "_string", "lazy_text": lazy_text})
++    result2 = template2.render(context2)
++    print(f"Template result (reverse): '{result2}'")
++    assert result2 == "lazy_string", f"Expected 'lazy_string', got '{result2}'"
++    
++    print("All template tests passed!")
++
++if __name__ == "__main__":
++    test_template_add_with_lazy_string()
+diff --git a/tests/template_tests/filter_tests/test_add.py b/tests/template_tests/filter_tests/test_add.py
+index 0fcc661f4a..472c78e0ef 100644
+--- a/tests/template_tests/filter_tests/test_add.py
++++ b/tests/template_tests/filter_tests/test_add.py
+@@ -1,11 +1,11 @@
+ from datetime import date, timedelta
+ 
++from django.utils.translation import gettext_lazy
+ from django.template.defaultfilters import add
+ from django.test import SimpleTestCase
+ 
+ from ..utils import setup
+ 
+-
+ class AddTests(SimpleTestCase):
+     """
+     Tests for #11687 and #16676
+@@ -13,41 +13,70 @@ class AddTests(SimpleTestCase):
+ 
+     @setup({'add01': '{{ i|add:"5" }}'})
+     def test_add01(self):
++
+         output = self.engine.render_to_string('add01', {'i': 2000})
+         self.assertEqual(output, '2005')
+ 
+     @setup({'add02': '{{ i|add:"napis" }}'})
+     def test_add02(self):
++
+         output = self.engine.render_to_string('add02', {'i': 2000})
+         self.assertEqual(output, '')
+ 
+     @setup({'add03': '{{ i|add:16 }}'})
+     def test_add03(self):
++
+         output = self.engine.render_to_string('add03', {'i': 'not_an_int'})
+         self.assertEqual(output, '')
+ 
+     @setup({'add04': '{{ i|add:"16" }}'})
+     def test_add04(self):
++
+         output = self.engine.render_to_string('add04', {'i': 'not_an_int'})
+         self.assertEqual(output, 'not_an_int16')
+ 
+     @setup({'add05': '{{ l1|add:l2 }}'})
+     def test_add05(self):
++
+         output = self.engine.render_to_string('add05', {'l1': [1, 2], 'l2': [3, 4]})
+         self.assertEqual(output, '[1, 2, 3, 4]')
+ 
+     @setup({'add06': '{{ t1|add:t2 }}'})
+     def test_add06(self):
++
+         output = self.engine.render_to_string('add06', {'t1': (3, 4), 't2': (1, 2)})
+         self.assertEqual(output, '(3, 4, 1, 2)')
+ 
+     @setup({'add07': '{{ d|add:t }}'})
+     def test_add07(self):
++
++
+         output = self.engine.render_to_string('add07', {'d': date(2000, 1, 1), 't': timedelta(10)})
+         self.assertEqual(output, 'Jan. 11, 2000')
+ 
++    @setup({"add08": "{{ s|add:lazy_text }}"})
++    def test_add08(self):
++
++        lazy_text = gettext_lazy("lazy")
++        output = self.engine.render_to_string("add08", {"s": "string_", "lazy_text": lazy_text})
++        self.assertEqual(output, "string_lazy")
++
++    @setup({"add09": "{{ lazy_text|add:s }}"})
++    def test_add09(self):
++
++        lazy_text = gettext_lazy("lazy")
++        output = self.engine.render_to_string("add09", {"s": "_string", "lazy_text": lazy_text})
++        self.assertEqual(output, "lazy_string")
+ 
+ class FunctionTests(SimpleTestCase):
+ 
+     def test_add(self):
+-        self.assertEqual(add('1', '2'), 3)
++        self.assertEqual(add("1", "2"), 3)
++
++    def test_add_lazy_string(self):
++        from django.utils.translation import gettext_lazy
++        lazy_text = gettext_lazy("lazy")
++        self.assertEqual(add("string_", lazy_text), "string_lazy")
++        self.assertEqual(add(lazy_text, "_string"), "lazy_string")
++
++

@@ -1,0 +1,164 @@
+diff --git a/django/db/migrations/autodetector.py b/django/db/migrations/autodetector.py
+index 97977d72ef..bf9c2acd26 100644
+--- a/django/db/migrations/autodetector.py
++++ b/django/db/migrations/autodetector.py
+@@ -96,7 +96,7 @@ class MigrationAutodetector:
+         for name, field in sorted(fields.items()):
+             deconstruction = self.deep_deconstruct(field)
+             if field.remote_field and field.remote_field.model:
+-                del deconstruction[2]['to']
++                deconstruction[2].pop('to', None)
+             fields_def.append(deconstruction)
+         return fields_def
+ 
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..0bd364f90b
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,79 @@
++from django.db import models
++from django.db.migrations.autodetector import MigrationAutodetector
++from django.db.migrations.state import ModelState, ProjectState
++import django
++from django.conf import settings
++
++# Set up Django
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++class CustomFKField(models.ForeignKey):
++    def __init__(self, *args, **kwargs):
++        kwargs['to'] = 'testapp.HardcodedModel'
++        super().__init__(*args, **kwargs)
++    
++    def deconstruct(self):
++        name, path, args, kwargs = super().deconstruct()
++        del kwargs["to"]
++        return name, path, args, kwargs
++
++def test_normal_fk():
++    """Test that normal ForeignKey fields still work correctly."""
++    before = ProjectState()
++    before.add_model(ModelState('testapp', 'RelatedModel', []))
++    after = ProjectState()
++    after.add_model(ModelState('testapp', 'RelatedModel', []))
++    after.add_model(ModelState('testapp', 'TestModel', [
++        ('normal_fk', models.ForeignKey('testapp.RelatedModel', on_delete=models.CASCADE))
++    ]))
++    
++    try:
++        changes = MigrationAutodetector(before, after)._detect_changes()
++        print("SUCCESS: Normal FK field works correctly")
++        return True
++    except Exception as e:
++        print(f"FAILURE: Normal FK field failed: {e}")
++        return False
++
++def test_custom_fk():
++    """Test that custom ForeignKey fields with hardcoded 'to' work correctly."""
++    before = ProjectState()
++    before.add_model(ModelState('testapp', 'HardcodedModel', []))
++    after = ProjectState()
++    after.add_model(ModelState('testapp', 'HardcodedModel', []))
++    after.add_model(ModelState('testapp', 'TestModel', [
++        ('custom_fk', CustomFKField(on_delete=models.CASCADE))
++    ]))
++    
++    try:
++        changes = MigrationAutodetector(before, after)._detect_changes()
++        print("SUCCESS: Custom FK field with hardcoded 'to' works correctly")
++        return True
++    except Exception as e:
++        print(f"FAILURE: Custom FK field failed: {e}")
++        return False
++
++if __name__ == "__main__":
++    success1 = test_normal_fk()
++    success2 = test_custom_fk()
++    
++    if success1 and success2:
++        print("All tests passed!")
++    else:
++        exit(1)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..8cc8161b64
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,60 @@
++from django.db import models
++from django.db.migrations.autodetector import MigrationAutodetector
++from django.db.migrations.state import ModelState, ProjectState
++from django.test import TestCase
++
++class CustomFKField(models.ForeignKey):
++    def __init__(self, *args, **kwargs):
++        kwargs['to'] = 'testapp.HardcodedModel'
++        super().__init__(*args, **kwargs)
++    
++    def deconstruct(self):
++        name, path, args, kwargs = super().deconstruct()
++        del kwargs["to"]
++        return name, path, args, kwargs
++
++def test_reproduction():
++    """Test that reproduces the KeyError issue and verifies the fix."""
++    before = ProjectState()
++    before.add_model(ModelState('testapp', 'HardcodedModel', []))
++    after = ProjectState()
++    after.add_model(ModelState('testapp', 'HardcodedModel', []))
++    after.add_model(ModelState('testapp', 'TestModel', [('custom', CustomFKField(on_delete=models.CASCADE))]))
++    
++    # This should not raise a KeyError with our fix
++    try:
++        changes = MigrationAutodetector(before, after)._detect_changes()
++        print("SUCCESS: No KeyError raised - fix works!")
++        return True
++    except KeyError as e:
++        print(f"FAILURE: KeyError still raised: {e}")
++        return False
++
++if __name__ == "__main__":
++    # Set up Django
++    import os
++    import django
++    from django.conf import settings
++    
++    if not settings.configured:
++        settings.configure(
++            DEBUG=True,
++            DATABASES={
++                'default': {
++                    'ENGINE': 'django.db.backends.sqlite3',
++                    'NAME': ':memory:',
++                }
++            },
++            INSTALLED_APPS=[
++                'django.contrib.auth',
++                'django.contrib.contenttypes',
++            ],
++            USE_TZ=True,
++        )
++    
++    django.setup()
++    
++    # Run the test
++    success = test_reproduction()
++    if not success:
++        exit(1)

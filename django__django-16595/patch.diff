@@ -1,0 +1,616 @@
+diff --git a/django/db/migrations/operations/fields.py b/django/db/migrations/operations/fields.py
+index cd3aab43ad..b0749a01b8 100644
+--- a/django/db/migrations/operations/fields.py
++++ b/django/db/migrations/operations/fields.py
+@@ -67,6 +67,8 @@ class FieldOperation(Operation):
+         )
+ 
+     def reduce(self, operation, app_label):
++        if isinstance(operation, AlterField) and self.is_same_field_operation(operation):
++            return [operation]
+         return super().reduce(operation, app_label) or not operation.references_field(
+             self.model_name, self.name, app_label
+         )
+@@ -127,6 +129,8 @@ class AddField(FieldOperation):
+         return "%s_%s" % (self.model_name_lower, self.name_lower)
+ 
+     def reduce(self, operation, app_label):
++        if isinstance(operation, AlterField) and self.is_same_field_operation(operation):
++            return [operation]
+         if isinstance(operation, FieldOperation) and self.is_same_field_operation(
+             operation
+         ):
+@@ -185,6 +189,8 @@ class RemoveField(FieldOperation):
+         return "remove_%s_%s" % (self.model_name_lower, self.name_lower)
+ 
+     def reduce(self, operation, app_label):
++        if isinstance(operation, AlterField) and self.is_same_field_operation(operation):
++            return [operation]
+         from .models import DeleteModel
+ 
+         if (
+@@ -247,6 +253,8 @@ class AlterField(FieldOperation):
+         return "alter_%s_%s" % (self.model_name_lower, self.name_lower)
+ 
+     def reduce(self, operation, app_label):
++        if isinstance(operation, AlterField) and self.is_same_field_operation(operation):
++            return [operation]
+         if isinstance(operation, RemoveField) and self.is_same_field_operation(
+             operation
+         ):
+@@ -337,6 +345,8 @@ class RenameField(FieldOperation):
+         )
+ 
+     def reduce(self, operation, app_label):
++        if isinstance(operation, AlterField) and self.is_same_field_operation(operation):
++            return [operation]
+         if (
+             isinstance(operation, RenameField)
+             and self.is_same_model_operation(operation)
+diff --git a/django/db/migrations/operations/fields.py.bak b/django/db/migrations/operations/fields.py.bak
+new file mode 100644
+index 0000000000..cd3aab43ad
+--- /dev/null
++++ b/django/db/migrations/operations/fields.py.bak
+@@ -0,0 +1,357 @@
++from django.db.migrations.utils import field_references
++from django.db.models import NOT_PROVIDED
++from django.utils.functional import cached_property
++
++from .base import Operation
++
++
++class FieldOperation(Operation):
++    def __init__(self, model_name, name, field=None):
++        self.model_name = model_name
++        self.name = name
++        self.field = field
++
++    @cached_property
++    def model_name_lower(self):
++        return self.model_name.lower()
++
++    @cached_property
++    def name_lower(self):
++        return self.name.lower()
++
++    def is_same_model_operation(self, operation):
++        return self.model_name_lower == operation.model_name_lower
++
++    def is_same_field_operation(self, operation):
++        return (
++            self.is_same_model_operation(operation)
++            and self.name_lower == operation.name_lower
++        )
++
++    def references_model(self, name, app_label):
++        name_lower = name.lower()
++        if name_lower == self.model_name_lower:
++            return True
++        if self.field:
++            return bool(
++                field_references(
++                    (app_label, self.model_name_lower),
++                    self.field,
++                    (app_label, name_lower),
++                )
++            )
++        return False
++
++    def references_field(self, model_name, name, app_label):
++        model_name_lower = model_name.lower()
++        # Check if this operation locally references the field.
++        if model_name_lower == self.model_name_lower:
++            if name == self.name:
++                return True
++            elif (
++                self.field
++                and hasattr(self.field, "from_fields")
++                and name in self.field.from_fields
++            ):
++                return True
++        # Check if this operation remotely references the field.
++        if self.field is None:
++            return False
++        return bool(
++            field_references(
++                (app_label, self.model_name_lower),
++                self.field,
++                (app_label, model_name_lower),
++                name,
++            )
++        )
++
++    def reduce(self, operation, app_label):
++        return super().reduce(operation, app_label) or not operation.references_field(
++            self.model_name, self.name, app_label
++        )
++
++
++class AddField(FieldOperation):
++    """Add a field to a model."""
++
++    def __init__(self, model_name, name, field, preserve_default=True):
++        self.preserve_default = preserve_default
++        super().__init__(model_name, name, field)
++
++    def deconstruct(self):
++        kwargs = {
++            "model_name": self.model_name,
++            "name": self.name,
++            "field": self.field,
++        }
++        if self.preserve_default is not True:
++            kwargs["preserve_default"] = self.preserve_default
++        return (self.__class__.__name__, [], kwargs)
++
++    def state_forwards(self, app_label, state):
++        state.add_field(
++            app_label,
++            self.model_name_lower,
++            self.name,
++            self.field,
++            self.preserve_default,
++        )
++
++    def database_forwards(self, app_label, schema_editor, from_state, to_state):
++        to_model = to_state.apps.get_model(app_label, self.model_name)
++        if self.allow_migrate_model(schema_editor.connection.alias, to_model):
++            from_model = from_state.apps.get_model(app_label, self.model_name)
++            field = to_model._meta.get_field(self.name)
++            if not self.preserve_default:
++                field.default = self.field.default
++            schema_editor.add_field(
++                from_model,
++                field,
++            )
++            if not self.preserve_default:
++                field.default = NOT_PROVIDED
++
++    def database_backwards(self, app_label, schema_editor, from_state, to_state):
++        from_model = from_state.apps.get_model(app_label, self.model_name)
++        if self.allow_migrate_model(schema_editor.connection.alias, from_model):
++            schema_editor.remove_field(
++                from_model, from_model._meta.get_field(self.name)
++            )
++
++    def describe(self):
++        return "Add field %s to %s" % (self.name, self.model_name)
++
++    @property
++    def migration_name_fragment(self):
++        return "%s_%s" % (self.model_name_lower, self.name_lower)
++
++    def reduce(self, operation, app_label):
++        if isinstance(operation, FieldOperation) and self.is_same_field_operation(
++            operation
++        ):
++            if isinstance(operation, AlterField):
++                return [
++                    AddField(
++                        model_name=self.model_name,
++                        name=operation.name,
++                        field=operation.field,
++                    ),
++                ]
++            elif isinstance(operation, RemoveField):
++                return []
++            elif isinstance(operation, RenameField):
++                return [
++                    AddField(
++                        model_name=self.model_name,
++                        name=operation.new_name,
++                        field=self.field,
++                    ),
++                ]
++        return super().reduce(operation, app_label)
++
++
++class RemoveField(FieldOperation):
++    """Remove a field from a model."""
++
++    def deconstruct(self):
++        kwargs = {
++            "model_name": self.model_name,
++            "name": self.name,
++        }
++        return (self.__class__.__name__, [], kwargs)
++
++    def state_forwards(self, app_label, state):
++        state.remove_field(app_label, self.model_name_lower, self.name)
++
++    def database_forwards(self, app_label, schema_editor, from_state, to_state):
++        from_model = from_state.apps.get_model(app_label, self.model_name)
++        if self.allow_migrate_model(schema_editor.connection.alias, from_model):
++            schema_editor.remove_field(
++                from_model, from_model._meta.get_field(self.name)
++            )
++
++    def database_backwards(self, app_label, schema_editor, from_state, to_state):
++        to_model = to_state.apps.get_model(app_label, self.model_name)
++        if self.allow_migrate_model(schema_editor.connection.alias, to_model):
++            from_model = from_state.apps.get_model(app_label, self.model_name)
++            schema_editor.add_field(from_model, to_model._meta.get_field(self.name))
++
++    def describe(self):
++        return "Remove field %s from %s" % (self.name, self.model_name)
++
++    @property
++    def migration_name_fragment(self):
++        return "remove_%s_%s" % (self.model_name_lower, self.name_lower)
++
++    def reduce(self, operation, app_label):
++        from .models import DeleteModel
++
++        if (
++            isinstance(operation, DeleteModel)
++            and operation.name_lower == self.model_name_lower
++        ):
++            return [operation]
++        return super().reduce(operation, app_label)
++
++
++class AlterField(FieldOperation):
++    """
++    Alter a field's database column (e.g. null, max_length) to the provided
++    new field.
++    """
++
++    def __init__(self, model_name, name, field, preserve_default=True):
++        self.preserve_default = preserve_default
++        super().__init__(model_name, name, field)
++
++    def deconstruct(self):
++        kwargs = {
++            "model_name": self.model_name,
++            "name": self.name,
++            "field": self.field,
++        }
++        if self.preserve_default is not True:
++            kwargs["preserve_default"] = self.preserve_default
++        return (self.__class__.__name__, [], kwargs)
++
++    def state_forwards(self, app_label, state):
++        state.alter_field(
++            app_label,
++            self.model_name_lower,
++            self.name,
++            self.field,
++            self.preserve_default,
++        )
++
++    def database_forwards(self, app_label, schema_editor, from_state, to_state):
++        to_model = to_state.apps.get_model(app_label, self.model_name)
++        if self.allow_migrate_model(schema_editor.connection.alias, to_model):
++            from_model = from_state.apps.get_model(app_label, self.model_name)
++            from_field = from_model._meta.get_field(self.name)
++            to_field = to_model._meta.get_field(self.name)
++            if not self.preserve_default:
++                to_field.default = self.field.default
++            schema_editor.alter_field(from_model, from_field, to_field)
++            if not self.preserve_default:
++                to_field.default = NOT_PROVIDED
++
++    def database_backwards(self, app_label, schema_editor, from_state, to_state):
++        self.database_forwards(app_label, schema_editor, from_state, to_state)
++
++    def describe(self):
++        return "Alter field %s on %s" % (self.name, self.model_name)
++
++    @property
++    def migration_name_fragment(self):
++        return "alter_%s_%s" % (self.model_name_lower, self.name_lower)
++
++    def reduce(self, operation, app_label):
++        if isinstance(operation, RemoveField) and self.is_same_field_operation(
++            operation
++        ):
++            return [operation]
++        elif (
++            isinstance(operation, RenameField)
++            and self.is_same_field_operation(operation)
++            and self.field.db_column is None
++        ):
++            return [
++                operation,
++                AlterField(
++                    model_name=self.model_name,
++                    name=operation.new_name,
++                    field=self.field,
++                ),
++            ]
++        return super().reduce(operation, app_label)
++
++
++class RenameField(FieldOperation):
++    """Rename a field on the model. Might affect db_column too."""
++
++    def __init__(self, model_name, old_name, new_name):
++        self.old_name = old_name
++        self.new_name = new_name
++        super().__init__(model_name, old_name)
++
++    @cached_property
++    def old_name_lower(self):
++        return self.old_name.lower()
++
++    @cached_property
++    def new_name_lower(self):
++        return self.new_name.lower()
++
++    def deconstruct(self):
++        kwargs = {
++            "model_name": self.model_name,
++            "old_name": self.old_name,
++            "new_name": self.new_name,
++        }
++        return (self.__class__.__name__, [], kwargs)
++
++    def state_forwards(self, app_label, state):
++        state.rename_field(
++            app_label, self.model_name_lower, self.old_name, self.new_name
++        )
++
++    def database_forwards(self, app_label, schema_editor, from_state, to_state):
++        to_model = to_state.apps.get_model(app_label, self.model_name)
++        if self.allow_migrate_model(schema_editor.connection.alias, to_model):
++            from_model = from_state.apps.get_model(app_label, self.model_name)
++            schema_editor.alter_field(
++                from_model,
++                from_model._meta.get_field(self.old_name),
++                to_model._meta.get_field(self.new_name),
++            )
++
++    def database_backwards(self, app_label, schema_editor, from_state, to_state):
++        to_model = to_state.apps.get_model(app_label, self.model_name)
++        if self.allow_migrate_model(schema_editor.connection.alias, to_model):
++            from_model = from_state.apps.get_model(app_label, self.model_name)
++            schema_editor.alter_field(
++                from_model,
++                from_model._meta.get_field(self.new_name),
++                to_model._meta.get_field(self.old_name),
++            )
++
++    def describe(self):
++        return "Rename field %s on %s to %s" % (
++            self.old_name,
++            self.model_name,
++            self.new_name,
++        )
++
++    @property
++    def migration_name_fragment(self):
++        return "rename_%s_%s_%s" % (
++            self.old_name_lower,
++            self.model_name_lower,
++            self.new_name_lower,
++        )
++
++    def references_field(self, model_name, name, app_label):
++        return self.references_model(model_name, app_label) and (
++            name.lower() == self.old_name_lower or name.lower() == self.new_name_lower
++        )
++
++    def reduce(self, operation, app_label):
++        if (
++            isinstance(operation, RenameField)
++            and self.is_same_model_operation(operation)
++            and self.new_name_lower == operation.old_name_lower
++        ):
++            return [
++                RenameField(
++                    self.model_name,
++                    self.old_name,
++                    operation.new_name,
++                ),
++            ]
++        # Skip `FieldOperation.reduce` as we want to run `references_field`
++        # against self.old_name and self.new_name.
++        return super(FieldOperation, self).reduce(operation, app_label) or not (
++            operation.references_field(self.model_name, self.old_name, app_label)
++            or operation.references_field(self.model_name, self.new_name, app_label)
++        )
+diff --git a/test_existing_functionality.py b/test_existing_functionality.py
+new file mode 100644
+index 0000000000..c1c91170b6
+--- /dev/null
++++ b/test_existing_functionality.py
+@@ -0,0 +1,41 @@
++from django.db import models
++from django.db.migrations import optimizer, operations
++
++# Test that existing functionality still works
++opt = optimizer.MigrationOptimizer()
++
++# Test 1: AlterField + RemoveField (should absorb AlterField)
++print("Test 1: AlterField + RemoveField")
++operations_list = [
++    operations.AlterField("Foo", "age", models.IntegerField()),
++    operations.RemoveField("Foo", "age"),
++]
++result = opt.optimize(operations_list, "test")
++print(f"Input: {len(operations_list)} operations")
++print(f"Output: {len(result)} operations")
++print(f"Result type: {type(result[0]).__name__}")
++print()
++
++# Test 2: AlterField + RenameField (should optimize to RenameField + AlterField)
++print("Test 2: AlterField + RenameField")
++operations_list2 = [
++    operations.AlterField("Foo", "name", models.CharField(max_length=255)),
++    operations.RenameField("Foo", "name", "title"),
++]
++result2 = opt.optimize(operations_list2, "test")
++print(f"Input: {len(operations_list2)} operations")
++print(f"Output: {len(result2)} operations")
++print(f"Result types: {[type(op).__name__ for op in result2]}")
++print()
++
++# Test 3: Our new functionality - AlterField + AlterField (should reduce to last one)
++print("Test 3: AlterField + AlterField (our new functionality)")
++operations_list3 = [
++    operations.AlterField("Foo", "name", models.CharField(max_length=255)),
++    operations.AlterField("Foo", "name", models.CharField(max_length=128)),
++]
++result3 = opt.optimize(operations_list3, "test")
++print(f"Input: {len(operations_list3)} operations")
++print(f"Output: {len(result3)} operations")
++print(f"Result type: {type(result3[0]).__name__}")
++print(f"Result max_length: {result3[0].field.max_length}")
+diff --git a/test_optimizer.py b/test_optimizer.py
+new file mode 100644
+index 0000000000..b368d8bf08
+--- /dev/null
++++ b/test_optimizer.py
+@@ -0,0 +1,45 @@
++from django.db import models
++from django.db.migrations import optimizer, operations
++
++# Create test operations as described in the PR
++operations_list = [
++    operations.AddField(
++        model_name="book",
++        name="title",
++        field=models.CharField(max_length=256, null=True),
++    ),
++    operations.AlterField(
++        model_name="book",
++        name="title",
++        field=models.CharField(max_length=128, null=True),
++    ),
++    operations.AlterField(
++        model_name="book",
++        name="title",
++        field=models.CharField(max_length=128, null=True, help_text="help"),
++    ),
++    operations.AlterField(
++        model_name="book",
++        name="title",
++        field=models.CharField(max_length=128, null=True, help_text="help", default=None),
++    ),
++]
++
++# Test optimizer with all operations (should reduce to just AddField)
++opt = optimizer.MigrationOptimizer()
++result1 = opt.optimize(operations_list, "books")
++print("All operations:")
++print(f"Input: {len(operations_list)} operations")
++print(f"Output: {len(result1)} operations")
++for op in result1:
++    print(f"  {op}")
++
++print("\n" + "="*50 + "\n")
++
++# Test optimizer with only AlterField operations (should reduce to just the last one)
++result2 = opt.optimize(operations_list[1:], "books")
++print("Only AlterField operations:")
++print(f"Input: {len(operations_list[1:])} operations")
++print(f"Output: {len(result2)} operations")
++for op in result2:
++    print(f"  {op}")
+diff --git a/test_optimizer_comprehensive.py b/test_optimizer_comprehensive.py
+new file mode 100644
+index 0000000000..36417d2fab
+--- /dev/null
++++ b/test_optimizer_comprehensive.py
+@@ -0,0 +1,100 @@
++from django.db import models
++from django.db.migrations import optimizer, operations
++
++# Test 1: Basic case from PR description
++print("Test 1: Basic case from PR description")
++operations_list = [
++    operations.AddField(
++        model_name="book",
++        name="title",
++        field=models.CharField(max_length=256, null=True),
++    ),
++    operations.AlterField(
++        model_name="book",
++        name="title",
++        field=models.CharField(max_length=128, null=True),
++    ),
++    operations.AlterField(
++        model_name="book",
++        name="title",
++        field=models.CharField(max_length=128, null=True, help_text="help"),
++    ),
++    operations.AlterField(
++        model_name="book",
++        name="title",
++        field=models.CharField(max_length=128, null=True, help_text="help", default=None),
++    ),
++]
++
++opt = optimizer.MigrationOptimizer()
++result = opt.optimize(operations_list[1:], "books")
++print(f"Input: {len(operations_list[1:])} operations")
++print(f"Output: {len(result)} operations")
++print(f"Result: {result[0].field.max_length}, help_text='{getattr(result[0].field, 'help_text', None)}', default={getattr(result[0].field, 'default', 'NOT_SET')}")
++print()
++
++# Test 2: Different fields should not be reduced
++print("Test 2: Different fields should not be reduced")
++operations_list2 = [
++    operations.AlterField(
++        model_name="book",
++        name="title",
++        field=models.CharField(max_length=128, null=True),
++    ),
++    operations.AlterField(
++        model_name="book",
++        name="author",
++        field=models.CharField(max_length=128, null=True, help_text="help"),
++    ),
++]
++
++result2 = opt.optimize(operations_list2, "books")
++print(f"Input: {len(operations_list2)} operations")
++print(f"Output: {len(result2)} operations")
++print()
++
++# Test 3: Same field, different model should not be reduced
++print("Test 3: Same field, different model should not be reduced")
++operations_list3 = [
++    operations.AlterField(
++        model_name="book",
++        name="title",
++        field=models.CharField(max_length=128, null=True),
++    ),
++    operations.AlterField(
++        model_name="magazine",
++        name="title",
++        field=models.CharField(max_length=256, null=True, help_text="help"),
++    ),
++]
++
++result3 = opt.optimize(operations_list3, "books")
++print(f"Input: {len(operations_list3)} operations")
++print(f"Output: {len(result3)} operations")
++print()
++
++# Test 4: Mixed operations
++print("Test 4: Mixed operations")
++operations_list4 = [
++    operations.AlterField(
++        model_name="book",
++        name="title",
++        field=models.CharField(max_length=128, null=True),
++    ),
++    operations.AddField(
++        model_name="book",
++        name="author",
++        field=models.CharField(max_length=256, null=True),
++    ),
++    operations.AlterField(
++        model_name="book",
++        name="title",
++        field=models.CharField(max_length=256, null=True, help_text="help"),
++    ),
++]
++
++result4 = opt.optimize(operations_list4, "books")
++print(f"Input: {len(operations_list4)} operations")
++print(f"Output: {len(result4)} operations")
++for i, op in enumerate(result4):
++    print(f"  {i+1}. {type(op).__name__}")

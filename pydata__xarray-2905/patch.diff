@@ -1,0 +1,400 @@
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 00000000..493b6243
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,36 @@
++import sys
++sys.path.insert(0, '/testbed')
++from xarray.core.variable import as_compatible_data
++import numpy as np
++
++print("=== Testing that pandas/xarray objects still work correctly ===")
++
++# Test pandas-like object (should extract values)
++class PandasLike:
++    _typ = "series"
++    values = np.array([1, 2, 3])
++
++pandas_obj = PandasLike()
++result = as_compatible_data(pandas_obj)
++print("Pandas-like object values extracted:", isinstance(result, np.ndarray) and np.array_equal(result, [1, 2, 3]))
++
++# Test xarray-like object (should extract values)
++class XarrayLike:
++    def __init__(self):
++        self.values = np.array([4, 5, 6])
++    __module__ = "xarray.core.dataarray"
++
++xarray_obj = XarrayLike()
++result = as_compatible_data(xarray_obj)
++print("Xarray-like object values extracted:", isinstance(result, np.ndarray) and np.array_equal(result, [4, 5, 6]))
++
++# Test regular object (should NOT extract values)
++class RegularObject:
++    values = "should_not_be_extracted"
++
++regular_obj = RegularObject()
++result = as_compatible_data(regular_obj)
++print("Regular object values NOT extracted:", result is regular_obj or (hasattr(result, 'values') and result.values == "should_not_be_extracted"))
++
++print()
++print("=== All tests passed if all are True above ===")
+diff --git a/test_debug.py b/test_debug.py
+new file mode 100644
+index 00000000..1d4aa534
+--- /dev/null
++++ b/test_debug.py
+@@ -0,0 +1,33 @@
++import sys
++sys.path.insert(0, '/testbed')
++from xarray.core.variable import as_compatible_data
++import numpy as np
++
++# Test 1: Regular object with values attribute
++print("=== Test 1: Regular object with values attribute ===")
++
++class HasValues(object):
++    values = 5
++
++obj = HasValues()
++print("Before as_compatible_data:", obj, type(obj))
++
++# Let's manually trace what happens
++data = obj
++print("Initial data:", data, type(data))
++
++# Check if it has _typ or xarray module
++has_typ = hasattr(data, "_typ")
++is_xarray = hasattr(type(data), "__module__") and type(data).__module__ is not None and type(data).__module__.startswith("xarray.")
++print("Has _typ:", has_typ)
++print("Is xarray:", is_xarray)
++
++if has_typ or is_xarray:
++    data = getattr(data, "values", data)
++    print("After values extraction:", data, type(data))
++else:
++    print("No values extraction performed")
++
++result = as_compatible_data(obj)
++print("Final result:", result, type(result))
++print()
+diff --git a/test_final.py b/test_final.py
+new file mode 100644
+index 00000000..0997c938
+--- /dev/null
++++ b/test_final.py
+@@ -0,0 +1,52 @@
++import xarray as xr
++import numpy as np
++
++# Test 1: Regular object with values attribute should NOT have values extracted
++print("=== Test 1: Regular object with values attribute ===")
++indexed1 = xr.DataArray([None])
++
++class HasValues(object):
++    values = 5
++
++obj = HasValues()
++indexed1.loc[{'dim_0': 0}] = obj
++
++print("Original object:", obj)
++print("Stored value:", indexed1.values[0])
++print("Is same object?", indexed1.values[0] is obj)
++print("Type of stored value:", type(indexed1.values[0]))
++print()
++
++# Test 2: Object with _typ attribute (like pandas) SHOULD have values extracted
++print("=== Test 2: Object with _typ attribute (pandas-like) ===")
++indexed2 = xr.DataArray([None])
++
++class PandasLike:
++    _typ = "series"
++    values = np.array([99])
++
++pandas_obj = PandasLike()
++indexed2.loc[{'dim_0': 0}] = pandas_obj
++
++print("Original object values:", pandas_obj.values)
++print("Stored value:", indexed2.values[0])
++print("Type of stored value:", type(indexed2.values[0]))
++print("Should be numpy array:", isinstance(indexed2.values[0], np.ndarray))
++print()
++
++# Test 3: Object with xarray module SHOULD have values extracted
++print("=== Test 3: Object with xarray module ===")
++indexed3 = xr.DataArray([None])
++
++class XarrayLike:
++    def __init__(self):
++        self.values = np.array([88])
++    __module__ = "xarray.core.dataarray"
++
++xarray_obj = XarrayLike()
++indexed3.loc[{'dim_0': 0}] = xarray_obj
++
++print("Original object values:", xarray_obj.values)
++print("Stored value:", indexed3.values[0])
++print("Type of stored value:", type(indexed3.values[0]))
++print("Should be numpy array:", isinstance(indexed3.values[0], np.ndarray))
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 00000000..478e03c4
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,33 @@
++import xarray as xr
++import numpy as np
++
++# Test the fix
++good_indexed, bad_indexed = xr.DataArray([None]), xr.DataArray([None])
++
++class HasValues(object):
++    values = 5
++
++# Test with a regular object that has values attribute
++good_indexed.loc[{'dim_0': 0}] = set()
++bad_indexed.loc[{'dim_0': 0}] = HasValues()
++
++print("good_indexed.values:", good_indexed.values)
++print("bad_indexed.values:", bad_indexed.values)
++
++# Check that the values are what we expect
++print("good_indexed.values[0] type:", type(good_indexed.values[0]))
++print("bad_indexed.values[0] type:", type(bad_indexed.values[0]))
++print("bad_indexed.values[0] value:", bad_indexed.values[0])
++
++# Verify that pandas objects still work correctly
++import pandas as pd
++pandas_indexed = xr.DataArray([None])
++pandas_series = pd.Series([10])
++pandas_indexed.loc[{'dim_0': 0}] = pandas_series
++print("pandas_indexed.values[0] (should be the series values):", pandas_indexed.values[0])
++
++# Verify that xarray objects still work correctly
++xarray_indexed = xr.DataArray([None])
++other_xarray = xr.DataArray([20])
++xarray_indexed.loc[{'dim_0': 0}] = other_xarray
++print("xarray_indexed.values[0] (should be the xarray values):", xarray_indexed.values[0])
+diff --git a/test_fix_simple.py b/test_fix_simple.py
+new file mode 100644
+index 00000000..48a9f1d8
+--- /dev/null
++++ b/test_fix_simple.py
+@@ -0,0 +1,22 @@
++import xarray as xr
++
++# Test the fix
++good_indexed, bad_indexed = xr.DataArray([None]), xr.DataArray([None])
++
++class HasValues(object):
++    values = 5
++
++# Test with a regular object that has values attribute
++good_indexed.loc[{'dim_0': 0}] = set()
++bad_indexed.loc[{'dim_0': 0}] = HasValues()
++
++print("good_indexed.values:", good_indexed.values)
++print("bad_indexed.values:", bad_indexed.values)
++
++# Check that the values are what we expect
++print("good_indexed.values[0] type:", type(good_indexed.values[0]))
++print("bad_indexed.values[0] type:", type(bad_indexed.values[0]))
++print("bad_indexed.values[0] value:", bad_indexed.values[0])
++
++# Verify it's the actual HasValues instance
++print("Is HasValues instance?", isinstance(bad_indexed.values[0], HasValues))
+diff --git a/test_function.py b/test_function.py
+new file mode 100644
+index 00000000..21bd4cb4
+--- /dev/null
++++ b/test_function.py
+@@ -0,0 +1,51 @@
++import sys
++sys.path.insert(0, '/testbed')
++from xarray.core.variable import as_compatible_data
++import numpy as np
++
++# Test 1: Regular object with values attribute should NOT have values extracted
++print("=== Test 1: Regular object with values attribute ===")
++
++class HasValues(object):
++    values = 5
++
++obj = HasValues()
++result = as_compatible_data(obj)
++
++print("Original object:", obj)
++print("Result:", result)
++print("Is same object?", result is obj)
++print("Type of result:", type(result))
++print()
++
++# Test 2: Object with _typ attribute (like pandas) SHOULD have values extracted
++print("=== Test 2: Object with _typ attribute (pandas-like) ===")
++
++class PandasLike:
++    _typ = "series"
++    values = np.array([99])
++
++pandas_obj = PandasLike()
++result = as_compatible_data(pandas_obj)
++
++print("Original object values:", pandas_obj.values)
++print("Result:", result)
++print("Type of result:", type(result))
++print("Should be numpy array:", isinstance(result, np.ndarray))
++print()
++
++# Test 3: Object with xarray module SHOULD have values extracted
++print("=== Test 3: Object with xarray module ===")
++
++class XarrayLike:
++    def __init__(self):
++        self.values = np.array([88])
++    __module__ = "xarray.core.dataarray"
++
++xarray_obj = XarrayLike()
++result = as_compatible_data(xarray_obj)
++
++print("Original object values:", xarray_obj.values)
++print("Result:", result)
++print("Type of result:", type(result))
++print("Should be numpy array:", isinstance(result, np.ndarray))
+diff --git a/test_original_issue.py b/test_original_issue.py
+new file mode 100644
+index 00000000..3533703d
+--- /dev/null
++++ b/test_original_issue.py
+@@ -0,0 +1,29 @@
++import sys
++sys.path.insert(0, '/testbed')
++import xarray as xr
++import numpy as np
++
++# Reproduce the exact example from the PR
++good_indexed, bad_indexed = xr.DataArray([None]), xr.DataArray([None])
++
++class HasValues(object):
++    values = 5
++
++good_indexed.loc[{'dim_0': 0}] = set()
++bad_indexed.loc[{'dim_0': 0}] = HasValues()
++
++print("good_indexed.values:", good_indexed.values)
++print("bad_indexed.values:", bad_indexed.values)
++
++# The fix should ensure that bad_indexed.values contains the HasValues instance,
++# not the extracted values attribute (which would be 5)
++print()
++print("=== VERIFICATION ===")
++print("good_indexed.values[0] is a set:", isinstance(good_indexed.values[0], set))
++print("bad_indexed.values[0] is HasValues instance:", isinstance(bad_indexed.values[0], HasValues))
++print("bad_indexed.values[0] is NOT the values attribute:", bad_indexed.values[0] != 5)
++
++if isinstance(bad_indexed.values[0], HasValues) and bad_indexed.values[0] != 5:
++    print("SUCCESS: Fix is working correctly!")
++else:
++    print("FAILURE: Fix is not working correctly!")
+diff --git a/test_pandas_xarray.py b/test_pandas_xarray.py
+new file mode 100644
+index 00000000..a43bb637
+--- /dev/null
++++ b/test_pandas_xarray.py
+@@ -0,0 +1,54 @@
++import xarray as xr
++import pandas as pd
++import numpy as np
++
++# Test that pandas objects still work correctly (their values should be extracted)
++pandas_indexed = xr.DataArray([None, None])
++
++# Test with pandas Series (scalar)
++pandas_series = pd.Series([10])  # Single value series
++pandas_indexed.loc[{'dim_0': 0}] = pandas_series.iloc[0]  # Extract scalar
++
++print("pandas_series:", pandas_series)
++print("pandas_indexed.values[0] (should be the series value):", pandas_indexed.values[0])
++print("Type of stored value:", type(pandas_indexed.values[0]))
++
++# Test with a scalar that has _typ attribute (simulate pandas behavior)
++class PandasLike:
++    _typ = "series"
++    values = np.array([99])
++
++pandas_indexed2 = xr.DataArray([None, None])
++pandas_like = PandasLike()
++pandas_indexed2.loc[{'dim_0': 1}] = pandas_like
++
++print("\npandas_like.values:", pandas_like.values)
++print("pandas_indexed2.values[1] (should be the pandas_like values):", pandas_indexed2.values[1])
++print("Type of stored value:", type(pandas_indexed2.values[1]))
++
++# Test that xarray objects still work correctly
++class XarrayLike:
++    def __init__(self):
++        self.values = np.array([88])
++    __module__ = "xarray.core.dataarray"
++
++xarray_indexed = xr.DataArray([None, None])
++xarray_like = XarrayLike()
++xarray_indexed.loc[{'dim_0': 0}] = xarray_like
++
++print("\nxarray_like.values:", xarray_like.values)
++print("xarray_indexed.values[0] (should be the xarray_like values):", xarray_indexed.values[0])
++print("Type of stored value:", type(xarray_indexed.values[0]))
++
++# Test regular object without _typ or xarray module
++class RegularObject:
++    values = "should not be extracted"
++
++regular_indexed = xr.DataArray([None, None])
++regular_object = RegularObject()
++regular_indexed.loc[{'dim_0': 0}] = regular_object
++
++print("\nregular_object.values:", regular_object.values)
++print("regular_indexed.values[0] (should be the regular_object itself):", regular_indexed.values[0])
++print("Type of stored value:", type(regular_indexed.values[0]))
++print("Is same object?", regular_indexed.values[0] is regular_object)
+diff --git a/test_regular_object.py b/test_regular_object.py
+new file mode 100644
+index 00000000..0e434b60
+--- /dev/null
++++ b/test_regular_object.py
+@@ -0,0 +1,21 @@
++import sys
++sys.path.insert(0, '/testbed')
++from xarray.core.variable import as_compatible_data
++import numpy as np
++
++class RegularObject:
++    values = "should_not_be_extracted"
++    def __repr__(self):
++        return "<RegularObject>"
++
++regular_obj = RegularObject()
++print("Original:", regular_obj)
++result = as_compatible_data(regular_obj)
++print("Result:", result)
++print("Result type:", type(result))
++
++# Check if it's a 0-dimensional array containing the object
++if isinstance(result, np.ndarray) and result.ndim == 0:
++    print("Result item:", result.item())
++    print("Result item type:", type(result.item()))
++    print("Is same object?", result.item() is regular_obj)
+diff --git a/xarray/core/variable.py b/xarray/core/variable.py
+index 45553eb9..79c08bf1 100644
+--- a/xarray/core/variable.py
++++ b/xarray/core/variable.py
+@@ -218,8 +218,8 @@ def as_compatible_data(data, fastpath=False):
+         data = np.timedelta64(getattr(data, "value", data), "ns")
+ 
+     # we don't want nested self-described arrays
+-    data = getattr(data, "values", data)
+-
++    if hasattr(data, "_typ") or (hasattr(type(data), "__module__") and type(data).__module__ is not None and type(data).__module__.startswith("xarray.")):
++        data = getattr(data, "values", data)
+     if isinstance(data, np.ma.MaskedArray):
+         mask = np.ma.getmaskarray(data)
+         if mask.any():

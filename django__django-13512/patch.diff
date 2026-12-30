@@ -1,0 +1,101 @@
+diff --git a/django/db/models/fields/json.py b/django/db/models/fields/json.py
+index a249f4cdbf..2beedafabf 100644
+--- a/django/db/models/fields/json.py
++++ b/django/db/models/fields/json.py
+@@ -81,7 +81,7 @@ class JSONField(CheckFieldDefaultMixin, Field):
+     def get_prep_value(self, value):
+         if value is None:
+             return value
+-        return json.dumps(value, cls=self.encoder)
++        return json.dumps(value, cls=self.encoder, ensure_ascii=False)
+ 
+     def get_transform(self, name):
+         transform = super().get_transform(name)
+@@ -92,7 +92,7 @@ class JSONField(CheckFieldDefaultMixin, Field):
+     def validate(self, value, model_instance):
+         super().validate(value, model_instance)
+         try:
+-            json.dumps(value, cls=self.encoder)
++            json.dumps(value, cls=self.encoder, ensure_ascii=False)
+         except TypeError:
+             raise exceptions.ValidationError(
+                 self.error_messages['invalid'],
+diff --git a/django/forms/fields.py b/django/forms/fields.py
+index 9de2c60b35..8ba0013871 100644
+--- a/django/forms/fields.py
++++ b/django/forms/fields.py
+@@ -1258,7 +1258,7 @@ class JSONField(CharField):
+     def prepare_value(self, value):
+         if isinstance(value, InvalidJSONInput):
+             return value
+-        return json.dumps(value, cls=self.encoder)
++        return json.dumps(value, cls=self.encoder, ensure_ascii=False)
+ 
+     def has_changed(self, initial, data):
+         if super().has_changed(initial, data):
+@@ -1266,6 +1266,6 @@ class JSONField(CharField):
+         # For purposes of seeing whether something has changed, True isn't the
+         # same as 1 and the order of keys doesn't matter.
+         return (
+-            json.dumps(initial, sort_keys=True, cls=self.encoder) !=
+-            json.dumps(self.to_python(data), sort_keys=True, cls=self.encoder)
++            json.dumps(initial, sort_keys=True, cls=self.encoder, ensure_ascii=False) !=
++            json.dumps(self.to_python(data), sort_keys=True, cls=self.encoder, ensure_ascii=False)
+         )
+diff --git a/test_unicode_json.py b/test_unicode_json.py
+new file mode 100644
+index 0000000000..963558544d
+--- /dev/null
++++ b/test_unicode_json.py
+@@ -0,0 +1,51 @@
++import json
++import sys
++import os
++
++# Add the current directory to the Python path
++sys.path.insert(0, '.')
++
++# Import the modified JSONField from Django
++from django.db.models.fields.json import JSONField as ModelJSONField
++from django.forms.fields import JSONField as FormJSONField
++
++# Test data with Chinese characters
++test_data = {'name': '中国', 'city': '北京'}
++
++print("Testing model JSONField:")
++model_field = ModelJSONField()
++prepared_value = model_field.get_prep_value(test_data)
++
++# Check if Unicode characters are preserved (not escaped)
++if '\\u' in prepared_value:
++    print("FAIL: Unicode characters are escaped")
++else:
++    print("PASS: Unicode characters are preserved")
++
++print("\nTesting form JSONField:")
++form_field = FormJSONField()
++prepared_value = form_field.prepare_value(test_data)
++
++# Check if Unicode characters are preserved (not escaped)
++if '\\u' in prepared_value:
++    print("FAIL: Unicode characters are escaped")
++else:
++    print("PASS: Unicode characters are preserved")
++
++print("\nTesting form JSONField has_changed method:")
++has_changed = form_field.has_changed(test_data, json.dumps(test_data, ensure_ascii=False))
++print(f"Has changed: {has_changed}")
++if has_changed:
++    print("FAIL: has_changed returned True for identical data")
++else:
++    print("PASS: has_changed correctly returned False for identical data")
++
++# Additional verification - check that the JSON is valid and contains the expected characters
++try:
++    parsed = json.loads(model_field.get_prep_value(test_data))
++    if parsed['name'] == '中国' and parsed['city'] == '北京':
++        print("\nAdditional PASS: JSON is valid and contains correct Unicode characters")
++    else:
++        print("\nAdditional FAIL: JSON doesn't contain expected Unicode characters")
++except Exception as e:
++    print(f"\nAdditional FAIL: JSON parsing failed: {e}")

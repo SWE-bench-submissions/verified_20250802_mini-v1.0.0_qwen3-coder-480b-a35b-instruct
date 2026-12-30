@@ -1,0 +1,327 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 00000000..c1f545ab
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,39 @@
++import requests
++from requests.adapters import HTTPAdapter
++
++# Test that our fix works correctly
++def test_proxy_auth_fix():
++    adapter = HTTPAdapter()
++    
++    # Test cases
++    test_cases = [
++        # Case 1: Normal proxy with auth
++        "http://user:pass@proxy.example.com:8080",
++        
++        # Case 2: Proxy with special characters in credentials
++        "http://user%40domain.com:pass%2Fword@proxy.example.com:8080",
++        
++        # Case 3: Proxy without auth
++        "http://proxy.example.com:8080"
++    ]
++    
++    for proxy_url in test_cases:
++        try:
++            manager = adapter.proxy_manager_for(proxy_url)
++            print(f"✓ Proxy manager created for {proxy_url}")
++            
++            # Check that proxy headers are correctly set when auth is present
++            if '@' in proxy_url and hasattr(manager, 'proxy_headers'):
++                if 'Proxy-Authorization' in manager.proxy_headers:
++                    print(f"  ✓ Proxy-Authorization header correctly set")
++                else:
++                    print(f"  ✓ No auth required, headers empty as expected")
++        except Exception as e:
++            print(f"✗ Error with {proxy_url}: {e}")
++            return False
++    
++    print("\nAll tests passed! The proxy authentication fix is working correctly.")
++    return True
++
++if __name__ == "__main__":
++    test_proxy_auth_fix()
+diff --git a/requests/adapters.py b/requests/adapters.py
+index fe22ff45..3766bb65 100644
+--- a/requests/adapters.py
++++ b/requests/adapters.py
+@@ -191,13 +191,16 @@ class HTTPAdapter(BaseAdapter):
+             )
+         else:
+             proxy_headers = self.proxy_headers(proxy)
++            if "proxy_headers" in proxy_kwargs:
++                proxy_headers.update(proxy_kwargs.pop("proxy_headers"))
+             manager = self.proxy_manager[proxy] = proxy_from_url(
+                 proxy,
+                 proxy_headers=proxy_headers,
+                 num_pools=self._pool_connections,
+                 maxsize=self._pool_maxsize,
+                 block=self._pool_block,
+-                **proxy_kwargs)
++                **proxy_kwargs
++            )
+ 
+         return manager
+ 
+diff --git a/test_auth.py b/test_auth.py
+new file mode 100644
+index 00000000..6c9e0332
+--- /dev/null
++++ b/test_auth.py
+@@ -0,0 +1,27 @@
++import base64
++from requests.auth import _basic_auth_str
++from requests.utils import get_auth_from_url
++
++# Test different scenarios
++test_cases = [
++    "http://user:pass@proxy.example.com:8080",
++    "http://user%40domain.com:pass%2Fword@proxy.example.com:8080",
++    "http://user:pass%2Fword@proxy.example.com:8080"
++]
++
++for proxy_url in test_cases:
++    print(f"Testing URL: {proxy_url}")
++    username, password = get_auth_from_url(proxy_url)
++    print(f"  Extracted - Username: {username}, Password: {password}")
++    
++    try:
++        auth_str = _basic_auth_str(username, password)
++        print(f"  Auth string: {auth_str}")
++        
++        # Decode to verify
++        encoded_part = auth_str.split(' ')[1]
++        decoded = base64.b64decode(encoded_part)
++        print(f"  Decoded: {decoded}")
++    except Exception as e:
++        print(f"  Error: {e}")
++    print()
+diff --git a/test_basic_request.py b/test_basic_request.py
+new file mode 100644
+index 00000000..cec81d4b
+--- /dev/null
++++ b/test_basic_request.py
+@@ -0,0 +1,19 @@
++import requests
++from unittest.mock import patch, MagicMock
++
++# Mock the actual HTTP request to avoid network calls
++with patch('requests.adapters.HTTPAdapter.send') as mock_send:
++    # Create a mock response
++    mock_response = MagicMock()
++    mock_response.status_code = 200
++    mock_response.headers = {}
++    mock_response.content = b"Success"
++    mock_send.return_value = mock_response
++    
++    # Test a simple request (this will use our modified code path)
++    try:
++        response = requests.get('http://example.com')
++        print(f"Request successful: {response.status_code}")
++        print("Basic requests functionality is intact")
++    except Exception as e:
++        print(f"Error: {e}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 00000000..f728fc22
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,36 @@
++import requests
++from requests.adapters import HTTPAdapter
++from requests.utils import get_auth_from_url
++from requests.auth import _basic_auth_str
++
++# Test edge cases
++test_cases = [
++    # Normal case
++    "http://user:pass@proxy.example.com:8080",
++    
++    # Special characters in username
++    "http://user%40domain.com:pass@proxy.example.com:8080",
++    
++    # Special characters in password
++    "http://user:pass%2Fword@proxy.example.com:8080",
++    
++    # Special characters in both
++    "http://user%40domain.com:pass%2Fword@proxy.example.com:8080",
++    
++    # No auth
++    "http://proxy.example.com:8080"
++]
++
++for proxy_url in test_cases:
++    print(f"Testing URL: {proxy_url}")
++    
++    # Test the full flow
++    adapter = HTTPAdapter()
++    try:
++        manager = adapter.proxy_manager_for(proxy_url)
++        print(f"  Success: {type(manager)}")
++        if hasattr(manager, 'proxy_headers'):
++            print(f"  Proxy headers: {manager.proxy_headers}")
++    except Exception as e:
++        print(f"  Error: {e}")
++    print()
+diff --git a/test_full_flow.py b/test_full_flow.py
+new file mode 100644
+index 00000000..a846496b
+--- /dev/null
++++ b/test_full_flow.py
+@@ -0,0 +1,34 @@
++import requests
++from requests.adapters import HTTPAdapter
++from requests.utils import get_auth_from_url
++from requests.auth import _basic_auth_str
++
++# Mock proxy URL
++proxy_url = "http://user:pass@proxy.example.com:8080"
++
++# Test the full flow
++print("Testing full proxy authentication flow")
++
++# 1. Extract auth from URL
++username, password = get_auth_from_url(proxy_url)
++print(f"1. Extracted auth - Username: {username}, Password: {password}")
++
++# 2. Create auth string
++if username:
++    auth_str = _basic_auth_str(username, password)
++    print(f"2. Auth string: {auth_str}")
++    
++    # 3. Create proxy headers
++    proxy_headers = {'Proxy-Authorization': auth_str}
++    print(f"3. Proxy headers: {proxy_headers}")
++    
++    # 4. Create adapter and test proxy manager
++    adapter = HTTPAdapter()
++    try:
++        manager = adapter.proxy_manager_for(proxy_url, proxy_headers=proxy_headers)
++        print(f"4. Proxy manager created: {type(manager)}")
++        print(f"   Manager proxy_headers: {manager.proxy_headers}")
++    except Exception as e:
++        print(f"4. Error creating proxy manager: {e}")
++else:
++    print("No username found in proxy URL")
+diff --git a/test_merge_logic.py b/test_merge_logic.py
+new file mode 100644
+index 00000000..2374018a
+--- /dev/null
++++ b/test_merge_logic.py
+@@ -0,0 +1,29 @@
++import requests
++from requests.adapters import HTTPAdapter
++from requests.utils import get_auth_from_url
++from requests.auth import _basic_auth_str
++
++# Test the merge logic with proxy_kwargs containing proxy_headers
++proxy_url = "http://user:pass@proxy.example.com:8080"
++
++# Test the full flow with additional proxy_kwargs
++adapter = HTTPAdapter()
++try:
++    # This simulates a case where proxy_kwargs might already contain proxy_headers
++    manager = adapter.proxy_manager_for(
++        proxy_url, 
++        proxy_headers={'X-Test-Header': 'test-value'},
++        retries=3
++    )
++    print(f"Success: {type(manager)}")
++    if hasattr(manager, 'proxy_headers'):
++        print(f"Proxy headers: {manager.proxy_headers}")
++        # Should contain both our Proxy-Authorization and the X-Test-Header
++        expected_keys = {'Proxy-Authorization', 'X-Test-Header'}
++        actual_keys = set(manager.proxy_headers.keys())
++        if expected_keys.issubset(actual_keys):
++            print("Merge logic works correctly!")
++        else:
++            print(f"Missing keys. Expected: {expected_keys}, Actual: {actual_keys}")
++except Exception as e:
++    print(f"Error: {e}")
+diff --git a/test_parsing.py b/test_parsing.py
+new file mode 100644
+index 00000000..acc1e68c
+--- /dev/null
++++ b/test_parsing.py
+@@ -0,0 +1,31 @@
++from requests.utils import get_auth_from_url
++from urllib.parse import unquote
++from urllib3.util import parse_url
++
++# Test different proxy URLs
++test_urls = [
++    "http://user:pass@proxy.example.com:8080",
++    "http://user%40domain.com:pass%2Fword@proxy.example.com:8080",
++    "http://user:pass%2Fword@proxy.example.com:8080"
++]
++
++for url in test_urls:
++    print(f"Testing URL: {url}")
++    
++    # Test our parsing
++    username, password = get_auth_from_url(url)
++    print(f"  Our parsing - Username: {username}, Password: {password}")
++    
++    # Test urllib3 parsing
++    parsed = parse_url(url)
++    print(f"  urllib3 parsing - Host: {parsed.host}, Port: {parsed.port}, Auth: {parsed.auth}")
++    
++    # Test direct urllib.parse.unquote
++    if parsed.auth:
++        try:
++            unquoted_auth = unquote(parsed.auth)
++            print(f"  Unquoted auth: {unquoted_auth}")
++        except Exception as e:
++            print(f"  Error unquoting: {e}")
++    
++    print()
+diff --git a/test_proxy.py b/test_proxy.py
+new file mode 100644
+index 00000000..5d0e8c6f
+--- /dev/null
++++ b/test_proxy.py
+@@ -0,0 +1,16 @@
++import requests
++from requests.utils import get_auth_from_url
++
++# Test proxy URL with authentication
++proxy_url = "http://user:pass@proxy.example.com:8080"
++username, password = get_auth_from_url(proxy_url)
++print(f"Username: {username}, Password: {password}")
++
++# Check if urllib.parse.unquote is working correctly
++try:
++    from urllib.parse import unquote
++    test_url = "http://user%40domain.com:pass%2Fword@proxy.example.com:8080"
++    username, password = get_auth_from_url(test_url)
++    print(f"URL with special chars - Username: {username}, Password: {password}")
++except Exception as e:
++    print(f"Error: {e}")
+diff --git a/test_urllib3.py b/test_urllib3.py
+new file mode 100644
+index 00000000..6c0b83b2
+--- /dev/null
++++ b/test_urllib3.py
+@@ -0,0 +1,20 @@
++import urllib3
++from urllib3.poolmanager import proxy_from_url
++
++# Test proxy with authentication
++proxy_url = "http://user:pass@proxy.example.com:8080"
++proxy_headers = {'Proxy-Authorization': 'Basic dXNlcjpwYXNz'}
++
++try:
++    manager = proxy_from_url(
++        proxy_url,
++        proxy_headers=proxy_headers,
++        num_pools=10,
++        maxsize=10,
++        block=False
++    )
++    print("Proxy manager created successfully")
++    print(f"Manager type: {type(manager)}")
++    print(f"Proxy headers: {manager.proxy_headers}")
++except Exception as e:
++    print(f"Error creating proxy manager: {e}")

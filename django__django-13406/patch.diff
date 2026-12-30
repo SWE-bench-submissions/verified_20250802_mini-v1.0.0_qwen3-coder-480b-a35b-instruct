@@ -1,0 +1,351 @@
+diff --git a/django/db/models/query.py b/django/db/models/query.py
+index b48d0df9c0..14acad1a0a 100644
+--- a/django/db/models/query.py
++++ b/django/db/models/query.py
+@@ -209,9 +209,22 @@ class QuerySet:
+         return self._query
+ 
+     @query.setter
++
+     def query(self, value):
++
+         self._query = value
+ 
++        # If the query is for specific fields (values/values_list), set the appropriate iterable class
++
++        if (not value.default_cols and 
++
++                (value.values_select or value.extra_select or value.annotation_select)):
++
++            from django.db.models.query import ValuesIterable
++
++            self._iterable_class = ValuesIterable
++
++
+     def as_manager(cls):
+         # Address the circular dependency between `Queryset` and `Manager`.
+         from django.db.models.manager import Manager
+diff --git a/test_exact_issue.py b/test_exact_issue.py
+new file mode 100644
+index 0000000000..165a79b0eb
+--- /dev/null
++++ b/test_exact_issue.py
+@@ -0,0 +1,57 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++        SECRET_KEY='test-key',
++    )
++
++django.setup()
++
++# Create the model exactly as in the bug report
++from django.db import models
++
++class Toy(models.Model):
++    name = models.CharField(max_length=16)
++    material = models.CharField(max_length=16)
++    price = models.PositiveIntegerField()
++    
++    class Meta:
++        app_label = 'contenttypes'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Toy)
++
++# Exact code from the bug report
++import pickle
++from django.db.models import Sum
++
++Toy.objects.create(name='foo', price=10, material='wood')
++Toy.objects.create(name='bar', price=20, material='plastic')
++Toy.objects.create(name='baz', price=100, material='wood')
++
++prices = Toy.objects.values('material').annotate(total_price=Sum('price'))
++print(prices)
++print(type(prices[0]))
++
++prices2 = Toy.objects.all()
++prices2.query = pickle.loads(pickle.dumps(prices.query))
++print(type(prices2[0]))
++print(prices2)
+diff --git a/test_pickle_comprehensive.py b/test_pickle_comprehensive.py
+new file mode 100644
+index 0000000000..2c5d0ea6cb
+--- /dev/null
++++ b/test_pickle_comprehensive.py
+@@ -0,0 +1,108 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++        SECRET_KEY='test-key',
++    )
++
++django.setup()
++
++# Create the model
++from django.db import models
++
++class Toy(models.Model):
++    name = models.CharField(max_length=16)
++    material = models.CharField(max_length=16)
++    price = models.PositiveIntegerField()
++    
++    class Meta:
++        app_label = 'contenttypes'  # Use an existing app
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Toy)
++
++# Test the issue
++import pickle
++from django.db.models import Sum
++
++Toy.objects.create(name='foo', price=10, material='wood')
++Toy.objects.create(name='bar', price=20, material='plastic')
++Toy.objects.create(name='baz', price=100, material='wood')
++
++print("=== Test 1: values() ===")
++prices = Toy.objects.values('material').annotate(total_price=Sum('price'))
++print("Original:", type(prices[0]))
++prices2 = Toy.objects.all()
++prices2.query = pickle.loads(pickle.dumps(prices.query))
++print("After pickle:", type(prices2[0]))
++try:
++    list(prices2)
++    print("SUCCESS")
++except Exception as e:
++    print(f"ERROR: {e}")
++
++print("\n=== Test 2: values_list() ===")
++prices = Toy.objects.values_list('material').annotate(total_price=Sum('price'))
++print("Original:", type(prices[0]))
++prices2 = Toy.objects.all()
++prices2.query = pickle.loads(pickle.dumps(prices.query))
++print("After pickle:", type(prices2[0]))
++try:
++    list(prices2)
++    print("SUCCESS")
++except Exception as e:
++    print(f"ERROR: {e}")
++
++print("\n=== Test 3: values_list(flat=True) ===")
++prices = Toy.objects.values_list('material', flat=True)
++print("Original:", type(prices[0]))
++prices2 = Toy.objects.all()
++prices2.query = pickle.loads(pickle.dumps(prices.query))
++print("After pickle:", type(prices2[0]))
++try:
++    list(prices2)
++    print("SUCCESS")
++except Exception as e:
++    print(f"ERROR: {e}")
++
++print("\n=== Test 4: values_list(named=True) ===")
++prices = Toy.objects.values_list('material', 'price', named=True)
++print("Original:", type(prices[0]))
++prices2 = Toy.objects.all()
++prices2.query = pickle.loads(pickle.dumps(prices.query))
++print("After pickle:", type(prices2[0]))
++try:
++    list(prices2)
++    print("SUCCESS")
++except Exception as e:
++    print(f"ERROR: {e}")
++
++print("\n=== Test 5: regular queryset (should still work) ===")
++prices = Toy.objects.all()
++print("Original:", type(prices[0]))
++prices2 = Toy.objects.all()
++prices2.query = pickle.loads(pickle.dumps(prices.query))
++print("After pickle:", type(prices2[0]))
++try:
++    list(prices2)
++    print("SUCCESS")
++except Exception as e:
++    print(f"ERROR: {e}")
+diff --git a/test_pickle_issue.py b/test_pickle_issue.py
+new file mode 100644
+index 0000000000..92cadb8ae4
+--- /dev/null
++++ b/test_pickle_issue.py
+@@ -0,0 +1,65 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++        SECRET_KEY='test-key',
++    )
++
++django.setup()
++
++# Create the model
++from django.db import models
++
++class Toy(models.Model):
++    name = models.CharField(max_length=16)
++    material = models.CharField(max_length=16)
++    price = models.PositiveIntegerField()
++    
++    class Meta:
++        app_label = 'contenttypes'  # Use an existing app
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Toy)
++
++# Test the issue
++import pickle
++from django.db.models import Sum
++
++Toy.objects.create(name='foo', price=10, material='wood')
++Toy.objects.create(name='bar', price=20, material='plastic')
++Toy.objects.create(name='baz', price=100, material='wood')
++
++print("Original queryset:")
++prices = Toy.objects.values('material').annotate(total_price=Sum('price'))
++print(prices)
++print("Type of first item:", type(prices[0]))
++
++print("\nAfter pickle/unpickle:")
++prices2 = Toy.objects.all()
++prices2.query = pickle.loads(pickle.dumps(prices.query))
++print("Type of first item:", type(prices2[0]))
++try:
++    print(prices2)
++    print("SUCCESS: No crash")
++except Exception as e:
++    print(f"ERROR: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_regular_queryset.py b/test_regular_queryset.py
+new file mode 100644
+index 0000000000..48208b9f76
+--- /dev/null
++++ b/test_regular_queryset.py
+@@ -0,0 +1,70 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++        SECRET_KEY='test-key',
++    )
++
++django.setup()
++
++# Create the model
++from django.db import models
++
++class Toy(models.Model):
++    name = models.CharField(max_length=16)
++    material = models.CharField(max_length=16)
++    price = models.PositiveIntegerField()
++    
++    class Meta:
++        app_label = 'contenttypes'  # Use an existing app
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Toy)
++
++# Test regular querysets still work
++import pickle
++
++Toy.objects.create(name='foo', price=10, material='wood')
++Toy.objects.create(name='bar', price=20, material='plastic')
++
++print("=== Test regular queryset ===")
++prices = Toy.objects.all()
++print("Original:", type(prices[0]))
++prices2 = Toy.objects.all()
++prices2.query = pickle.loads(pickle.dumps(prices.query))
++print("After pickle:", type(prices2[0]))
++try:
++    list(prices2)
++    print("SUCCESS")
++except Exception as e:
++    print(f"ERROR: {e}")
++
++print("\n=== Test filtered queryset ===")
++prices = Toy.objects.filter(price__gt=15)
++print("Original:", type(prices[0]))
++prices2 = Toy.objects.all()
++prices2.query = pickle.loads(pickle.dumps(prices.query))
++print("After pickle:", type(prices2[0]))
++try:
++    list(prices2)
++    print("SUCCESS")
++except Exception as e:
++    print(f"ERROR: {e}")

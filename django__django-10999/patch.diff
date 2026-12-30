@@ -1,0 +1,104 @@
+diff --git a/django/utils/dateparse.py b/django/utils/dateparse.py
+index 8d08b7d1d3..a037758784 100644
+--- a/django/utils/dateparse.py
++++ b/django/utils/dateparse.py
+@@ -29,7 +29,7 @@ datetime_re = re.compile(
+ standard_duration_re = re.compile(
+     r'^'
+     r'(?:(?P<days>-?\d+) (days?, )?)?'
+-    r'((?:(?P<hours>-?\d+):)(?=\d+:\d+))?'
++    r'((?:(?P<hours>-?\d+):)(?=-?\d+:-?\d+))?'
+     r'(?:(?P<minutes>-?\d+):)?'
+     r'(?P<seconds>-?\d+)'
+     r'(?:\.(?P<microseconds>\d{1,6})\d{0,6})?'
+diff --git a/test_duration_fix.py b/test_duration_fix.py
+new file mode 100644
+index 0000000000..4403681ec0
+--- /dev/null
++++ b/test_duration_fix.py
+@@ -0,0 +1,24 @@
++#!/usr/bin/env python
++
++import re
++from django.utils.dateparse import standard_duration_re
++
++# Test cases for negative durations
++test_cases = [
++    "1 day, 1:02:03",           # Positive (should work)
++    "-1 day, 1:02:03",          # Negative days (should work)
++    "1 day, -1:02:03",          # Negative hours (currently broken)
++    "1 day, 1:-2:03",           # Negative minutes (currently broken)
++    "1 day, 1:02:-3",           # Negative seconds (currently broken)
++    "-1:02:03",                 # Negative hours only (currently broken)
++    "1:-2:03",                  # Negative minutes only (currently broken)
++    "1:02:-3",                  # Negative seconds only (currently broken)
++]
++
++print("Testing standard_duration_re with various durations:")
++for test in test_cases:
++    match = standard_duration_re.match(test)
++    if match:
++        print(f"  MATCH: '{test}' -> {match.groupdict()}")
++    else:
++        print(f"  NO MATCH: '{test}'")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..d3dbd131c9
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,22 @@
++#!/usr/bin/env python
++
++import re
++from django.utils.dateparse import standard_duration_re
++
++# Additional edge cases for negative durations
++test_cases = [
++    "-1:-2:-3",                 # All negative
++    "-1 day, -2:-3:-4",         # All negative with days
++    "0:00:00",                  # All zeros
++    "-0:-0:-0",                 # Negative zeros
++    "1:2:3",                    # Single digits without leading zeros
++    "-1:-2:-3.123456",          # With microseconds
++]
++
++print("Testing edge cases:")
++for test in test_cases:
++    match = standard_duration_re.match(test)
++    if match:
++        print(f"  MATCH: '{test}' -> {match.groupdict()}")
++    else:
++        print(f"  NO MATCH: '{test}'")
+diff --git a/verify_fix.py b/verify_fix.py
+new file mode 100644
+index 0000000000..9a67455b11
+--- /dev/null
++++ b/verify_fix.py
+@@ -0,0 +1,27 @@
++#!/usr/bin/env python
++
++import unittest
++from datetime import timedelta
++from django.utils.dateparse import parse_duration
++
++class TestNegativeDurationFix(unittest.TestCase):
++    
++    def test_negative_minutes_and_seconds(self):
++        """Test parsing durations with negative minutes and seconds."""
++        # These were failing before the fix
++        self.assertEqual(parse_duration('1 day, 1:-2:03'), timedelta(days=1, hours=1, minutes=-2, seconds=3))
++        self.assertEqual(parse_duration('1 day, 1:02:-3'), timedelta(days=1, hours=1, minutes=2, seconds=-3))
++        self.assertEqual(parse_duration('1:-2:03'), timedelta(hours=1, minutes=-2, seconds=3))
++        self.assertEqual(parse_duration('1:02:-3'), timedelta(hours=1, minutes=2, seconds=-3))
++        self.assertEqual(parse_duration('-1:-2:-3'), timedelta(hours=-1, minutes=-2, seconds=-3))
++        self.assertEqual(parse_duration('1 day, -1:-2:-3'), timedelta(days=1, hours=-1, minutes=-2, seconds=-3))
++        
++    def test_previously_working_cases_still_work(self):
++        """Ensure previously working cases still work."""
++        self.assertEqual(parse_duration('1 day, 1:02:03'), timedelta(days=1, hours=1, minutes=2, seconds=3))
++        self.assertEqual(parse_duration('-1 day, 1:02:03'), timedelta(days=-1, hours=1, minutes=2, seconds=3))
++        self.assertEqual(parse_duration('1 day, -1:02:03'), timedelta(days=1, hours=-1, minutes=2, seconds=3))
++        self.assertEqual(parse_duration('-1:02:03'), timedelta(hours=-1, minutes=2, seconds=3))
++
++if __name__ == '__main__':
++    unittest.main()

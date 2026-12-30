@@ -1,0 +1,401 @@
+diff --git a/django/db/models/deletion.py b/django/db/models/deletion.py
+index 92fe4affb9..5ebfab3915 100644
+--- a/django/db/models/deletion.py
++++ b/django/db/models/deletion.py
+@@ -277,6 +277,7 @@ class Collector:
+             if self.can_fast_delete(instance):
+                 with transaction.mark_for_rollback_on_error():
+                     count = sql.DeleteQuery(model).delete_batch([instance.pk], self.using)
++                instance.pk = None
+                 return count, {model._meta.label: count}
+ 
+         with transaction.atomic(using=self.using, savepoint=False):
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..500dde8c62
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,103 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models.deletion import Collector
++
++# Minimal Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Define a simple model for testing
++class SimpleModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Define models with a dependency relationship
++class ParentModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++class ChildModel(models.Model):
++    name = models.CharField(max_length=100)
++    parent = models.ForeignKey(ParentModel, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(SimpleModel)
++    schema_editor.create_model(ParentModel)
++    schema_editor.create_model(ChildModel)
++
++def test_simple_model():
++    """Test deletion of a simple model (should use fast delete path)"""
++    print("Testing simple model deletion...")
++    instance = SimpleModel.objects.create(name="test")
++    print(f"  Created instance with PK: {instance.pk}")
++    
++    instance.delete()
++    print(f"  After delete, PK is: {instance.pk}")
++    
++    if instance.pk is None:
++        print("  SUCCESS: PK was set to None")
++        return True
++    else:
++        print("  FAILURE: PK was not set to None")
++        return False
++
++def test_child_model():
++    """Test deletion of a child model (should use fast delete path)"""
++    print("Testing child model deletion...")
++    parent = ParentModel.objects.create(name="parent")
++    child = ChildModel.objects.create(name="child", parent=parent)
++    print(f"  Created child with PK: {child.pk}")
++    
++    child.delete()
++    print(f"  After delete, child PK is: {child.pk}")
++    
++    # Check that parent still exists
++    try:
++        parent.refresh_from_db()
++        if child.pk is None:
++            print("  SUCCESS: Child PK was set to None and parent still exists")
++            return True
++        else:
++            print("  FAILURE: Child PK was not set to None")
++            return False
++    except ParentModel.DoesNotExist:
++        print("  FAILURE: Parent was incorrectly deleted")
++        return False
++
++def main():
++    success1 = test_simple_model()
++    success2 = test_child_model()
++    
++    if success1 and success2:
++        print("\nALL TESTS PASSED!")
++        return True
++    else:
++        print("\nSOME TESTS FAILED!")
++        return False
++
++if __name__ == "__main__":
++    success = main()
++    sys.exit(0 if success else 1)
+diff --git a/test_delete_parent_still_exists.py b/test_delete_parent_still_exists.py
+new file mode 100644
+index 0000000000..ad3da353d9
+--- /dev/null
++++ b/test_delete_parent_still_exists.py
+@@ -0,0 +1,71 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models.deletion import Collector
++
++# Minimal Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Define models with a dependency relationship
++class ParentModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++class ChildModel(models.Model):
++    name = models.CharField(max_length=100)
++    parent = models.ForeignKey(ParentModel, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ParentModel)
++    schema_editor.create_model(ChildModel)
++
++# Test that parent still exists after child deletion
++def test_parent_still_exists():
++    # Create a parent and child instance
++    parent = ParentModel.objects.create(name="parent")
++    child = ChildModel.objects.create(name="child", parent=parent)
++    print(f"Created parent with PK: {parent.pk}")
++    print(f"Created child with PK: {child.pk}")
++    
++    # Delete the child
++    child.delete()
++    print(f"After delete, child PK is: {child.pk}")
++    
++    # Check that parent still exists
++    try:
++        parent.refresh_from_db()
++        print(f"Parent still exists with PK: {parent.pk}")
++        if child.pk is None:
++            print("SUCCESS: Child PK was set to None and parent still exists")
++            return True
++        else:
++            print("FAILURE: Child PK was not set to None")
++            return False
++    except ParentModel.DoesNotExist:
++        print("FAILURE: Parent was incorrectly deleted")
++        return False
++
++if __name__ == "__main__":
++    success = test_parent_still_exists()
++    sys.exit(0 if success else 1)
+diff --git a/test_delete_pk.py b/test_delete_pk.py
+new file mode 100644
+index 0000000000..d69fa4c5b7
+--- /dev/null
++++ b/test_delete_pk.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models.deletion import Collector
++
++# Minimal Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Define a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Test the fix
++def test_delete_pk():
++    # Create an instance
++    instance = TestModel.objects.create(name="test")
++    print(f"Created instance with PK: {instance.pk}")
++    
++    # Delete the instance
++    instance.delete()
++    print(f"After delete, PK is: {instance.pk}")
++    
++    # The PK should be None after deletion
++    if instance.pk is None:
++        print("SUCCESS: PK was set to None after deletion")
++        return True
++    else:
++        print("FAILURE: PK was not set to None after deletion")
++        return False
++
++if __name__ == "__main__":
++    success = test_delete_pk()
++    sys.exit(0 if success else 1)
+diff --git a/test_delete_with_dependencies.py b/test_delete_with_dependencies.py
+new file mode 100644
+index 0000000000..5b32c63cd7
+--- /dev/null
++++ b/test_delete_with_dependencies.py
+@@ -0,0 +1,66 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models.deletion import Collector
++
++# Minimal Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Define models with a dependency relationship
++class ParentModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++class ChildModel(models.Model):
++    name = models.CharField(max_length=100)
++    parent = models.ForeignKey(ParentModel, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ParentModel)
++    schema_editor.create_model(ChildModel)
++
++# Test deletion with dependencies (should use non-fast delete path)
++def test_delete_with_dependencies():
++    # Create a parent and child instance
++    parent = ParentModel.objects.create(name="parent")
++    child = ChildModel.objects.create(name="child", parent=parent)
++    print(f"Created parent with PK: {parent.pk}")
++    print(f"Created child with PK: {child.pk}")
++    
++    # Delete the parent (should cascade delete the child)
++    parent.delete()
++    print(f"After delete, parent PK is: {parent.pk}")
++    print(f"After delete, child PK is: {child.pk}")
++    
++    # Both PKs should be None after deletion
++    if parent.pk is None and child.pk is None:
++        print("SUCCESS: Both PKs were set to None after deletion with dependencies")
++        return True
++    else:
++        print("FAILURE: PKs were not set to None after deletion with dependencies")
++        return False
++
++if __name__ == "__main__":
++    success = test_delete_with_dependencies()
++    sys.exit(0 if success else 1)
+diff --git a/test_delete_with_dependencies_correct.py b/test_delete_with_dependencies_correct.py
+new file mode 100644
+index 0000000000..371dc2f916
+--- /dev/null
++++ b/test_delete_with_dependencies_correct.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models.deletion import Collector
++
++# Minimal Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Define models with a dependency relationship
++class ParentModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++class ChildModel(models.Model):
++    name = models.CharField(max_length=100)
++    parent = models.ForeignKey(ParentModel, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ParentModel)
++    schema_editor.create_model(ChildModel)
++
++# Test deletion without dependencies (should use fast delete path)
++def test_delete_without_dependencies():
++    # Create a child instance (no other objects depend on it)
++    parent = ParentModel.objects.create(name="parent")
++    child = ChildModel.objects.create(name="child", parent=parent)
++    print(f"Created child with PK: {child.pk}")
++    
++    # Delete the child (should use fast delete since nothing depends on it)
++    child.delete()
++    print(f"After delete, child PK is: {child.pk}")
++    
++    # The PK should be None after deletion
++    if child.pk is None:
++        print("SUCCESS: Child PK was set to None after deletion")
++        return True
++    else:
++        print("FAILURE: Child PK was not set to None after deletion")
++        return False
++
++if __name__ == "__main__":
++    success = test_delete_without_dependencies()
++    sys.exit(0 if success else 1)

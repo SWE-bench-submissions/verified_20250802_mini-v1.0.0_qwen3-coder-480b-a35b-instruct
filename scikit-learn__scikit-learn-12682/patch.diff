@@ -1,0 +1,191 @@
+diff --git a/sklearn/decomposition/dict_learning.py b/sklearn/decomposition/dict_learning.py
+index a318c957f..4ec8ca3c2 100644
+--- a/sklearn/decomposition/dict_learning.py
++++ b/sklearn/decomposition/dict_learning.py
+@@ -865,13 +865,15 @@ class SparseCodingMixin(TransformerMixin):
+                                   transform_algorithm='omp',
+                                   transform_n_nonzero_coefs=None,
+                                   transform_alpha=None, split_sign=False,
+-                                  n_jobs=None, positive_code=False):
++                                  n_jobs=None, positive_code=False, max_iter=1000):
+         self.n_components = n_components
+         self.transform_algorithm = transform_algorithm
+         self.transform_n_nonzero_coefs = transform_n_nonzero_coefs
+         self.transform_alpha = transform_alpha
++        self.max_iter = max_iter
+         self.split_sign = split_sign
+         self.n_jobs = n_jobs
++        self.max_iter = max_iter
+         self.positive_code = positive_code
+ 
+     def transform(self, X):
+@@ -899,6 +901,7 @@ class SparseCodingMixin(TransformerMixin):
+         code = sparse_encode(
+             X, self.components_, algorithm=self.transform_algorithm,
+             n_nonzero_coefs=self.transform_n_nonzero_coefs,
++            max_iter=self.max_iter,
+             alpha=self.transform_alpha, n_jobs=self.n_jobs,
+             positive=self.positive_code)
+ 
+@@ -973,6 +976,9 @@ class SparseCoder(BaseEstimator, SparseCodingMixin):
+         Whether to enforce positivity when finding the code.
+ 
+         .. versionadded:: 0.20
++    max_iter : int, optional (default=1000)
++        Maximum number of iterations to perform if `transform_algorithm='lasso_cd'`.
++
+ 
+     Attributes
+     ----------
+@@ -991,12 +997,12 @@ class SparseCoder(BaseEstimator, SparseCodingMixin):
+ 
+     def __init__(self, dictionary, transform_algorithm='omp',
+                  transform_n_nonzero_coefs=None, transform_alpha=None,
+-                 split_sign=False, n_jobs=None, positive_code=False):
++                 split_sign=False, n_jobs=None, positive_code=False, max_iter=1000):
+         self._set_sparse_coding_params(dictionary.shape[0],
+                                        transform_algorithm,
+                                        transform_n_nonzero_coefs,
+                                        transform_alpha, split_sign, n_jobs,
+-                                       positive_code)
++                                       positive_code, max_iter)
+         self.components_ = dictionary
+ 
+     def fit(self, X, y=None):
+@@ -1346,7 +1352,7 @@ class MiniBatchDictionaryLearning(BaseEstimator, SparseCodingMixin):
+         self._set_sparse_coding_params(n_components, transform_algorithm,
+                                        transform_n_nonzero_coefs,
+                                        transform_alpha, split_sign, n_jobs,
+-                                       positive_code)
++                                       positive_code, max_iter=1000)
+         self.alpha = alpha
+         self.n_iter = n_iter
+         self.fit_algorithm = fit_algorithm
+diff --git a/test_example_warning.py b/test_example_warning.py
+new file mode 100644
+index 000000000..13dba562d
+--- /dev/null
++++ b/test_example_warning.py
+@@ -0,0 +1,28 @@
++import numpy as np
++import warnings
++from sklearn.decomposition import SparseCoder
++
++# Capture warnings
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    
++    # Create a test case similar to the example
++    np.random.seed(42)
++    dictionary = np.random.randn(10, 20)
++    # Normalize dictionary atoms
++    dictionary = dictionary / np.linalg.norm(dictionary, axis=1, keepdims=True)
++    
++    X = np.random.randn(5, 20)
++    
++    # Test with lasso_cd algorithm which should now respect max_iter
++    coder = SparseCoder(dictionary=dictionary, transform_algorithm='lasso_cd', transform_alpha=0.1, max_iter=1000)
++    code = coder.transform(X)
++    
++    # Check if any convergence warnings were raised
++    convergence_warnings = [warning for warning in w if "converg" in str(warning.message).lower()]
++    
++    print(f"Number of convergence warnings: {len(convergence_warnings)}")
++    for warning in convergence_warnings:
++        print(f"Warning: {warning.message}")
++    
++    print("Test completed successfully")
+diff --git a/test_other_algorithms.py b/test_other_algorithms.py
+new file mode 100644
+index 000000000..6f4200511
+--- /dev/null
++++ b/test_other_algorithms.py
+@@ -0,0 +1,29 @@
++import numpy as np
++from sklearn.decomposition import SparseCoder
++
++# Create a test case
++np.random.seed(42)
++dictionary = np.random.randn(5, 10)
++# Normalize dictionary atoms
++dictionary = dictionary / np.linalg.norm(dictionary, axis=1, keepdims=True)
++
++X = np.random.randn(3, 10)
++
++# Test different algorithms to make sure they still work
++algorithms = ['lasso_lars', 'lars', 'omp', 'threshold']
++
++for algorithm in algorithms:
++    try:
++        if algorithm in ['lasso_lars', 'lasso_cd']:
++            coder = SparseCoder(dictionary=dictionary, transform_algorithm=algorithm, transform_alpha=0.1)
++        elif algorithm == 'threshold':
++            coder = SparseCoder(dictionary=dictionary, transform_algorithm=algorithm, transform_alpha=0.1)
++        else:
++            coder = SparseCoder(dictionary=dictionary, transform_algorithm=algorithm, transform_n_nonzero_coefs=3)
++        
++        code = coder.transform(X)
++        print(f"Algorithm {algorithm}: OK, code shape {code.shape}")
++    except Exception as e:
++        print(f"Algorithm {algorithm}: ERROR - {e}")
++
++print("All algorithms tested successfully")
+diff --git a/test_sparse_coder_max_iter.py b/test_sparse_coder_max_iter.py
+new file mode 100644
+index 000000000..0415e7bc2
+--- /dev/null
++++ b/test_sparse_coder_max_iter.py
+@@ -0,0 +1,20 @@
++import numpy as np
++from sklearn.decomposition import SparseCoder
++
++# Create a simple test case
++dictionary = np.array([[1, 0, 0], [0, 1, 0], [0, 0, 1]], dtype=float)
++X = np.array([[1, 1, 0]], dtype=float)
++
++# Test with default max_iter
++coder = SparseCoder(dictionary=dictionary, transform_algorithm='lasso_cd')
++code = coder.transform(X)
++print("Default max_iter code:", code)
++
++# Test with custom max_iter
++coder_custom = SparseCoder(dictionary=dictionary, transform_algorithm='lasso_cd', max_iter=500)
++code_custom = coder_custom.transform(X)
++print("Custom max_iter code:", code_custom)
++
++# Verify that the max_iter parameter is stored
++print("Default max_iter:", coder.max_iter)
++print("Custom max_iter:", coder_custom.max_iter)
+diff --git a/test_sparse_coder_max_iter_better.py b/test_sparse_coder_max_iter_better.py
+new file mode 100644
+index 000000000..ac191a285
+--- /dev/null
++++ b/test_sparse_coder_max_iter_better.py
+@@ -0,0 +1,27 @@
++import numpy as np
++from sklearn.decomposition import SparseCoder
++
++# Create a more complex test case
++np.random.seed(42)
++dictionary = np.random.randn(10, 20)
++# Normalize dictionary atoms
++dictionary = dictionary / np.linalg.norm(dictionary, axis=1, keepdims=True)
++
++X = np.random.randn(5, 20)
++
++# Test with default max_iter
++coder = SparseCoder(dictionary=dictionary, transform_algorithm='lasso_cd', transform_alpha=0.1)
++code_default = coder.transform(X)
++
++# Test with custom max_iter
++coder_custom = SparseCoder(dictionary=dictionary, transform_algorithm='lasso_cd', transform_alpha=0.1, max_iter=50)
++code_custom = coder_custom.transform(X)
++
++print("Default max_iter code shape:", code_default.shape)
++print("Custom max_iter code shape:", code_custom.shape)
++print("Codes are equal:", np.allclose(code_default, code_custom))
++print("Default max_iter:", coder.max_iter)
++print("Custom max_iter:", coder_custom.max_iter)
++
++# Check if they're actually different (they should be if max_iter affects convergence)
++print("Max difference:", np.max(np.abs(code_default - code_custom)))

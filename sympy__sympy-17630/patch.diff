@@ -1,0 +1,298 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..c270ecdcee
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,68 @@
++from sympy import *
++from sympy.core.numbers import Zero
++from sympy.matrices.expressions.blockmatrix import block_collapse
++
++def test_original_issue():
++    """Test the original issue from the bug report"""
++    a = MatrixSymbol("a", 2, 2)
++    z = ZeroMatrix(2, 2)
++    b = BlockMatrix([[a, z], [z, z]])
++    
++    # Single multiplication
++    result1 = block_collapse(b * b)
++    assert isinstance(result1.blocks[0, 1], ZeroMatrix)
++    assert isinstance(result1.blocks[1, 0], ZeroMatrix)
++    assert isinstance(result1.blocks[1, 1], ZeroMatrix)
++    
++    # Double multiplication
++    result2 = block_collapse(b * b * b)
++    assert isinstance(result2.blocks[0, 1], ZeroMatrix)
++    assert isinstance(result2.blocks[1, 0], ZeroMatrix)
++    assert isinstance(result2.blocks[1, 1], ZeroMatrix)
++    
++    print("Original issue test passed")
++
++def test_different_sizes():
++    """Test with different matrix sizes"""
++    a = MatrixSymbol("a", 3, 3)
++    b = MatrixSymbol("b", 2, 2)
++    z1 = ZeroMatrix(3, 2)
++    z2 = ZeroMatrix(2, 3)
++    
++    m = BlockMatrix([[a, z1], [z2, b]])
++    result = block_collapse(m * m)
++    
++    assert isinstance(result.blocks[0, 1], ZeroMatrix)
++    assert isinstance(result.blocks[1, 0], ZeroMatrix)
++    assert result.blocks[0, 1].shape == (3, 2)
++    assert result.blocks[1, 0].shape == (2, 3)
++    
++    print("Different sizes test passed")
++
++def test_multiple_multiplications():
++    """Test multiple consecutive multiplications"""
++    a = MatrixSymbol("a", 2, 2)
++    z = ZeroMatrix(2, 2)
++    b = BlockMatrix([[a, z], [z, z]])
++    
++    # Multiply 4 times
++    result = b
++    for i in range(4):
++        result = result._blockmul(b)
++        # Check that all zero blocks are ZeroMatrix, not Zero
++        for row in range(result.blocks.rows):
++            for col in range(result.blocks.cols):
++                if isinstance(result.blocks[row, col], Zero):  # This should not happen
++                    raise AssertionError(f"Found Zero object at [{row}, {col}] after {i+1} multiplications")
++                if isinstance(result.blocks[row, col], ZeroMatrix):
++                    pass  # This is what we want
++                else:
++                    pass  # This is a regular matrix expression
++    
++    print("Multiple multiplications test passed")
++
++if __name__ == "__main__":
++    test_original_issue()
++    test_different_sizes()
++    test_multiple_multiplications()
++    print("All tests passed!")
+diff --git a/exact_issue_test.py b/exact_issue_test.py
+new file mode 100644
+index 0000000000..2aa3b31039
+--- /dev/null
++++ b/exact_issue_test.py
+@@ -0,0 +1,25 @@
++from sympy import *
++from sympy.matrices.expressions.blockmatrix import block_collapse
++
++# Exact example from the issue description
++a = MatrixSymbol("a", 2, 2)
++z = ZeroMatrix(2, 2)
++b = BlockMatrix([[a, z], [z, z]])
++
++print(">>> b._blockmul(b)")
++result1 = b._blockmul(b)
++print(result1)
++
++print("\n>>> block_collapse(b * b)")
++result2 = block_collapse(b * b)
++print(result2)
++
++print("\n>>> block_collapse(b * b * b)")
++result3 = block_collapse(b * b * b)
++print(result3)
++
++print("\n>>> b._blockmul(b)._blockmul(b)")
++result4 = b._blockmul(b)._blockmul(b)
++print(result4)
++
++print("\nAll operations completed successfully without errors!")
+diff --git a/fix_blockmul.py b/fix_blockmul.py
+new file mode 100644
+index 0000000000..ee06c16660
+--- /dev/null
++++ b/fix_blockmul.py
+@@ -0,0 +1,48 @@
++from sympy import *
++from sympy.matrices.immutable import ImmutableDenseMatrix
++
++# Test the fix idea with proper dimension calculation
++a = MatrixSymbol('a', 2, 2)
++z = ZeroMatrix(2, 2)
++blocks1 = ImmutableDenseMatrix([[a, z], [z, z]])
++blocks2 = ImmutableDenseMatrix([[a, z], [z, z]])
++result = blocks1 * blocks2
++
++print("Original result:")
++print(result)
++print("Type of result[0,1]:", type(result[0,1]))
++
++# Try to fix by converting Zero to ZeroMatrix with correct dimensions
++from sympy.core.numbers import Zero
++from sympy.matrices.expressions import ZeroMatrix
++
++def get_block_dimensions(blocks, row, col):
++    """Get the dimensions of a block at (row, col) in blocks matrix"""
++    block = blocks[row, col]
++    if hasattr(block, 'shape'):
++        return block.shape
++    # For Zero objects, we need to infer dimensions from other blocks in the same row/column
++    # This is a simplified approach - in practice, we'd need a more robust solution
++    return (2, 2)  # For our test case
++
++def fix_zeros_in_matrix(mat, row_sizes, col_sizes):
++    """Convert Zero objects to ZeroMatrix with correct dimensions"""
++    fixed_rows = []
++    for i in range(mat.rows):
++        fixed_row = []
++        for j in range(mat.cols):
++            if isinstance(mat[i, j], Zero):
++                # Use the provided row and column sizes
++                fixed_row.append(ZeroMatrix(row_sizes[i], col_sizes[j]))
++            else:
++                fixed_row.append(mat[i, j])
++        fixed_rows.append(fixed_row)
++    return ImmutableDenseMatrix(fixed_rows)
++
++# For our test case, row_sizes and col_sizes should both be [2, 2]
++row_sizes = [2, 2]
++col_sizes = [2, 2]
++fixed_result = fix_zeros_in_matrix(result, row_sizes, col_sizes)
++print("\nFixed result:")
++print(fixed_result)
++print("Type of fixed_result[0,1]:", type(fixed_result[0,1]))
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..c448668d69
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,12 @@
++from sympy import *
++from sympy.matrices.expressions.blockmatrix import block_collapse
++
++a = MatrixSymbol("a", 2, 2)
++z = ZeroMatrix(2, 2)
++b = BlockMatrix([[a, z], [z, z]])
++print("b:", b)
++
++# Try single multiplication with _blockmul
++result1 = b._blockmul(b)
++print("b._blockmul(b):", result1)
++print("Type of (b._blockmul(b)).blocks[0,1]:", type(result1.blocks[0, 1]))
+diff --git a/sympy/matrices/expressions/blockmatrix.py b/sympy/matrices/expressions/blockmatrix.py
+index 95302a05ca..4b2fabb32a 100644
+--- a/sympy/matrices/expressions/blockmatrix.py
++++ b/sympy/matrices/expressions/blockmatrix.py
+@@ -9,6 +9,7 @@
+ from sympy.utilities.misc import filldedent
+ 
+ from sympy.matrices.expressions.matexpr import MatrixExpr, ZeroMatrix, Identity
++from sympy.core.numbers import Zero
+ from sympy.matrices.expressions.matmul import MatMul
+ from sympy.matrices.expressions.matadd import MatAdd
+ from sympy.matrices.expressions.matpow import MatPow
+@@ -160,11 +161,45 @@ def structurally_equal(self, other):
+             and self.blockshape == other.blockshape
+             and self.rowblocksizes == other.rowblocksizes
+             and self.colblocksizes == other.colblocksizes)
+-
+     def _blockmul(self, other):
++
+         if (isinstance(other, BlockMatrix) and
++
+                 self.colblocksizes == other.rowblocksizes):
+-            return BlockMatrix(self.blocks*other.blocks)
++
++            # Perform the block multiplication
++
++            result_blocks = self.blocks * other.blocks
++
++            # Fix any Zero objects that should be ZeroMatrix objects
++
++            from sympy.matrices.immutable import ImmutableDenseMatrix
++
++            fixed_rows = []
++
++            for i in range(result_blocks.rows):
++
++                fixed_row = []
++
++                for j in range(result_blocks.cols):
++
++                    if isinstance(result_blocks[i, j], Zero):
++
++                        # Create ZeroMatrix with correct dimensions
++
++                        fixed_row.append(ZeroMatrix(self.rowblocksizes[i], other.colblocksizes[j]))
++
++                    else:
++
++                        fixed_row.append(result_blocks[i, j])
++
++                fixed_rows.append(fixed_row)
++
++            fixed_blocks = ImmutableDenseMatrix(fixed_rows)
++
++            return BlockMatrix(fixed_blocks)
++
++
+ 
+         return self * other
+ 
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..747c53c021
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,25 @@
++from sympy import *
++from sympy.matrices.expressions.blockmatrix import block_collapse
++
++# Test with different matrix sizes
++a = MatrixSymbol("a", 3, 3)
++b = MatrixSymbol("b", 2, 2)
++z1 = ZeroMatrix(3, 2)
++z2 = ZeroMatrix(2, 3)
++z3 = ZeroMatrix(2, 2)
++z4 = ZeroMatrix(3, 3)
++
++# Create a block matrix with different sized blocks
++m = BlockMatrix([[a, z1], [z2, b]])
++print("m:", m)
++
++# Test multiplication
++result = m._blockmul(m)
++print("m._blockmul(m):", result)
++print("Type of (m._blockmul(m)).blocks[0,1]:", type(result.blocks[0, 1]))
++print("Type of (m._blockmul(m)).blocks[1,0]:", type(result.blocks[1, 0]))
++
++# Test with block_collapse
++result2 = block_collapse(m * m)
++print("block_collapse(m * m):", result2)
++print("Type of block_collapse(m * m).blocks[0,1]:", type(result2.blocks[0, 1]))
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..83dde07ec1
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,24 @@
++from sympy import *
++from sympy.matrices.expressions.blockmatrix import block_collapse
++
++# Test the original issue
++a = MatrixSymbol("a", 2, 2)
++z = ZeroMatrix(2, 2)
++b = BlockMatrix([[a, z], [z, z]])
++
++print("b:", b)
++
++# Single multiplication should work
++result1 = b._blockmul(b)
++print("b._blockmul(b):", result1)
++print("Type of (b._blockmul(b)).blocks[0,1]:", type(result1.blocks[0, 1]))
++
++# Double multiplication should also work now
++result2 = result1._blockmul(b)
++print("b._blockmul(b)._blockmul(b):", result2)
++print("Type of (b._blockmul(b)._blockmul(b)).blocks[0,1]:", type(result2.blocks[0, 1]))
++
++# Test with block_collapse
++result3 = block_collapse(b * b * b)
++print("block_collapse(b * b * b):", result3)
++print("Type of block_collapse(b * b * b).blocks[0,1]:", type(result3.blocks[0, 1]))

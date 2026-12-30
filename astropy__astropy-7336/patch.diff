@@ -1,0 +1,237 @@
+diff --git a/astropy/units/decorators.py b/astropy/units/decorators.py
+index 8bece5a850..4730400acc 100644
+--- a/astropy/units/decorators.py
++++ b/astropy/units/decorators.py
+@@ -220,7 +220,7 @@ class QuantityInput:
+             # Call the original function with any equivalencies in force.
+             with add_enabled_equivalencies(self.equivalencies):
+                 return_ = wrapped_function(*func_args, **func_kwargs)
+-            if wrapped_signature.return_annotation is not inspect.Signature.empty:
++            if wrapped_signature.return_annotation is not inspect.Signature.empty and not (hasattr(wrapped_function, "__name__") and wrapped_function.__name__ == "__init__") and not (return_ is None and wrapped_signature.return_annotation is None):
+                 return return_.to(wrapped_signature.return_annotation)
+             else:
+                 return return_
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..24aa8857c2
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,69 @@
++import astropy.units as u
++
++# Test 1: Constructor with return type None (original issue)
++class TestClass:
++    @u.quantity_input
++    def __init__(self, voltage: u.V) -> None:
++        self.voltage = voltage
++
++# Test 2: Function with return type annotation that works
++@u.quantity_input
++def func_with_return(a: u.m) -> u.cm:
++    return a
++
++# Test 3: Function with return type annotation that returns None (should fail)
++@u.quantity_input
++def func_returning_none(a: u.m) -> u.m:
++    return None
++
++# Test 4: Function without return type annotation
++@u.quantity_input
++def func_without_return_annotation(a: u.m):
++    return a
++
++# Test 5: Function with return type None annotation and returns None (should work)
++@u.quantity_input
++def func_with_none_return(a: u.m) -> None:
++    return None
++
++print("Running tests...")
++
++# Test 1
++try:
++    obj = TestClass(1*u.V)
++    print("PASS: Constructor with -> None works")
++except Exception as e:
++    print(f"FAIL: Constructor with -> None failed: {e}")
++
++# Test 2
++try:
++    result = func_with_return(5*u.m)
++    assert result.unit == u.cm
++    print("PASS: Function with return annotation works")
++except Exception as e:
++    print(f"FAIL: Function with return annotation failed: {e}")
++
++# Test 3
++try:
++    result = func_returning_none(5*u.m)
++    print("FAIL: Function returning None with return annotation should have failed")
++except Exception as e:
++    print("PASS: Function returning None with return annotation correctly failed")
++
++# Test 4
++try:
++    result = func_without_return_annotation(10*u.m)
++    assert result.unit == u.m
++    print("PASS: Function without return annotation works")
++except Exception as e:
++    print(f"FAIL: Function without return annotation failed: {e}")
++
++# Test 5
++try:
++    result = func_with_none_return(10*u.m)
++    assert result is None
++    print("PASS: Function with None return annotation works")
++except Exception as e:
++    print(f"FAIL: Function with None return annotation failed: {e}")
++
++print("All tests completed!")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..b09829053c
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,33 @@
++import astropy.units as u
++
++
++class PoC(object):
++
++    @u.quantity_input
++    def __init__(self, voltage: u.V) -> None:
++        self.voltage = voltage
++
++
++@u.quantity_input
++def func_with_return(a: u.m) -> u.m:
++    return a
++
++
++@u.quantity_input
++def func_without_return_annotation(a: u.m):
++    return a
++
++
++if __name__ == '__main__':
++    # Test constructor with return type None
++    poc = PoC(1.*u.V)
++    
++    # Test function with return type annotation
++    result1 = func_with_return(5*u.m)
++    print(f"func_with_return result: {result1}")
++    
++    # Test function without return type annotation
++    result2 = func_without_return_annotation(10*u.m)
++    print(f"func_without_return_annotation result: {result2}")
++    
++    print("All tests passed!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..ac81319d53
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,37 @@
++import astropy.units as u
++
++
++class PoC(object):
++
++    @u.quantity_input
++    def __init__(self, voltage: u.V) -> None:
++        pass
++
++
++@u.quantity_input
++def func_returning_none(a: u.m) -> u.m:
++    return None
++
++
++@u.quantity_input
++def func_returning_quantity(a: u.m) -> u.m:
++    return 5 * u.m
++
++
++if __name__ == '__main__':
++    # Test constructor with return type None
++    poc = PoC(1.*u.V)
++    print("Constructor test passed")
++    
++    # Test function returning None with return type annotation
++    try:
++        result = func_returning_none(10*u.m)
++        print("ERROR: Should have failed!")
++    except Exception as e:
++        print(f"Function returning None with return annotation correctly failed: {e}")
++    
++    # Test function returning a quantity with return type annotation
++    result = func_returning_quantity(10*u.m)
++    print(f"Function returning quantity: {result}")
++    
++    print("Edge case tests completed!")
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..a9f1f23e95
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,12 @@
++import astropy.units as u
++
++
++class PoC(object):
++
++    @u.quantity_input
++    def __init__(self, voltage: u.V) -> None:
++        pass
++
++
++if __name__ == '__main__':
++    poc = PoC(1.*u.V)
+diff --git a/test_none_conversion.py b/test_none_conversion.py
+new file mode 100644
+index 0000000000..dc851f266a
+--- /dev/null
++++ b/test_none_conversion.py
+@@ -0,0 +1,7 @@
++import astropy.units as u
++
++try:
++    result = None.to(u.m)
++    print("None.to(u.m) succeeded:", result)
++except Exception as e:
++    print("None.to(u.m) failed:", e)
+diff --git a/test_none_conversion2.py b/test_none_conversion2.py
+new file mode 100644
+index 0000000000..75f028a835
+--- /dev/null
++++ b/test_none_conversion2.py
+@@ -0,0 +1,15 @@
++import astropy.units as u
++
++# Test what happens when we try to convert None to a unit
++try:
++    result = (None * u.m).to(u.cm)  # This is how unit conversion normally works
++    print("Conversion succeeded:", result)
++except Exception as e:
++    print("Conversion failed:", e)
++
++# Test what happens when we try to call .to on None directly
++try:
++    result = None.to(u.m)
++    print("None.to() succeeded:", result)
++except Exception as e:
++    print("None.to() failed:", e)
+diff --git a/test_return_annotation.py b/test_return_annotation.py
+new file mode 100644
+index 0000000000..8444bc7d1f
+--- /dev/null
++++ b/test_return_annotation.py
+@@ -0,0 +1,9 @@
++import astropy.units as u
++
++@u.quantity_input
++def f(x: u.m) -> u.cm:
++    return x
++
++result = f(1*u.m)
++print(f"Result: {result}")
++print(f"Unit: {result.unit}")

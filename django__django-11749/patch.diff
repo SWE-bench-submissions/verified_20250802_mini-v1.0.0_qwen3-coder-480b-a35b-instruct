@@ -1,0 +1,448 @@
+diff --git a/django/core/management/__init__.py b/django/core/management/__init__.py
+index 5f2e64761e..5252a24ca0 100644
+--- a/django/core/management/__init__.py
++++ b/django/core/management/__init__.py
+@@ -134,7 +134,7 @@ def call_command(command_name, *args, **options):
+     # to parse_args().
+     parse_args += [
+         '{}={}'.format(min(opt.option_strings), arg_options[opt.dest])
+-        for opt in parser_actions if opt.required and opt.dest in options
++        for opt in parser_actions if (opt.required or any(group.required for group in parser._mutually_exclusive_groups if opt in group._group_actions)) and opt.dest in options
+     ]
+     defaults = parser.parse_args(args=parse_args)
+     defaults = dict(defaults._get_kwargs(), **arg_options)
+diff --git a/test_basic_functionality.py b/test_basic_functionality.py
+new file mode 100644
+index 0000000000..3cad116022
+--- /dev/null
++++ b/test_basic_functionality.py
+@@ -0,0 +1,36 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Minimal Django settings
++settings.configure(
++    SECRET_KEY='test-secret-key',
++)
++
++django.setup()
++
++try:
++    from django.core.management import call_command
++    from django.core.management.base import CommandError
++    
++    print("Testing basic functionality...")
++    
++    # Test a simple command that should work
++    try:
++        # This should not raise an error about unknown command since we're not actually executing it
++        # but just testing that call_command can be called without issues
++        result = call_command('help', verbosity=0)
++        print("SUCCESS: Basic call_command functionality works")
++    except Exception as e:
++        # Ignore "Unknown command" errors since we don't have commands loaded
++        if "Unknown command" in str(e):
++            print("SUCCESS: Basic call_command functionality works (command not found is expected)")
++        else:
++            print(f"FAILED: Basic functionality broken: {e}")
++            
++except Exception as e:
++    print(f"Error setting up test: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_commands/__init__.py b/test_commands/__init__.py
+new file mode 100644
+index 0000000000..e69de29bb2
+diff --git a/test_commands/management/__init__.py b/test_commands/management/__init__.py
+new file mode 100644
+index 0000000000..e69de29bb2
+diff --git a/test_commands/management/commands/__init__.py b/test_commands/management/commands/__init__.py
+new file mode 100644
+index 0000000000..e69de29bb2
+diff --git a/test_commands/management/commands/test_mutually_exclusive.py b/test_commands/management/commands/test_mutually_exclusive.py
+new file mode 100644
+index 0000000000..a1012f2ce3
+--- /dev/null
++++ b/test_commands/management/commands/test_mutually_exclusive.py
+@@ -0,0 +1,17 @@
++from django.core.management.base import BaseCommand
++
++class Command(BaseCommand):
++    help = 'Test command for mutually exclusive groups'
++
++    def add_arguments(self, parser):
++        shop = parser.add_mutually_exclusive_group(required=True)
++        shop.add_argument('--shop-id', nargs='?', type=int, default=None, dest='shop_id')
++        shop.add_argument('--shop', nargs='?', type=str, default=None, dest='shop_name')
++
++    def handle(self, *args, **options):
++        if options['shop_id']:
++            self.stdout.write(f"Shop ID: {options['shop_id']}")
++        elif options['shop_name']:
++            self.stdout.write(f"Shop Name: {options['shop_name']}")
++        else:
++            self.stdout.write("No shop specified")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..59378a91f2
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,74 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Add current directory to Python path
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++
++# Minimal Django settings
++settings.configure(
++    INSTALLED_APPS=[
++        'test_commands',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++
++django.setup()
++
++# Test comprehensive functionality
++try:
++    from django.core.management import call_command
++    from django.core.management.base import CommandError
++    
++    print("Testing comprehensive functionality...")
++    
++    # Test 1: Mutually exclusive group with first argument
++    try:
++        result = call_command('test_mutually_exclusive', shop_id=123)
++        print("SUCCESS: Mutually exclusive group with shop_id works")
++    except Exception as e:
++        print(f"FAILED: Mutually exclusive group with shop_id failed: {e}")
++    
++    # Test 2: Mutually exclusive group with second argument
++    try:
++        result = call_command('test_mutually_exclusive', shop_name='my_shop')
++        print("SUCCESS: Mutually exclusive group with shop_name works")
++    except Exception as e:
++        print(f"FAILED: Mutually exclusive group with shop_name failed: {e}")
++    
++    # Test 3: Mix of mutually exclusive group and regular arguments
++    # Let's modify our test command to include regular arguments
++    from test_commands.management.commands.test_mutually_exclusive import Command
++    
++    # Monkey patch to add a regular required argument
++    original_handle = Command.handle
++    def handle_with_regular_arg(self, *args, **options):
++        if options['shop_id']:
++            self.stdout.write(f"Shop ID: {options['shop_id']}, Regular: {options.get('regular_arg', 'not_provided')}")
++        elif options['shop_name']:
++            self.stdout.write(f"Shop Name: {options['shop_name']}, Regular: {options.get('regular_arg', 'not_provided')}")
++        return original_handle(self, *args, **options)
++    
++    original_add_arguments = Command.add_arguments
++    def add_arguments_with_regular(self, parser):
++        original_add_arguments(self, parser)
++        parser.add_argument('--regular-arg', required=False, default='default_value')
++    
++    Command.handle = handle_with_regular_arg
++    Command.add_arguments = add_arguments_with_regular
++    
++    # Test with both mutually exclusive and regular arguments
++    try:
++        result = call_command('test_mutually_exclusive', shop_id=456, regular_arg='test_value')
++        print("SUCCESS: Mix of mutually exclusive and regular arguments works")
++    except Exception as e:
++        print(f"FAILED: Mix of mutually exclusive and regular arguments failed: {e}")
++        
++    print("All tests completed successfully!")
++        
++except Exception as e:
++    print(f"Error setting up test: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..193cc876fe
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,76 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Add current directory to Python path
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++
++# Minimal Django settings
++settings.configure(
++    INSTALLED_APPS=[
++        'test_commands',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++
++django.setup()
++
++# Test edge cases
++try:
++    from django.core.management import call_command
++    from django.core.management.base import CommandError
++    
++    print("Testing edge cases...")
++    
++    # Test 1: Should fail when no argument from mutually exclusive group is provided
++    try:
++        call_command('test_mutually_exclusive')
++        print("FAILED: Should have raised an error for missing required argument")
++    except CommandError as e:
++        if "one of the arguments" in str(e):
++            print("SUCCESS: Correctly raised error for missing required argument")
++        else:
++            print(f"FAILED: Wrong error message: {e}")
++    except Exception as e:
++        print(f"FAILED: Unexpected error: {e}")
++    
++    # Test 2: Should fail when both arguments from mutually exclusive group are provided
++    try:
++        call_command('test_mutually_exclusive', shop_id=1, shop_name='test')
++        print("FAILED: Should have raised an error for providing both mutually exclusive arguments")
++    except CommandError as e:
++        if "not allowed with argument" in str(e):
++            print("SUCCESS: Correctly raised error for providing both mutually exclusive arguments")
++        else:
++            print(f"FAILED: Wrong error message: {e}")
++    except Exception as e:
++        print(f"FAILED: Unexpected error: {e}")
++        
++    # Test 3: Test with non-required mutually exclusive group (should still work)
++    # First, let's create a command with non-required mutually exclusive group
++    from test_commands.management.commands.test_mutually_exclusive import Command
++    
++    # Monkey patch to add a non-required mutually exclusive group
++    original_add_arguments = Command.add_arguments
++    def add_arguments_with_optional_group(self, parser):
++        original_add_arguments(self, parser)
++        # Add a non-required mutually exclusive group
++        optional_group = parser.add_mutually_exclusive_group(required=False)
++        optional_group.add_argument('--optional-id', type=int, dest='optional_id')
++        optional_group.add_argument('--optional-name', type=str, dest='optional_name')
++    
++    Command.add_arguments = add_arguments_with_optional_group
++    
++    # Test with optional mutually exclusive group
++    try:
++        call_command('test_mutually_exclusive', shop_id=1, optional_id=5)
++        print("SUCCESS: Optional mutually exclusive group works correctly")
++    except Exception as e:
++        print(f"FAILED: Optional mutually exclusive group failed: {e}")
++        
++except Exception as e:
++    print(f"Error setting up test: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..6cc1a98980
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,50 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Add current directory to Python path
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++
++# Minimal Django settings
++settings.configure(
++    INSTALLED_APPS=[
++        'test_commands',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++
++django.setup()
++
++# Test the fix
++try:
++    from django.core.management import call_command
++    
++    print("Testing call_command with mutually exclusive group argument...")
++    
++    # This should work now with our fix
++    try:
++        call_command('test_mutually_exclusive', shop_id=1)
++        print("SUCCESS: call_command with shop_id=1 worked!")
++    except Exception as e:
++        print(f"FAILED: call_command with shop_id=1 failed with error: {e}")
++    
++    # This should also work
++    try:
++        call_command('test_mutually_exclusive', shop_name='test_shop')
++        print("SUCCESS: call_command with shop_name='test_shop' worked!")
++    except Exception as e:
++        print(f"FAILED: call_command with shop_name='test_shop' failed with error: {e}")
++        
++    # Test with positional arguments format (this should still work)
++    try:
++        call_command('test_mutually_exclusive', '--shop-id=2')
++        print("SUCCESS: call_command with '--shop-id=2' worked!")
++    except Exception as e:
++        print(f"FAILED: call_command with '--shop-id=2' failed with error: {e}")
++        
++except Exception as e:
++    print(f"Error setting up test: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_no_mutually_exclusive.py b/test_no_mutually_exclusive.py
+new file mode 100644
+index 0000000000..fae7dd414b
+--- /dev/null
++++ b/test_no_mutually_exclusive.py
+@@ -0,0 +1,54 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Add current directory to Python path
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++
++# Minimal Django settings
++settings.configure(
++    INSTALLED_APPS=[
++        'test_commands',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++
++django.setup()
++
++# Create a simple command without mutually exclusive groups
++from django.core.management.base import BaseCommand
++
++class SimpleCommand(BaseCommand):
++    help = 'Simple test command'
++    
++    def add_arguments(self, parser):
++        parser.add_argument('--normal-arg', required=True)
++        parser.add_argument('--optional-arg', default='default')
++
++    def handle(self, *args, **options):
++        self.stdout.write(f"Normal: {options['normal_arg']}, Optional: {options['optional_arg']}")
++
++# Monkey patch our test command to use this simple version
++from test_commands.management.commands.test_mutually_exclusive import Command
++Command.add_arguments = SimpleCommand.add_arguments
++Command.handle = SimpleCommand.handle
++
++# Test that normal required arguments still work
++try:
++    from django.core.management import call_command
++    
++    print("Testing normal required arguments (no mutually exclusive groups)...")
++    
++    # This should work
++    try:
++        call_command('test_mutually_exclusive', normal_arg='test_value')
++        print("SUCCESS: Normal required arguments work correctly")
++    except Exception as e:
++        print(f"FAILED: Normal required arguments failed: {e}")
++        
++except Exception as e:
++    print(f"Error setting up test: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_regular_required.py b/test_regular_required.py
+new file mode 100644
+index 0000000000..e0fbab537d
+--- /dev/null
++++ b/test_regular_required.py
+@@ -0,0 +1,77 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Add current directory to Python path
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++
++# Minimal Django settings
++settings.configure(
++    INSTALLED_APPS=[
++        'test_commands',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++
++django.setup()
++
++# Create a command with regular required arguments
++from django.core.management.base import BaseCommand
++
++class TestRegularRequiredCommand(BaseCommand):
++    help = 'Test command with regular required arguments'
++    
++    def add_arguments(self, parser):
++        parser.add_argument('--required-arg', required=True, type=str)
++        parser.add_argument('--optional-arg', required=False, type=str, default='default')
++
++    def handle(self, *args, **options):
++        self.stdout.write(f"Required: {options['required_arg']}, Optional: {options['optional_arg']}")
++
++# Register the command manually
++from django.core.management import get_commands, load_command_class
++import django.core.management.commands
++sys.modules['django.core.management.commands.test_regular_required'] = type('module', (), {
++    'Command': TestRegularRequiredCommand
++})
++
++# Monkey patch get_commands to include our test command
++original_get_commands = get_commands
++def patched_get_commands():
++    commands = original_get_commands()
++    commands['test_regular_required'] = 'django.core.management.commands'
++    return commands
++django.core.management.get_commands = patched_get_commands
++
++# Test regular required arguments
++try:
++    from django.core.management import call_command
++    from django.core.management.base import CommandError
++    
++    print("Testing regular required arguments...")
++    
++    # Test 1: Should work with required argument provided
++    try:
++        call_command('test_regular_required', required_arg='test_value')
++        print("SUCCESS: Regular required argument works correctly")
++    except Exception as e:
++        print(f"FAILED: Regular required argument failed: {e}")
++    
++    # Test 2: Should fail when required argument is missing
++    try:
++        call_command('test_regular_required')
++        print("FAILED: Should have raised an error for missing required argument")
++    except CommandError as e:
++        if "the following arguments are required" in str(e) or "required" in str(e).lower():
++            print("SUCCESS: Correctly raised error for missing regular required argument")
++        else:
++            print(f"FAILED: Wrong error message: {e}")
++    except Exception as e:
++        print(f"FAILED: Unexpected error: {e}")
++        
++except Exception as e:
++    print(f"Error setting up test: {e}")
++    import traceback
++    traceback.print_exc()

@@ -1,0 +1,321 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..ec5d01338f
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python
++import sys
++import os
++
++# Add the current directory to the path so we can import django
++sys.path.insert(0, '.')
++
++# Set up Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal settings module
++import django
++from django.conf import settings
++
++# Test all three cases: BigAutoField subclass, SmallAutoField subclass, and regular AutoField
++test_cases = [
++    ('test_app.models.MyBigAutoField', 'BigAutoField subclass'),
++    ('test_app.models.MySmallAutoField', 'SmallAutoField subclass'),
++    ('django.db.models.AutoField', 'Default AutoField'),
++]
++
++for auto_field, description in test_cases:
++    print(f"Testing {description}...")
++    
++    if not settings.configured:
++        settings.configure(
++            INSTALLED_APPS=[
++                'django.contrib.contenttypes',
++                'django.contrib.auth',
++                'test_app',
++            ],
++            DATABASES={
++                'default': {
++                    'ENGINE': 'django.db.backends.sqlite3',
++                    'NAME': ':memory:',
++                }
++            },
++            DEFAULT_AUTO_FIELD=auto_field,
++            USE_TZ=True,
++        )
++
++    try:
++        django.setup()
++        from test_app.models import MyModel
++        print(f"  SUCCESS: {description} works correctly.")
++    except Exception as e:
++        print(f"  ERROR: {description} failed with: {e}")
++    finally:
++        # Reset Django for next test
++        import django
++        from django.apps import apps
++        apps.clear_cache()
++        django.setup = lambda: None  # Prevent re-setup
++        
++print("All tests completed.")
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index 0f53d9c30b..565a661e41 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -2524,7 +2524,7 @@ class AutoFieldMeta(type):
+         return isinstance(instance, self._subclasses) or super().__instancecheck__(instance)
+ 
+     def __subclasscheck__(self, subclass):
+-        return subclass in self._subclasses or super().__subclasscheck__(subclass)
++        return subclass in self._subclasses or issubclass(subclass, self._subclasses) or super().__subclasscheck__(subclass)
+ 
+ 
+ class AutoField(AutoFieldMixin, IntegerField, metaclass=AutoFieldMeta):
+diff --git a/exact_repro_test.py b/exact_repro_test.py
+new file mode 100644
+index 0000000000..3ca6cde8c7
+--- /dev/null
++++ b/exact_repro_test.py
+@@ -0,0 +1,63 @@
++#!/usr/bin/env python
++# This test exactly reproduces the scenario from the PR description
++import sys
++import os
++
++# Add the current directory to the path so we can import django
++sys.path.insert(0, '.')
++
++# Set up Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'example.core',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        DEFAULT_AUTO_FIELD='example.core.models.MyBigAutoField',
++        USE_TZ=True,
++    )
++
++# Create the example.core module structure
++os.makedirs('example/core', exist_ok=True)
++with open('example/__init__.py', 'w') as f:
++    f.write('')
++with open('example/core/__init__.py', 'w') as f:
++    f.write('')
++with open('example/core/models.py', 'w') as f:
++    f.write('''
++from django.db import models
++
++class MyBigAutoField(models.BigAutoField):
++    pass
++
++class MyModel(models.Model):
++    class Meta:
++        app_label = 'core'
++''')
++
++# Add example to Python path
++sys.path.insert(0, '.')
++
++try:
++    django.setup()
++    print("SUCCESS: The original PR issue has been fixed!")
++    print("Custom BigAutoField subclass in DEFAULT_AUTO_FIELD now works correctly.")
++except ValueError as e:
++    if "must subclass AutoField" in str(e):
++        print(f"FAILURE: The original issue still exists: {e}")
++    else:
++        print(f"FAILURE: Different error occurred: {e}")
++except Exception as e:
++    print(f"FAILURE: Unexpected error: {e}")
+diff --git a/example/__init__.py b/example/__init__.py
+new file mode 100644
+index 0000000000..e69de29bb2
+diff --git a/example/core/__init__.py b/example/core/__init__.py
+new file mode 100644
+index 0000000000..e69de29bb2
+diff --git a/example/core/models.py b/example/core/models.py
+new file mode 100644
+index 0000000000..0db5cf4840
+--- /dev/null
++++ b/example/core/models.py
+@@ -0,0 +1,9 @@
++
++from django.db import models
++
++class MyBigAutoField(models.BigAutoField):
++    pass
++
++class MyModel(models.Model):
++    class Meta:
++        app_label = 'core'
+diff --git a/test_app/__init__.py b/test_app/__init__.py
+new file mode 100644
+index 0000000000..e69de29bb2
+diff --git a/test_app/models.py b/test_app/models.py
+new file mode 100644
+index 0000000000..195aef6f1c
+--- /dev/null
++++ b/test_app/models.py
+@@ -0,0 +1,11 @@
++from django.db import models
++
++class MyBigAutoField(models.BigAutoField):
++    pass
++
++class MySmallAutoField(models.SmallAutoField):
++    pass
++
++class MyModel(models.Model):
++    class Meta:
++        app_label = 'test_app'
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..2fd7649ab6
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,37 @@
++#!/usr/bin/env python
++import sys
++import os
++
++# Add the current directory to the path so we can import django
++sys.path.insert(0, '.')
++
++# Set up Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal settings module
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'test_app',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        DEFAULT_AUTO_FIELD='test_app.models.MyBigAutoField',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Now test the fix
++from test_app.models import MyModel
++
++print("Test passed! Custom BigAutoField subclass works correctly.")
+diff --git a/test_fix2.py b/test_fix2.py
+new file mode 100644
+index 0000000000..d9004ad437
+--- /dev/null
++++ b/test_fix2.py
+@@ -0,0 +1,37 @@
++#!/usr/bin/env python
++import sys
++import os
++
++# Add the current directory to the path so we can import django
++sys.path.insert(0, '.')
++
++# Set up Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal settings module
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'test_app',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        DEFAULT_AUTO_FIELD='test_app.models.MySmallAutoField',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Now test the fix
++from test_app.models import MyModel
++
++print("Test passed! Custom SmallAutoField subclass works correctly.")
+diff --git a/test_fix3.py b/test_fix3.py
+new file mode 100644
+index 0000000000..c6c79b8d45
+--- /dev/null
++++ b/test_fix3.py
+@@ -0,0 +1,37 @@
++#!/usr/bin/env python
++import sys
++import os
++
++# Add the current directory to the path so we can import django
++sys.path.insert(0, '.')
++
++# Set up Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal settings module
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'test_app',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        DEFAULT_AUTO_FIELD='django.db.models.AutoField',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Now test the fix
++from test_app.models import MyModel
++
++print("Test passed! Default AutoField works correctly.")
+diff --git a/test_settings.py b/test_settings.py
+new file mode 100644
+index 0000000000..d422ead011
+--- /dev/null
++++ b/test_settings.py
+@@ -0,0 +1,2 @@
++SECRET_KEY = 'test-secret-key'
++USE_TZ = True

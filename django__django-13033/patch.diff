@@ -1,0 +1,453 @@
+diff --git a/django/db/models/sql/compiler.py b/django/db/models/sql/compiler.py
+index abbb1e37cb..a8f5b61fbe 100644
+--- a/django/db/models/sql/compiler.py
++++ b/django/db/models/sql/compiler.py
+@@ -727,7 +727,7 @@ class SQLCompiler:
+         # If we get to this point and the field is a relation to another model,
+         # append the default ordering for that model unless it is the pk
+         # shortcut or the attribute name of the field that is specified.
+-        if field.is_relation and opts.ordering and getattr(field, 'attname', None) != name and name != 'pk':
++        if field.is_relation and opts.ordering and getattr(field, 'attname', None) != pieces[-1] and name != 'pk':
+             # Firstly, avoid infinite loops.
+             already_seen = already_seen or set()
+             join_tuple = tuple(getattr(self.query.alias_map[j], 'join_cols', None) for j in joins)
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..3f58d1aa0a
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,97 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import F
++
++# Define the models from the issue
++class OneModel(models.Model):
++    class Meta:
++        ordering = ("-id",)
++        app_label = 'test'
++    id = models.BigAutoField(primary_key=True)
++    root = models.ForeignKey("self", on_delete=models.CASCADE, null=True)
++    oneval = models.BigIntegerField(null=True)
++
++class TwoModel(models.Model):
++    class Meta:
++        app_label = 'test'
++    id = models.BigAutoField(primary_key=True)
++    record = models.ForeignKey(OneModel, on_delete=models.CASCADE)
++    twoval = models.BigIntegerField(null=True)
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(OneModel)
++    schema_editor.create_model(TwoModel)
++
++print("=== COMPREHENSIVE TEST OF THE FIX ===")
++
++# Test 1: The original bug - should now work correctly
++qs = TwoModel.objects.filter(record__oneval__in=[1,2,3])
++qs = qs.order_by("record__root_id")
++sql1 = str(qs.query)
++print("1. record__root_id (THE BUG FIX):")
++print(sql1)
++assert "ORDER BY" in sql1 and "root_id" in sql1 and "ASC" in sql1
++assert "LEFT OUTER JOIN" not in sql1  # Should not have extra join
++print("PASS: No extra JOIN, correct ordering by root_id ASC")
++print()
++
++# Test 2: Descending order
++qs = TwoModel.objects.filter(record__oneval__in=[1,2,3])
++qs = qs.order_by("-record__root_id")
++sql2 = str(qs.query)
++print("2. -record__root_id (DESCENDING):")
++print(sql2)
++assert "ORDER BY" in sql2 and "root_id" in sql2 and "DESC" in sql2
++assert "LEFT OUTER JOIN" not in sql2  # Should not have extra join
++print("PASS: No extra JOIN, correct ordering by root_id DESC")
++print()
++
++# Test 3: Normal relation ordering (should still work)
++qs = TwoModel.objects.filter(record__oneval__in=[1,2,3])
++qs = qs.order_by("record__root")
++sql3 = str(qs.query)
++print("3. record__root (RELATION ORDERING):")
++print(sql3)
++assert "ORDER BY" in sql3 and "id" in sql3 and "DESC" in sql3
++assert "LEFT OUTER JOIN" in sql3  # Should have extra join for relation
++print("PASS: Extra JOIN present, applies related model ordering")
++print()
++
++# Test 4: Explicit field path (should work like before)
++qs = TwoModel.objects.filter(record__oneval__in=[1,2,3])
++qs = qs.order_by("record__root__id")
++sql4 = str(qs.query)
++print("4. record__root__id (EXPLICIT FIELD PATH):")
++print(sql4)
++assert "ORDER BY" in sql4 and "root_id" in sql4 and "ASC" in sql4
++assert "LEFT OUTER JOIN" not in sql4  # Should not have extra join
++print("PASS: No extra JOIN, correct ordering by root_id ASC")
++print()
++
++print("=== ALL TESTS PASSED! ===")
++print("The fix correctly handles self-referencing foreign key ordering.")
+diff --git a/fix.py b/fix.py
+new file mode 100644
+index 0000000000..0e6cd6ab47
+--- /dev/null
++++ b/fix.py
+@@ -0,0 +1,101 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++)
++
++django.setup()
++
++# Monkey patch the find_ordering_name method
++from django.db.models.sql.compiler import SQLCompiler
++
++original_find_ordering_name = SQLCompiler.find_ordering_name
++
++def patched_find_ordering_name(self, name, opts, alias=None, default_order='ASC', already_seen=None):
++    """
++    Return the table alias (the name might be ambiguous, the alias will
++    not be) and column name for ordering by the given 'name' parameter.
++    The 'name' is of the form 'field1__field2__...__fieldN'.
++    """
++    from django.db.models.sql.query import get_order_dir
++    from django.db.models.constants import LOOKUP_SEP
++    from django.core.exceptions import FieldError
++    from django.db.models.expressions import OrderBy
++    
++    name, order = get_order_dir(name, default_order)
++    descending = order == 'DESC'
++    pieces = name.split(LOOKUP_SEP)
++    field, targets, alias, joins, path, opts, transform_function = self._setup_joins(pieces, opts, alias)
++
++    # If we get to this point and the field is a relation to another model,
++    # append the default ordering for that model unless it is the pk
++    # shortcut or the attribute name of the field that is specified.
++    if field.is_relation and opts.ordering and getattr(field, 'attname', None) != pieces[-1] and name != 'pk':
++        # Firstly, avoid infinite loops.
++        already_seen = already_seen or set()
++        join_tuple = tuple(getattr(self.query.alias_map[j], 'join_cols', None) for j in joins)
++        if join_tuple in already_seen:
++            raise FieldError('Infinite loop caused by ordering.')
++        already_seen.add(join_tuple)
++
++        results = []
++        for item in opts.ordering:
++            if hasattr(item, 'resolve_expression') and not isinstance(item, OrderBy):
++                item = item.desc() if descending else item.asc()
++            if isinstance(item, OrderBy):
++                results.append((item, False))
++                continue
++            results.extend(self.find_ordering_name(item, opts, alias,
++                                                   order, already_seen))
++        return results
++    targets, alias, _ = self.query.trim_joins(targets, joins, path)
++    return [(OrderBy(transform_function(t, alias), descending=descending), False) for t in targets]
++
++SQLCompiler.find_ordering_name = patched_find_ordering_name
++
++from django.db import models
++from django.db.models import F
++
++# Define the models from the issue
++class OneModel(models.Model):
++    class Meta:
++        ordering = ("-id",)
++        app_label = 'test'
++    id = models.BigAutoField(primary_key=True)
++    root = models.ForeignKey("self", on_delete=models.CASCADE, null=True)
++    oneval = models.BigIntegerField(null=True)
++
++class TwoModel(models.Model):
++    class Meta:
++        app_label = 'test'
++    id = models.BigAutoField(primary_key=True)
++    record = models.ForeignKey(OneModel, on_delete=models.CASCADE)
++    twoval = models.BigIntegerField(null=True)
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(OneModel)
++    schema_editor.create_model(TwoModel)
++
++# Test the problematic query
++qs = TwoModel.objects.filter(record__oneval__in=[1,2,3])
++qs = qs.order_by("record__root_id")
++print("Query with record__root_id (after fix):")
++print(str(qs.query))
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..582134d2b0
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,78 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import F
++
++# Define the models from the issue
++class OneModel(models.Model):
++    class Meta:
++        ordering = ("-id",)
++        app_label = 'test'
++    id = models.BigAutoField(primary_key=True)
++    root = models.ForeignKey("self", on_delete=models.CASCADE, null=True)
++    oneval = models.BigIntegerField(null=True)
++
++class TwoModel(models.Model):
++    class Meta:
++        app_label = 'test'
++    id = models.BigAutoField(primary_key=True)
++    record = models.ForeignKey(OneModel, on_delete=models.CASCADE)
++    twoval = models.BigIntegerField(null=True)
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(OneModel)
++    schema_editor.create_model(TwoModel)
++
++print("Testing edge cases:")
++
++# Test 1: Normal foreign key ordering (should still apply related model ordering)
++qs = TwoModel.objects.filter(record__oneval__in=[1,2,3])
++qs = qs.order_by("record__root")
++print("1. record__root (should apply related model ordering):")
++print(str(qs.query))
++print()
++
++# Test 2: Explicitly ordering by related model's field (should apply related model ordering)
++qs = TwoModel.objects.filter(record__oneval__in=[1,2,3])
++qs = qs.order_by("record__root__id")
++print("2. record__root__id (should apply related model ordering):")
++print(str(qs.query))
++print()
++
++# Test 3: The fixed case - ordering by foreign key column directly
++qs = TwoModel.objects.filter(record__oneval__in=[1,2,3])
++qs = qs.order_by("record__root_id")
++print("3. record__root_id (should NOT apply related model ordering):")
++print(str(qs.query))
++print()
++
++# Test 4: Test with descending order
++qs = TwoModel.objects.filter(record__oneval__in=[1,2,3])
++qs = qs.order_by("-record__root_id")
++print("4. -record__root_id (should NOT apply related model ordering):")
++print(str(qs.query))
++print()
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..7093a56b33
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import F
++
++# Define the models from the issue
++class OneModel(models.Model):
++    class Meta:
++        ordering = ("-id",)
++        app_label = 'test'
++    id = models.BigAutoField(primary_key=True)
++    root = models.ForeignKey("self", on_delete=models.CASCADE, null=True)
++    oneval = models.BigIntegerField(null=True)
++
++class TwoModel(models.Model):
++    class Meta:
++        app_label = 'test'
++    id = models.BigAutoField(primary_key=True)
++    record = models.ForeignKey(OneModel, on_delete=models.CASCADE)
++    twoval = models.BigIntegerField(null=True)
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(OneModel)
++    schema_editor.create_model(TwoModel)
++
++# Test the problematic query
++qs = TwoModel.objects.filter(record__oneval__in=[1,2,3])
++qs = qs.order_by("record__root_id")
++print("Query with record__root_id:")
++print(str(qs.query))
++
++# Test the working query
++qs = TwoModel.objects.filter(record__oneval__in=[1,2,3])
++qs = qs.order_by("record__root__id")
++print("\nQuery with record__root__id:")
++print(str(qs.query))
++
++# Test with annotation workaround
++qs = TwoModel.objects.filter(record__oneval__in=[1,2,3])
++qs = qs.annotate(root_id=F("record__root_id"))
++qs = qs.order_by("root_id")
++print("\nQuery with annotation workaround:")
++print(str(qs.query))
+diff --git a/test_issue_debug.py b/test_issue_debug.py
+new file mode 100644
+index 0000000000..f065874014
+--- /dev/null
++++ b/test_issue_debug.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import F
++
++# Define the models from the issue
++class OneModel(models.Model):
++    class Meta:
++        ordering = ("-id",)
++        app_label = 'test'
++    id = models.BigAutoField(primary_key=True)
++    root = models.ForeignKey("self", on_delete=models.CASCADE, null=True)
++    oneval = models.BigIntegerField(null=True)
++
++class TwoModel(models.Model):
++    class Meta:
++        app_label = 'test'
++    id = models.BigAutoField(primary_key=True)
++    record = models.ForeignKey(OneModel, on_delete=models.CASCADE)
++    twoval = models.BigIntegerField(null=True)
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(OneModel)
++    schema_editor.create_model(TwoModel)
++
++# Monkey patch to add debug output
++from django.db.models.sql.compiler import SQLCompiler
++
++original_find_ordering_name = SQLCompiler.find_ordering_name
++
++def debug_find_ordering_name(self, name, opts, alias=None, default_order='ASC', already_seen=None):
++    print(f"DEBUG: find_ordering_name called with name='{name}', opts={opts}")
++    result = original_find_ordering_name(self, name, opts, alias, default_order, already_seen)
++    print(f"DEBUG: find_ordering_name returning {result}")
++    return result
++
++SQLCompiler.find_ordering_name = debug_find_ordering_name
++
++# Test the problematic query
++qs = TwoModel.objects.filter(record__oneval__in=[1,2,3])
++qs = qs.order_by("record__root_id")
++print("Query with record__root_id:")
++print(str(qs.query))

@@ -1,0 +1,239 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..2a4ee2be4b
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,51 @@
++import matplotlib.pyplot as plt
++import numpy as np
++from matplotlib.contour import ContourSet
++from matplotlib.path import Path
++
++print("=== Final Comprehensive Test ===")
++
++# Test 1: Basic functionality
++print("\n1. Basic functionality test:")
++fig, ax = plt.subplots()
++x = np.linspace(-2, 2, 10)
++y = np.linspace(-2, 2, 10)
++X, Y = np.meshgrid(x, y)
++Z = X**2 + Y**2
++cs = ax.contour(X, Y, Z)
++
++# Get original paths
++original_paths = cs.get_paths()
++print(f"   Original paths: {len(original_paths)}")
++
++# Use set_paths
++new_paths = [Path(path.vertices * 2, path.codes) for path in original_paths]  # Scale by 2
++cs.set_paths(new_paths)
++updated_paths = cs.get_paths()
++print(f"   Updated paths: {len(updated_paths)}")
++print(f"   Functionality test: {'PASS' if len(updated_paths) == len(new_paths) else 'FAIL'}")
++
++# Test 2: Cartopy use case simulation
++print("\n2. Cartopy use case simulation:")
++# Simulate the Cartopy workaround
++paths = cs.get_paths()
++transformed_paths = [Path(path.vertices + [0.5, 0.5], path.codes) for path in paths]  # Translate
++paths[:] = transformed_paths
++print(f"   Workaround approach: {'PASS' if len(cs.get_paths()) == len(transformed_paths) else 'FAIL'}")
++
++# Reset and test new approach
++cs.set_paths(original_paths)
++new_transformed_paths = [Path(path.vertices + [0.5, 0.5], path.codes) for path in original_paths]
++cs.set_paths(new_transformed_paths)
++print(f"   set_paths approach: {'PASS' if len(cs.get_paths()) == len(new_transformed_paths) else 'FAIL'}")
++
++# Test 3: Edge cases
++print("\n3. Edge cases:")
++cs.set_paths([])  # Empty list
++print(f"   Empty list: {'PASS' if len(cs.get_paths()) == 0 else 'FAIL'}")
++
++cs.set_paths([Path([[0, 0], [1, 1]])])  # Single path
++print(f"   Single path: {'PASS' if len(cs.get_paths()) == 1 else 'FAIL'}")
++
++plt.close(fig)
++print("\n=== All tests completed ===")
+diff --git a/lib/matplotlib/contour.py b/lib/matplotlib/contour.py
+index 3f84250b64..03e8bb9fbd 100644
+--- a/lib/matplotlib/contour.py
++++ b/lib/matplotlib/contour.py
+@@ -1474,6 +1474,16 @@ class ContourSet(ContourLabeler, mcoll.Collection):
+                 linestyles=[self.get_linestyles()[idx % len(self.get_linestyles())]],
+             ):
+                 super().draw(renderer)
++    def set_paths(self, paths):
++        """
++        Set the paths for the contour set.
++
++        Parameters
++        ----------
++        paths : list of Path
++            The new paths to set.
++        """
++        self._paths[:] = paths
+ 
+ 
+ @_docstring.dedent_interpd
+diff --git a/test_cartopy_use_case.py b/test_cartopy_use_case.py
+new file mode 100644
+index 0000000000..bae12f8087
+--- /dev/null
++++ b/test_cartopy_use_case.py
+@@ -0,0 +1,44 @@
++import matplotlib.pyplot as plt
++import numpy as np
++from matplotlib.contour import ContourSet
++from matplotlib.path import Path
++
++# Create a simple test case
++fig, ax = plt.subplots()
++x = np.linspace(-2, 2, 10)
++y = np.linspace(-2, 2, 10)
++X, Y = np.meshgrid(x, y)
++Z = X**2 + Y**2
++
++# Create contour set
++cs = ax.contour(X, Y, Z)
++
++# Test the use case described in the PR
++print("Original approach (current workaround):")
++paths = cs.get_paths()
++original_count = len(paths)
++print(f"  Original paths count: {original_count}")
++
++# Create some dummy transformed paths (same structure, different coordinates)
++transformed_paths = [Path(path.vertices + 0.1, path.codes) for path in paths]
++print(f"  Transformed paths count: {len(transformed_paths)}")
++
++# Current approach - modifying the paths list in place
++paths[:] = transformed_paths
++print("  Paths updated using current approach: SUCCESS")
++
++# Reset to original
++paths[:] = cs.get_paths()
++
++# New approach - using set_paths method
++print("\nNew approach (proposed set_paths method):")
++cs.set_paths(transformed_paths)
++print("  Paths updated using set_paths method: SUCCESS")
++
++# Verify the paths were actually set
++final_paths = cs.get_paths()
++print(f"  Final paths count: {len(final_paths)}")
++print(f"  Paths correctly updated: {len(final_paths) == len(transformed_paths)}")
++
++plt.close(fig)
++print("\nCartopy use case test completed successfully")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..a9e7b5cec5
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,39 @@
++import matplotlib.pyplot as plt
++import numpy as np
++from matplotlib.contour import ContourSet
++from matplotlib.path import Path
++
++# Create a simple test case
++fig, ax = plt.subplots()
++x = np.linspace(-2, 2, 10)
++y = np.linspace(-2, 2, 10)
++X, Y = np.meshgrid(x, y)
++Z = X**2 + Y**2
++
++# Create contour set
++cs = ax.contour(X, Y, Z)
++
++print("Testing edge cases for set_paths method:")
++
++# Test 1: Setting empty list
++print("Test 1: Setting empty paths list")
++cs.set_paths([])
++paths = cs.get_paths()
++print(f"  Result: {len(paths)} paths (expected: 0)")
++
++# Test 2: Setting single path
++print("Test 2: Setting single path")
++single_path = [Path([[0, 0], [1, 1], [2, 0]])]
++cs.set_paths(single_path)
++paths = cs.get_paths()
++print(f"  Result: {len(paths)} paths (expected: 1)")
++
++# Test 3: Setting multiple paths
++print("Test 3: Setting multiple paths")
++multiple_paths = [Path([[i, i], [i+1, i+1]]) for i in range(5)]
++cs.set_paths(multiple_paths)
++paths = cs.get_paths()
++print(f"  Result: {len(paths)} paths (expected: 5)")
++
++plt.close(fig)
++print("\nEdge case tests completed successfully")
+diff --git a/test_method_location.py b/test_method_location.py
+new file mode 100644
+index 0000000000..8977fa6c20
+--- /dev/null
++++ b/test_method_location.py
+@@ -0,0 +1,25 @@
++import matplotlib.pyplot as plt
++import numpy as np
++from matplotlib.contour import ContourSet
++
++# Create a simple test case
++fig, ax = plt.subplots()
++x = np.linspace(-2, 2, 10)
++y = np.linspace(-2, 2, 10)
++X, Y = np.meshgrid(x, y)
++Z = X**2 + Y**2
++
++# Create contour set
++cs = ax.contour(X, Y, Z)
++
++# Check method location
++print("ContourSet methods containing 'set':")
++methods = [method for method in dir(cs) if 'set' in method.lower()]
++for method in sorted(methods):
++    print(f"  {method}")
++
++# Check if set_paths is defined in ContourSet (not inherited)
++print(f"\nset_paths in ContourSet.__dict__: {'set_paths' in ContourSet.__dict__}")
++print(f"set_paths in cs.__class__.__dict__: {'set_paths' in cs.__class__.__dict__}")
++
++plt.close(fig)
+diff --git a/test_set_paths.py b/test_set_paths.py
+new file mode 100644
+index 0000000000..727b017961
+--- /dev/null
++++ b/test_set_paths.py
+@@ -0,0 +1,29 @@
++import matplotlib.pyplot as plt
++import numpy as np
++from matplotlib.contour import ContourSet
++
++# Create a simple test case
++fig, ax = plt.subplots()
++x = np.linspace(-2, 2, 100)
++y = np.linspace(-2, 2, 100)
++X, Y = np.meshgrid(x, y)
++Z = X**2 + Y**2
++
++# Create contour set
++cs = ax.contour(X, Y, Z)
++
++# Test that set_paths method exists
++print("set_paths method exists:", hasattr(cs, 'set_paths'))
++
++# Get original paths
++original_paths = cs.get_paths()
++print("Original paths count:", len(original_paths))
++
++# Test setting paths (this should work with our new method)
++# For this test, we'll just set the same paths back
++if hasattr(cs, 'set_paths'):
++    cs.set_paths(original_paths)
++    print("set_paths method executed successfully")
++
++plt.close(fig)
++print("Test completed successfully")

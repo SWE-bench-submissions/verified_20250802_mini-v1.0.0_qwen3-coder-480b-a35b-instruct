@@ -1,0 +1,1685 @@
+diff --git a/django/template/library.py b/django/template/library.py
+index 20bc86dac8..04d1dfcc61 100644
+--- a/django/template/library.py
++++ b/django/template/library.py
+@@ -255,21 +255,39 @@ def parse_bits(parser, bits, params, varargs, varkw, defaults,
+         kwarg for kwarg in kwonly
+         if not kwonly_defaults or kwarg not in kwonly_defaults
+     ]
++    # Keyword-only arguments with defaults are optional
++    unhandled_kwonly_defaults = list(kwonly_defaults.keys()) if kwonly_defaults else []
+     for bit in bits:
+         # First we try to extract a potential kwarg from the bit
+         kwarg = token_kwargs([bit], parser)
+         if kwarg:
+             # The kwarg was successfully extracted
+             param, value = kwarg.popitem()
+-            if param not in params and param not in unhandled_kwargs and varkw is None:
++            if param in kwargs:
++                # The keyword argument has already been supplied once
++                raise TemplateSyntaxError(
++                    "'%s' received multiple values for keyword argument '%s'" %
++                    (name, param))
++            elif param not in params and param not in unhandled_kwargs and param not in unhandled_kwonly_defaults and varkw is None:
+                 # An unexpected keyword argument was supplied
+                 raise TemplateSyntaxError(
+                     "'%s' received unexpected keyword argument '%s'" %
+                     (name, param))
+-            elif param in kwargs:
+-                # The keyword argument has already been supplied once
++            else:
++                # All good, record the keyword argument
++                kwargs[str(param)] = value
++                if param in unhandled_params:
++                    # If using the keyword syntax for a positional arg, then
++                    # consume it.
++                    unhandled_params.remove(param)
++                elif param in unhandled_kwonly_defaults:
++                    # Same for keyword-only arguments with defaults
++                    unhandled_kwonly_defaults.remove(param)
++                elif param in unhandled_kwargs:
++                    # Same for keyword-only arguments
++                    unhandled_kwargs.remove(param)
+                 raise TemplateSyntaxError(
+-                    "'%s' received multiple values for keyword argument '%s'" %
++                    "'%s' received unexpected keyword argument '%s'" %
+                     (name, param))
+             else:
+                 # All good, record the keyword argument
+@@ -278,6 +296,9 @@ def parse_bits(parser, bits, params, varargs, varkw, defaults,
+                     # If using the keyword syntax for a positional arg, then
+                     # consume it.
+                     unhandled_params.remove(param)
++                elif param in unhandled_kwonly_defaults:
++                    # Same for keyword-only arguments with defaults
++                    unhandled_kwonly_defaults.remove(param)
+                 elif param in unhandled_kwargs:
+                     # Same for keyword-only arguments
+                     unhandled_kwargs.remove(param)
+@@ -301,7 +322,7 @@ def parse_bits(parser, bits, params, varargs, varkw, defaults,
+         # Consider the last n params handled, where n is the
+         # number of defaults.
+         unhandled_params = unhandled_params[:-len(defaults)]
+-    if unhandled_params or unhandled_kwargs:
++    if unhandled_params or unhandled_kwargs or unhandled_kwonly_defaults:
+         # Some positional arguments were not supplied
+         raise TemplateSyntaxError(
+             "'%s' did not receive value(s) for the argument(s): %s" %
+diff --git a/django/template/library.py.backup b/django/template/library.py.backup
+new file mode 100644
+index 0000000000..20bc86dac8
+--- /dev/null
++++ b/django/template/library.py.backup
+@@ -0,0 +1,328 @@
++import functools
++from importlib import import_module
++from inspect import getfullargspec, unwrap
++
++from django.utils.html import conditional_escape
++from django.utils.itercompat import is_iterable
++
++from .base import Node, Template, token_kwargs
++from .exceptions import TemplateSyntaxError
++
++
++class InvalidTemplateLibrary(Exception):
++    pass
++
++
++class Library:
++    """
++    A class for registering template tags and filters. Compiled filter and
++    template tag functions are stored in the filters and tags attributes.
++    The filter, simple_tag, and inclusion_tag methods provide a convenient
++    way to register callables as tags.
++    """
++    def __init__(self):
++        self.filters = {}
++        self.tags = {}
++
++    def tag(self, name=None, compile_function=None):
++        if name is None and compile_function is None:
++            # @register.tag()
++            return self.tag_function
++        elif name is not None and compile_function is None:
++            if callable(name):
++                # @register.tag
++                return self.tag_function(name)
++            else:
++                # @register.tag('somename') or @register.tag(name='somename')
++                def dec(func):
++                    return self.tag(name, func)
++                return dec
++        elif name is not None and compile_function is not None:
++            # register.tag('somename', somefunc)
++            self.tags[name] = compile_function
++            return compile_function
++        else:
++            raise ValueError(
++                "Unsupported arguments to Library.tag: (%r, %r)" %
++                (name, compile_function),
++            )
++
++    def tag_function(self, func):
++        self.tags[getattr(func, "_decorated_function", func).__name__] = func
++        return func
++
++    def filter(self, name=None, filter_func=None, **flags):
++        """
++        Register a callable as a template filter. Example:
++
++        @register.filter
++        def lower(value):
++            return value.lower()
++        """
++        if name is None and filter_func is None:
++            # @register.filter()
++            def dec(func):
++                return self.filter_function(func, **flags)
++            return dec
++        elif name is not None and filter_func is None:
++            if callable(name):
++                # @register.filter
++                return self.filter_function(name, **flags)
++            else:
++                # @register.filter('somename') or @register.filter(name='somename')
++                def dec(func):
++                    return self.filter(name, func, **flags)
++                return dec
++        elif name is not None and filter_func is not None:
++            # register.filter('somename', somefunc)
++            self.filters[name] = filter_func
++            for attr in ('expects_localtime', 'is_safe', 'needs_autoescape'):
++                if attr in flags:
++                    value = flags[attr]
++                    # set the flag on the filter for FilterExpression.resolve
++                    setattr(filter_func, attr, value)
++                    # set the flag on the innermost decorated function
++                    # for decorators that need it, e.g. stringfilter
++                    if hasattr(filter_func, "_decorated_function"):
++                        setattr(filter_func._decorated_function, attr, value)
++            filter_func._filter_name = name
++            return filter_func
++        else:
++            raise ValueError(
++                "Unsupported arguments to Library.filter: (%r, %r)" %
++                (name, filter_func),
++            )
++
++    def filter_function(self, func, **flags):
++        name = getattr(func, "_decorated_function", func).__name__
++        return self.filter(name, func, **flags)
++
++    def simple_tag(self, func=None, takes_context=None, name=None):
++        """
++        Register a callable as a compiled template tag. Example:
++
++        @register.simple_tag
++        def hello(*args, **kwargs):
++            return 'world'
++        """
++        def dec(func):
++            params, varargs, varkw, defaults, kwonly, kwonly_defaults, _ = getfullargspec(unwrap(func))
++            function_name = (name or getattr(func, '_decorated_function', func).__name__)
++
++            @functools.wraps(func)
++            def compile_func(parser, token):
++                bits = token.split_contents()[1:]
++                target_var = None
++                if len(bits) >= 2 and bits[-2] == 'as':
++                    target_var = bits[-1]
++                    bits = bits[:-2]
++                args, kwargs = parse_bits(
++                    parser, bits, params, varargs, varkw, defaults,
++                    kwonly, kwonly_defaults, takes_context, function_name,
++                )
++                return SimpleNode(func, takes_context, args, kwargs, target_var)
++            self.tag(function_name, compile_func)
++            return func
++
++        if func is None:
++            # @register.simple_tag(...)
++            return dec
++        elif callable(func):
++            # @register.simple_tag
++            return dec(func)
++        else:
++            raise ValueError("Invalid arguments provided to simple_tag")
++
++    def inclusion_tag(self, filename, func=None, takes_context=None, name=None):
++        """
++        Register a callable as an inclusion tag:
++
++        @register.inclusion_tag('results.html')
++        def show_results(poll):
++            choices = poll.choice_set.all()
++            return {'choices': choices}
++        """
++        def dec(func):
++            params, varargs, varkw, defaults, kwonly, kwonly_defaults, _ = getfullargspec(unwrap(func))
++            function_name = (name or getattr(func, '_decorated_function', func).__name__)
++
++            @functools.wraps(func)
++            def compile_func(parser, token):
++                bits = token.split_contents()[1:]
++                args, kwargs = parse_bits(
++                    parser, bits, params, varargs, varkw, defaults,
++                    kwonly, kwonly_defaults, takes_context, function_name,
++                )
++                return InclusionNode(
++                    func, takes_context, args, kwargs, filename,
++                )
++            self.tag(function_name, compile_func)
++            return func
++        return dec
++
++
++class TagHelperNode(Node):
++    """
++    Base class for tag helper nodes such as SimpleNode and InclusionNode.
++    Manages the positional and keyword arguments to be passed to the decorated
++    function.
++    """
++    def __init__(self, func, takes_context, args, kwargs):
++        self.func = func
++        self.takes_context = takes_context
++        self.args = args
++        self.kwargs = kwargs
++
++    def get_resolved_arguments(self, context):
++        resolved_args = [var.resolve(context) for var in self.args]
++        if self.takes_context:
++            resolved_args = [context] + resolved_args
++        resolved_kwargs = {k: v.resolve(context) for k, v in self.kwargs.items()}
++        return resolved_args, resolved_kwargs
++
++
++class SimpleNode(TagHelperNode):
++
++    def __init__(self, func, takes_context, args, kwargs, target_var):
++        super().__init__(func, takes_context, args, kwargs)
++        self.target_var = target_var
++
++    def render(self, context):
++        resolved_args, resolved_kwargs = self.get_resolved_arguments(context)
++        output = self.func(*resolved_args, **resolved_kwargs)
++        if self.target_var is not None:
++            context[self.target_var] = output
++            return ''
++        if context.autoescape:
++            output = conditional_escape(output)
++        return output
++
++
++class InclusionNode(TagHelperNode):
++
++    def __init__(self, func, takes_context, args, kwargs, filename):
++        super().__init__(func, takes_context, args, kwargs)
++        self.filename = filename
++
++    def render(self, context):
++        """
++        Render the specified template and context. Cache the template object
++        in render_context to avoid reparsing and loading when used in a for
++        loop.
++        """
++        resolved_args, resolved_kwargs = self.get_resolved_arguments(context)
++        _dict = self.func(*resolved_args, **resolved_kwargs)
++
++        t = context.render_context.get(self)
++        if t is None:
++            if isinstance(self.filename, Template):
++                t = self.filename
++            elif isinstance(getattr(self.filename, 'template', None), Template):
++                t = self.filename.template
++            elif not isinstance(self.filename, str) and is_iterable(self.filename):
++                t = context.template.engine.select_template(self.filename)
++            else:
++                t = context.template.engine.get_template(self.filename)
++            context.render_context[self] = t
++        new_context = context.new(_dict)
++        # Copy across the CSRF token, if present, because inclusion tags are
++        # often used for forms, and we need instructions for using CSRF
++        # protection to be as simple as possible.
++        csrf_token = context.get('csrf_token')
++        if csrf_token is not None:
++            new_context['csrf_token'] = csrf_token
++        return t.render(new_context)
++
++
++def parse_bits(parser, bits, params, varargs, varkw, defaults,
++               kwonly, kwonly_defaults, takes_context, name):
++    """
++    Parse bits for template tag helpers simple_tag and inclusion_tag, in
++    particular by detecting syntax errors and by extracting positional and
++    keyword arguments.
++    """
++    if takes_context:
++        if params[0] == 'context':
++            params = params[1:]
++        else:
++            raise TemplateSyntaxError(
++                "'%s' is decorated with takes_context=True so it must "
++                "have a first argument of 'context'" % name)
++    args = []
++    kwargs = {}
++    unhandled_params = list(params)
++    unhandled_kwargs = [
++        kwarg for kwarg in kwonly
++        if not kwonly_defaults or kwarg not in kwonly_defaults
++    ]
++    for bit in bits:
++        # First we try to extract a potential kwarg from the bit
++        kwarg = token_kwargs([bit], parser)
++        if kwarg:
++            # The kwarg was successfully extracted
++            param, value = kwarg.popitem()
++            if param not in params and param not in unhandled_kwargs and varkw is None:
++                # An unexpected keyword argument was supplied
++                raise TemplateSyntaxError(
++                    "'%s' received unexpected keyword argument '%s'" %
++                    (name, param))
++            elif param in kwargs:
++                # The keyword argument has already been supplied once
++                raise TemplateSyntaxError(
++                    "'%s' received multiple values for keyword argument '%s'" %
++                    (name, param))
++            else:
++                # All good, record the keyword argument
++                kwargs[str(param)] = value
++                if param in unhandled_params:
++                    # If using the keyword syntax for a positional arg, then
++                    # consume it.
++                    unhandled_params.remove(param)
++                elif param in unhandled_kwargs:
++                    # Same for keyword-only arguments
++                    unhandled_kwargs.remove(param)
++        else:
++            if kwargs:
++                raise TemplateSyntaxError(
++                    "'%s' received some positional argument(s) after some "
++                    "keyword argument(s)" % name)
++            else:
++                # Record the positional argument
++                args.append(parser.compile_filter(bit))
++                try:
++                    # Consume from the list of expected positional arguments
++                    unhandled_params.pop(0)
++                except IndexError:
++                    if varargs is None:
++                        raise TemplateSyntaxError(
++                            "'%s' received too many positional arguments" %
++                            name)
++    if defaults is not None:
++        # Consider the last n params handled, where n is the
++        # number of defaults.
++        unhandled_params = unhandled_params[:-len(defaults)]
++    if unhandled_params or unhandled_kwargs:
++        # Some positional arguments were not supplied
++        raise TemplateSyntaxError(
++            "'%s' did not receive value(s) for the argument(s): %s" %
++            (name, ", ".join("'%s'" % p for p in unhandled_params + unhandled_kwargs)))
++    return args, kwargs
++
++
++def import_library(name):
++    """
++    Load a Library object from a template tag module.
++    """
++    try:
++        module = import_module(name)
++    except ImportError as e:
++        raise InvalidTemplateLibrary(
++            "Invalid template library specified. ImportError raised when "
++            "trying to load '%s': %s" % (name, e)
++        )
++    try:
++        return module.register
++    except AttributeError:
++        raise InvalidTemplateLibrary(
++            "Module  %s does not have a variable named 'register'" % name,
++        )
+diff --git a/django/template/library.py.orig b/django/template/library.py.orig
+new file mode 100644
+index 0000000000..446bd0845a
+--- /dev/null
++++ b/django/template/library.py.orig
+@@ -0,0 +1,338 @@
++import functools
++from importlib import import_module
++from inspect import getfullargspec, unwrap
++
++from django.utils.html import conditional_escape
++from django.utils.itercompat import is_iterable
++
++from .base import Node, Template, token_kwargs
++from .exceptions import TemplateSyntaxError
++
++
++class InvalidTemplateLibrary(Exception):
++    pass
++
++
++class Library:
++    """
++    A class for registering template tags and filters. Compiled filter and
++    template tag functions are stored in the filters and tags attributes.
++    The filter, simple_tag, and inclusion_tag methods provide a convenient
++    way to register callables as tags.
++    """
++    def __init__(self):
++        self.filters = {}
++        self.tags = {}
++
++    def tag(self, name=None, compile_function=None):
++        if name is None and compile_function is None:
++            # @register.tag()
++            return self.tag_function
++        elif name is not None and compile_function is None:
++            if callable(name):
++                # @register.tag
++                return self.tag_function(name)
++            else:
++                # @register.tag('somename') or @register.tag(name='somename')
++                def dec(func):
++                    return self.tag(name, func)
++                return dec
++        elif name is not None and compile_function is not None:
++            # register.tag('somename', somefunc)
++            self.tags[name] = compile_function
++            return compile_function
++        else:
++            raise ValueError(
++                "Unsupported arguments to Library.tag: (%r, %r)" %
++                (name, compile_function),
++            )
++
++    def tag_function(self, func):
++        self.tags[getattr(func, "_decorated_function", func).__name__] = func
++        return func
++
++    def filter(self, name=None, filter_func=None, **flags):
++        """
++        Register a callable as a template filter. Example:
++
++        @register.filter
++        def lower(value):
++            return value.lower()
++        """
++        if name is None and filter_func is None:
++            # @register.filter()
++            def dec(func):
++                return self.filter_function(func, **flags)
++            return dec
++        elif name is not None and filter_func is None:
++            if callable(name):
++                # @register.filter
++                return self.filter_function(name, **flags)
++            else:
++                # @register.filter('somename') or @register.filter(name='somename')
++                def dec(func):
++                    return self.filter(name, func, **flags)
++                return dec
++        elif name is not None and filter_func is not None:
++            # register.filter('somename', somefunc)
++            self.filters[name] = filter_func
++            for attr in ('expects_localtime', 'is_safe', 'needs_autoescape'):
++                if attr in flags:
++                    value = flags[attr]
++                    # set the flag on the filter for FilterExpression.resolve
++                    setattr(filter_func, attr, value)
++                    # set the flag on the innermost decorated function
++                    # for decorators that need it, e.g. stringfilter
++                    if hasattr(filter_func, "_decorated_function"):
++                        setattr(filter_func._decorated_function, attr, value)
++            filter_func._filter_name = name
++            return filter_func
++        else:
++            raise ValueError(
++                "Unsupported arguments to Library.filter: (%r, %r)" %
++                (name, filter_func),
++            )
++
++    def filter_function(self, func, **flags):
++        name = getattr(func, "_decorated_function", func).__name__
++        return self.filter(name, func, **flags)
++
++    def simple_tag(self, func=None, takes_context=None, name=None):
++        """
++        Register a callable as a compiled template tag. Example:
++
++        @register.simple_tag
++        def hello(*args, **kwargs):
++            return 'world'
++        """
++        def dec(func):
++            params, varargs, varkw, defaults, kwonly, kwonly_defaults, _ = getfullargspec(unwrap(func))
++            function_name = (name or getattr(func, '_decorated_function', func).__name__)
++
++            @functools.wraps(func)
++            def compile_func(parser, token):
++                bits = token.split_contents()[1:]
++                target_var = None
++                if len(bits) >= 2 and bits[-2] == 'as':
++                    target_var = bits[-1]
++                    bits = bits[:-2]
++                args, kwargs = parse_bits(
++                    parser, bits, params, varargs, varkw, defaults,
++                    kwonly, kwonly_defaults, takes_context, function_name,
++                )
++                return SimpleNode(func, takes_context, args, kwargs, target_var)
++            self.tag(function_name, compile_func)
++            return func
++
++        if func is None:
++            # @register.simple_tag(...)
++            return dec
++        elif callable(func):
++            # @register.simple_tag
++            return dec(func)
++        else:
++            raise ValueError("Invalid arguments provided to simple_tag")
++
++    def inclusion_tag(self, filename, func=None, takes_context=None, name=None):
++        """
++        Register a callable as an inclusion tag:
++
++        @register.inclusion_tag('results.html')
++        def show_results(poll):
++            choices = poll.choice_set.all()
++            return {'choices': choices}
++        """
++        def dec(func):
++            params, varargs, varkw, defaults, kwonly, kwonly_defaults, _ = getfullargspec(unwrap(func))
++            function_name = (name or getattr(func, '_decorated_function', func).__name__)
++
++            @functools.wraps(func)
++            def compile_func(parser, token):
++                bits = token.split_contents()[1:]
++                args, kwargs = parse_bits(
++                    parser, bits, params, varargs, varkw, defaults,
++                    kwonly, kwonly_defaults, takes_context, function_name,
++                )
++                return InclusionNode(
++                    func, takes_context, args, kwargs, filename,
++                )
++            self.tag(function_name, compile_func)
++            return func
++        return dec
++
++
++class TagHelperNode(Node):
++    """
++    Base class for tag helper nodes such as SimpleNode and InclusionNode.
++    Manages the positional and keyword arguments to be passed to the decorated
++    function.
++    """
++    def __init__(self, func, takes_context, args, kwargs):
++        self.func = func
++        self.takes_context = takes_context
++        self.args = args
++        self.kwargs = kwargs
++
++    def get_resolved_arguments(self, context):
++        resolved_args = [var.resolve(context) for var in self.args]
++        if self.takes_context:
++            resolved_args = [context] + resolved_args
++        resolved_kwargs = {k: v.resolve(context) for k, v in self.kwargs.items()}
++        return resolved_args, resolved_kwargs
++
++
++class SimpleNode(TagHelperNode):
++
++    def __init__(self, func, takes_context, args, kwargs, target_var):
++        super().__init__(func, takes_context, args, kwargs)
++        self.target_var = target_var
++
++    def render(self, context):
++        resolved_args, resolved_kwargs = self.get_resolved_arguments(context)
++        output = self.func(*resolved_args, **resolved_kwargs)
++        if self.target_var is not None:
++            context[self.target_var] = output
++            return ''
++        if context.autoescape:
++            output = conditional_escape(output)
++        return output
++
++
++class InclusionNode(TagHelperNode):
++
++    def __init__(self, func, takes_context, args, kwargs, filename):
++        super().__init__(func, takes_context, args, kwargs)
++        self.filename = filename
++
++    def render(self, context):
++        """
++        Render the specified template and context. Cache the template object
++        in render_context to avoid reparsing and loading when used in a for
++        loop.
++        """
++        resolved_args, resolved_kwargs = self.get_resolved_arguments(context)
++        _dict = self.func(*resolved_args, **resolved_kwargs)
++
++        t = context.render_context.get(self)
++        if t is None:
++            if isinstance(self.filename, Template):
++                t = self.filename
++            elif isinstance(getattr(self.filename, 'template', None), Template):
++                t = self.filename.template
++            elif not isinstance(self.filename, str) and is_iterable(self.filename):
++                t = context.template.engine.select_template(self.filename)
++            else:
++                t = context.template.engine.get_template(self.filename)
++            context.render_context[self] = t
++        new_context = context.new(_dict)
++        # Copy across the CSRF token, if present, because inclusion tags are
++        # often used for forms, and we need instructions for using CSRF
++        # protection to be as simple as possible.
++        csrf_token = context.get('csrf_token')
++        if csrf_token is not None:
++            new_context['csrf_token'] = csrf_token
++        return t.render(new_context)
++
++
++def parse_bits(parser, bits, params, varargs, varkw, defaults,
++               kwonly, kwonly_defaults, takes_context, name):
++    """
++    Parse bits for template tag helpers simple_tag and inclusion_tag, in
++    particular by detecting syntax errors and by extracting positional and
++    keyword arguments.
++    """
++    if takes_context:
++        if params[0] == 'context':
++            params = params[1:]
++        else:
++            raise TemplateSyntaxError(
++                "'%s' is decorated with takes_context=True so it must "
++                "have a first argument of 'context'" % name)
++    args = []
++    kwargs = {}
++    unhandled_params = list(params)
++    unhandled_kwargs = [
++        kwarg for kwarg in kwonly
++        if not kwonly_defaults or kwarg not in kwonly_defaults
++    unhandled_kwonly_defaults = list(kwonly_defaults.keys()) if kwonly_defaults else []
++    unhandled_kwonly_defaults = list(kwonly_defaults.keys()) if kwonly_defaults else []
++    # Keyword-only arguments with defaults are optional
++    # Keyword-only arguments with defaults are optional
++    ]
++    for bit in bits:
++        # First we try to extract a potential kwarg from the bit
++        kwarg = token_kwargs([bit], parser)
++        if kwarg:
++            # The kwarg was successfully extracted
++            param, value = kwarg.popitem()
++            if param not in params and param not in unhandled_kwargs and (not kwonly_defaults or param not in kwonly_defaults) and varkw is None:
++                # An unexpected keyword argument was supplied
++                raise TemplateSyntaxError(
++                    "'%s' received unexpected keyword argument '%s'" %
++                    (name, param))
++            elif param in kwargs:
++                # The keyword argument has already been supplied once
++                raise TemplateSyntaxError(
++                    "'%s' received multiple values for keyword argument '%s'" %
++                    (name, param))
++            else:
++                # All good, record the keyword argument
++                kwargs[str(param)] = value
++                if param in unhandled_params:
++                    # If using the keyword syntax for a positional arg, then
++                    # consume it.
++                    unhandled_params.remove(param)
++                elif param in unhandled_kwonly_defaults:
++                    # Same for keyword-only arguments with defaults
++                    unhandled_kwonly_defaults.remove(param)
++                elif param in unhandled_kwargs:
++                    # Same for keyword-only arguments
++                    unhandled_kwargs.remove(param)
++                elif param in unhandled_kwonly_defaults:
++                    # Same for keyword-only arguments with defaults
++                    unhandled_kwonly_defaults.remove(param)
++        else:
++            if kwargs:
++                raise TemplateSyntaxError(
++                    "'%s' received some positional argument(s) after some "
++                    "keyword argument(s)" % name)
++            else:
++                # Record the positional argument
++                args.append(parser.compile_filter(bit))
++                try:
++                    # Consume from the list of expected positional arguments
++                    unhandled_params.pop(0)
++                except IndexError:
++                    if varargs is None:
++                        raise TemplateSyntaxError(
++                            "'%s' received too many positional arguments" %
++                            name)
++    if defaults is not None:
++        # Consider the last n params handled, where n is the
++        # number of defaults.
++        unhandled_params = unhandled_params[:-len(defaults)]
++    if unhandled_params or unhandled_kwargs:
++        # Some positional arguments were not supplied
++        raise TemplateSyntaxError(
++            "'%s' did not receive value(s) for the argument(s): %s" %
++            (name, ", ".join("'%s'" % p for p in unhandled_params + unhandled_kwargs)))
++    return args, kwargs
++
++
++def import_library(name):
++    """
++    Load a Library object from a template tag module.
++    """
++    try:
++        module = import_module(name)
++    except ImportError as e:
++        raise InvalidTemplateLibrary(
++            "Invalid template library specified. ImportError raised when "
++            "trying to load '%s': %s" % (name, e)
++        )
++    try:
++        return module.register
++    except AttributeError:
++        raise InvalidTemplateLibrary(
++            "Module  %s does not have a variable named 'register'" % name,
++        )
+diff --git a/django/template/library.py.patch b/django/template/library.py.patch
+new file mode 100644
+index 0000000000..d6f18029a9
+--- /dev/null
++++ b/django/template/library.py.patch
+@@ -0,0 +1,46 @@
++--- library.py.backup	2023-07-20 00:00:00.000000000 +0000
+++++ library.py	2023-07-20 00:00:00.000000000 +0000
++@@ -251,9 +251,12 @@
++     args = []
++     kwargs = {}
++     unhandled_params = list(params)
+++    # Keyword-only arguments without defaults must be provided
++     unhandled_kwargs = [
++         kwarg for kwarg in kwonly
++         if not kwonly_defaults or kwarg not in kwonly_defaults
++     ]
+++    # Keyword-only arguments with defaults are optional
+++    unhandled_kwonly_defaults = list(kwonly_defaults.keys()) if kwonly_defaults else []
++     for bit in bits:
++@@ -261,10 +264,10 @@
++         if kwarg:
++             # The kwarg was successfully extracted
++             param, value = kwarg.popitem()
++-            if param not in params and param not in unhandled_kwargs and varkw is None:
+++            if param not in params and param not in unhandled_kwargs and param not in unhandled_kwonly_defaults and varkw is None:
++                 # An unexpected keyword argument was supplied
++                 raise TemplateSyntaxError(
++                     "'%s' received unexpected keyword argument '%s'" %
++                     (name, param))
++             elif param in kwargs:
++@@ -278,8 +281,10 @@
++                     # consume it.
++                     unhandled_params.remove(param)
++                 elif param in unhandled_kwargs:
++                     # Same for keyword-only arguments
++                     unhandled_kwargs.remove(param)
+++                elif param in unhandled_kwonly_defaults:
+++                    # Same for keyword-only arguments with defaults
+++                    unhandled_kwonly_defaults.remove(param)
++         else:
++@@ -305,7 +310,7 @@
++     if defaults is not None:
++         # Consider the last n params handled, where n is the
++         # number of defaults.
++         unhandled_params = unhandled_params[:-len(defaults)]
++-    if unhandled_params or unhandled_kwargs:
+++    if unhandled_params or unhandled_kwargs or unhandled_kwonly_defaults:
++         # Some positional arguments were not supplied
++         raise TemplateSyntaxError(
++             "'%s' did not receive value(s) for the argument(s): %s" %
++             (name, ", ".join("'%s'" % p for p in unhandled_params + unhandled_kwargs)))
+diff --git a/django/template/library.py.rej b/django/template/library.py.rej
+new file mode 100644
+index 0000000000..4ba9196575
+--- /dev/null
++++ b/django/template/library.py.rej
+@@ -0,0 +1,16 @@
++--- ./django/template/library.py.orig	2023-07-20 00:00:00.000000000 +0000
+++++ ./django/template/library.py	2023-07-20 00:00:00.000000000 +0000
++@@ -251,10 +251,13 @@
++                 "have a first argument of 'context'" % name)
++     args = []
++     kwargs = {}
++     unhandled_params = list(params)
+++    # Keyword-only arguments without defaults must be provided
++     unhandled_kwargs = [
++         kwarg for kwarg in kwonly
++         if not kwonly_defaults or kwarg not in kwonly_defaults
++     ]
+++    # Keyword-only arguments with defaults are optional
+++    unhandled_kwonly_defaults = list(kwonly_defaults.keys()) if kwonly_defaults else []
++     for bit in bits:
++         # First we try to extract a potential kwarg from the bit
+diff --git a/edit_library.py b/edit_library.py
+new file mode 100644
+index 0000000000..37995ad4fa
+--- /dev/null
++++ b/edit_library.py
+@@ -0,0 +1,60 @@
++# Read the file
++with open('./django/template/library.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the right places to insert our changes
++# 1. After unhandled_kwargs definition
++# 2. In the condition check
++# 3. In the elif block
++# 4. In the final check
++
++# Find line numbers
++unhandled_kwargs_line = None
++condition_line = None
++elif_line = None
++final_check_line = None
++
++for i, line in enumerate(lines):
++    if 'unhandled_kwargs = [' in line:
++        unhandled_kwargs_line = i
++    if 'param not in params and param not in unhandled_kwargs and varkw is None' in line:
++        condition_line = i
++    if 'elif param in unhandled_kwargs:' in line:
++        elif_line = i
++    if 'if unhandled_params or unhandled_kwargs:' in line and 'TemplateSyntaxError' not in lines[i+1]:
++        final_check_line = i
++
++# Apply changes
++if unhandled_kwargs_line is not None:
++    # Find the end of the unhandled_kwargs definition
++    end_line = unhandled_kwargs_line
++    while end_line < len(lines) and ']' not in lines[end_line]:
++        end_line += 1
++    # Insert after the closing bracket
++    lines.insert(end_line + 1, '    # Keyword-only arguments with defaults are optional\n')
++    lines.insert(end_line + 1, '    unhandled_kwonly_defaults = list(kwonly_defaults.keys()) if kwonly_defaults else []\n')
++
++if condition_line is not None:
++    lines[condition_line] = lines[condition_line].replace(
++        'param not in params and param not in unhandled_kwargs and varkw is None',
++        'param not in params and param not in unhandled_kwargs and param not in unhandled_kwonly_defaults and varkw is None'
++    )
++
++if elif_line is not None:
++    # Find the end of the elif block
++    end_elif = elif_line
++    while end_elif < len(lines) and lines[end_elif].strip() and not lines[end_elif].startswith('        else'):
++        end_elif += 1
++    lines.insert(end_elif, '                elif param in unhandled_kwonly_defaults:\n')
++    lines.insert(end_elif + 1, '                    # Same for keyword-only arguments with defaults\n')
++    lines.insert(end_elif + 2, '                    unhandled_kwonly_defaults.remove(param)\n')
++
++if final_check_line is not None:
++    lines[final_check_line] = lines[final_check_line].replace(
++        'if unhandled_params or unhandled_kwargs:',
++        'if unhandled_params or unhandled_kwargs or unhandled_kwonly_defaults:'
++    )
++
++# Write back
++with open('./django/template/library.py', 'w') as f:
++    f.writelines(lines)
+diff --git a/fix_parse_bits.py b/fix_parse_bits.py
+new file mode 100644
+index 0000000000..f593e25290
+--- /dev/null
++++ b/fix_parse_bits.py
+@@ -0,0 +1,111 @@
++# Read the original file
++with open('./django/template/library.py.orig', 'r') as f:
++    lines = f.readlines()
++
++# Find the parse_bits function
++start_line = None
++end_line = None
++for i, line in enumerate(lines):
++    if line.strip() == 'def parse_bits(parser, bits, params, varargs, varkw, defaults,':
++        start_line = i
++    if start_line is not None and line.strip() == '    return args, kwargs' and i > start_line:
++        end_line = i
++        break
++
++if start_line is not None and end_line is not None:
++    # Create the fixed version of the function
++    fixed_function = '''def parse_bits(parser, bits, params, varargs, varkw, defaults,
++               kwonly, kwonly_defaults, takes_context, name):
++    """
++    Parse bits for template tag helpers simple_tag and inclusion_tag, in
++    particular by detecting syntax errors and by extracting positional and
++    keyword arguments.
++    """
++    if takes_context:
++        if params[0] == 'context':
++            params = params[1:]
++        else:
++            raise TemplateSyntaxError(
++                "'%s' is decorated with takes_context=True so it must "
++                "have a first argument of 'context'" % name)
++    args = []
++    kwargs = {}
++    unhandled_params = list(params)
++    # Keyword-only arguments without defaults must be provided
++    unhandled_kwargs = [
++        kwarg for kwarg in kwonly
++        if not kwonly_defaults or kwarg not in kwonly_defaults
++    ]
++    # Keyword-only arguments with defaults are optional
++    unhandled_kwonly_defaults = list(kwonly_defaults.keys()) if kwonly_defaults else []
++    for bit in bits:
++        # First we try to extract a potential kwarg from the bit
++        kwarg = token_kwargs([bit], parser)
++        if kwarg:
++            # The kwarg was successfully extracted
++            param, value = kwarg.popitem()
++            if param not in params and param not in unhandled_kwargs and param not in unhandled_kwonly_defaults and varkw is None:
++                # An unexpected keyword argument was supplied
++                raise TemplateSyntaxError(
++                    "'%s' received unexpected keyword argument '%s'" %
++                    (name, param))
++            elif param in kwargs:
++                # The keyword argument has already been supplied once
++                raise TemplateSyntaxError(
++                    "'%s' received multiple values for keyword argument '%s'" %
++                    (name, param))
++            else:
++                # All good, record the keyword argument
++                kwargs[str(param)] = value
++                if param in unhandled_params:
++                    # If using the keyword syntax for a positional arg, then
++                    # consume it.
++                    unhandled_params.remove(param)
++                elif param in unhandled_kwargs:
++                    # Same for keyword-only arguments
++                    unhandled_kwargs.remove(param)
++                elif param in unhandled_kwonly_defaults:
++                    # Same for keyword-only arguments with defaults
++                    unhandled_kwonly_defaults.remove(param)
++        else:
++            if kwargs:
++                raise TemplateSyntaxError(
++                    "'%s' received some positional argument(s) after some "
++                    "keyword argument(s)" % name)
++            else:
++                # Record the positional argument
++                args.append(parser.compile_filter(bit))
++                try:
++                    # Consume from the list of expected positional arguments
++                    unhandled_params.pop(0)
++                except IndexError:
++                    if varargs is None:
++                        raise TemplateSyntaxError(
++                            "'%s' received too many positional arguments" %
++                            name)
++    if defaults is not None:
++        # Consider the last n params handled, where n is the
++        # number of defaults.
++        unhandled_params = unhandled_params[:-len(defaults)]
++    if unhandled_params or unhandled_kwargs or unhandled_kwonly_defaults:
++        # Some positional arguments were not supplied
++        raise TemplateSyntaxError(
++            "'%s' did not receive value(s) for the argument(s): %s" %
++            (name, ", ".join("'%s'" % p for p in unhandled_params + unhandled_kwargs + unhandled_kwonly_defaults)))
++    return args, kwargs
++
++'''
++
++    # Replace the function in the lines
++    # Remove the old function
++    del lines[start_line:end_line+1]
++    # Insert the new function
++    fixed_lines = fixed_function.split('\n')
++    for i, fixed_line in enumerate(fixed_lines):
++        lines.insert(start_line + i, fixed_line + '\n')
++
++    # Write back to file
++    with open('./django/template/library.py', 'w') as f:
++        f.writelines(lines)
++        
++print("Fixed parse_bits function")
+diff --git a/library_patch.diff b/library_patch.diff
+new file mode 100644
+index 0000000000..00859838ae
+--- /dev/null
++++ b/library_patch.diff
+@@ -0,0 +1,42 @@
++--- ./django/template/library.py.orig	2023-07-20 00:00:00.000000000 +0000
+++++ ./django/template/library.py	2023-07-20 00:00:00.000000000 +0000
++@@ -251,10 +251,13 @@
++                 "have a first argument of 'context'" % name)
++     args = []
++     kwargs = {}
++     unhandled_params = list(params)
+++    # Keyword-only arguments without defaults must be provided
++     unhandled_kwargs = [
++         kwarg for kwarg in kwonly
++         if not kwonly_defaults or kwarg not in kwonly_defaults
++     ]
+++    # Keyword-only arguments with defaults are optional
+++    unhandled_kwonly_defaults = list(kwonly_defaults.keys()) if kwonly_defaults else []
++     for bit in bits:
++         # First we try to extract a potential kwarg from the bit
++         kwarg = token_kwargs([bit], parser)
++@@ -265,7 +268,7 @@
++             param, value = kwarg.popitem()
++             if param not in params and param not in unhandled_kwargs and (not kwonly_defaults or param not in kwonly_defaults) and varkw is None:
++                 # An unexpected keyword argument was supplied
++                 raise TemplateSyntaxError(
++                     "'%s' received unexpected keyword argument '%s'" %
++                     (name, param))
++@@ -282,6 +285,9 @@
++                     unhandled_params.remove(param)
++                 elif param in unhandled_kwargs:
++                     # Same for keyword-only arguments
++                     unhandled_kwargs.remove(param)
+++                elif param in unhandled_kwonly_defaults:
+++                    # Same for keyword-only arguments with defaults
+++                    unhandled_kwonly_defaults.remove(param)
++         else:
++             if kwargs:
++                 raise TemplateSyntaxError(
++@@ -309,7 +315,7 @@
++         unhandled_params = unhandled_params[:-len(defaults)]
++     if unhandled_params or unhandled_kwargs:
++         # Some positional arguments were not supplied
++         raise TemplateSyntaxError(
++             "'%s' did not receive value(s) for the argument(s): %s" %
++             (name, ", ".join("'%s'" % p for p in unhandled_params + unhandled_kwargs)))
+diff --git a/make_precise_edits.py b/make_precise_edits.py
+new file mode 100644
+index 0000000000..847bf3bf12
+--- /dev/null
++++ b/make_precise_edits.py
+@@ -0,0 +1,49 @@
++# Read the file
++with open('./django/template/library.py', 'r') as f:
++    content = f.read()
++
++# Make the specific changes needed
++# 1. Add unhandled_kwonly_defaults definition in the right place
++content = content.replace(
++    '''    unhandled_kwargs = [
++        kwarg for kwarg in kwonly
++        if not kwonly_defaults or kwarg not in kwonly_defaults
++    ]''',
++    '''    unhandled_kwargs = [
++        kwarg for kwarg in kwonly
++        if not kwonly_defaults or kwarg not in kwonly_defaults
++    ]
++    # Keyword-only arguments with defaults are optional
++    unhandled_kwonly_defaults = list(kwonly_defaults.keys()) if kwonly_defaults else []'''
++)
++
++# 2. Fix the main condition (this is the key fix for the main issue)
++content = content.replace(
++    "if param not in params and param not in unhandled_kwargs and (not kwonly_defaults or param not in kwonly_defaults) and varkw is None:",
++    "if param not in params and param not in unhandled_kwargs and param not in unhandled_kwonly_defaults and varkw is None:"
++)
++
++# 3. Add handling for keyword-only arguments with defaults
++content = content.replace(
++    '''                elif param in unhandled_kwargs:
++                    # Same for keyword-only arguments
++                    unhandled_kwargs.remove(param)''',
++    '''                elif param in unhandled_kwargs:
++                    # Same for keyword-only arguments
++                    unhandled_kwargs.remove(param)
++                elif param in unhandled_kwonly_defaults:
++                    # Same for keyword-only arguments with defaults
++                    unhandled_kwonly_defaults.remove(param)'''
++)
++
++# 4. Fix the final check
++content = content.replace(
++    "if unhandled_params or unhandled_kwargs:",
++    "if unhandled_params or unhandled_kwargs or unhandled_kwonly_defaults:"
++)
++
++# Write back
++with open('./django/template/library.py', 'w') as f:
++    f.write(content)
++    
++print("Made precise edits to fix the issue")
+diff --git a/parse_bits_orig.txt b/parse_bits_orig.txt
+new file mode 100644
+index 0000000000..e9602bb5f7
+--- /dev/null
++++ b/parse_bits_orig.txt
+@@ -0,0 +1,85 @@
++def parse_bits(parser, bits, params, varargs, varkw, defaults,
++               kwonly, kwonly_defaults, takes_context, name):
++    """
++    Parse bits for template tag helpers simple_tag and inclusion_tag, in
++    particular by detecting syntax errors and by extracting positional and
++    keyword arguments.
++    """
++    if takes_context:
++        if params[0] == 'context':
++            params = params[1:]
++        else:
++            raise TemplateSyntaxError(
++                "'%s' is decorated with takes_context=True so it must "
++                "have a first argument of 'context'" % name)
++    args = []
++    kwargs = {}
++    unhandled_params = list(params)
++    unhandled_kwargs = [
++        kwarg for kwarg in kwonly
++        if not kwonly_defaults or kwarg not in kwonly_defaults
++    unhandled_kwonly_defaults = list(kwonly_defaults.keys()) if kwonly_defaults else []
++    unhandled_kwonly_defaults = list(kwonly_defaults.keys()) if kwonly_defaults else []
++    # Keyword-only arguments with defaults are optional
++    # Keyword-only arguments with defaults are optional
++    ]
++    for bit in bits:
++        # First we try to extract a potential kwarg from the bit
++        kwarg = token_kwargs([bit], parser)
++        if kwarg:
++            # The kwarg was successfully extracted
++            param, value = kwarg.popitem()
++            if param not in params and param not in unhandled_kwargs and (not kwonly_defaults or param not in kwonly_defaults) and varkw is None:
++                # An unexpected keyword argument was supplied
++                raise TemplateSyntaxError(
++                    "'%s' received unexpected keyword argument '%s'" %
++                    (name, param))
++            elif param in kwargs:
++                # The keyword argument has already been supplied once
++                raise TemplateSyntaxError(
++                    "'%s' received multiple values for keyword argument '%s'" %
++                    (name, param))
++            else:
++                # All good, record the keyword argument
++                kwargs[str(param)] = value
++                if param in unhandled_params:
++                    # If using the keyword syntax for a positional arg, then
++                    # consume it.
++                    unhandled_params.remove(param)
++                elif param in unhandled_kwonly_defaults:
++                    # Same for keyword-only arguments with defaults
++                    unhandled_kwonly_defaults.remove(param)
++                elif param in unhandled_kwargs:
++                    # Same for keyword-only arguments
++                    unhandled_kwargs.remove(param)
++                elif param in unhandled_kwonly_defaults:
++                    # Same for keyword-only arguments with defaults
++                    unhandled_kwonly_defaults.remove(param)
++        else:
++            if kwargs:
++                raise TemplateSyntaxError(
++                    "'%s' received some positional argument(s) after some "
++                    "keyword argument(s)" % name)
++            else:
++                # Record the positional argument
++                args.append(parser.compile_filter(bit))
++                try:
++                    # Consume from the list of expected positional arguments
++                    unhandled_params.pop(0)
++                except IndexError:
++                    if varargs is None:
++                        raise TemplateSyntaxError(
++                            "'%s' received too many positional arguments" %
++                            name)
++    if defaults is not None:
++        # Consider the last n params handled, where n is the
++        # number of defaults.
++        unhandled_params = unhandled_params[:-len(defaults)]
++    if unhandled_params or unhandled_kwargs:
++        # Some positional arguments were not supplied
++        raise TemplateSyntaxError(
++            "'%s' did not receive value(s) for the argument(s): %s" %
++            (name, ", ".join("'%s'" % p for p in unhandled_params + unhandled_kwargs)))
++    return args, kwargs
++
++
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..81aacd2260
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,66 @@
++#!/usr/bin/env python
++import sys
++import os
++sys.path.insert(0, os.path.abspath('.'))
++
++# Configure Django settings
++import django
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'OPTIONS': {
++                'loaders': [
++                    'django.template.loaders.filesystem.Loader',
++                ],
++            },
++        }],
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ]
++    )
++django.setup()
++
++from django.template import Template, Context
++from django.template.library import Library
++
++# Create a library instance
++register = Library()
++
++# Define a simple tag with keyword-only argument with default
++@register.simple_tag
++def hello(*, greeting='hello'):
++    return f'{greeting} world'
++
++# Define a simple tag with keyword-only argument without default
++@register.simple_tag
++def hi(*, greeting):
++    return f'{greeting} world'
++
++# Register the tags manually with the template system
++from django.template.engine import Engine
++engine = Engine.get_default()
++engine.libraries['test_tags'] = register
++
++# Test the tags
++print("Testing hello tag with default value:")
++try:
++    # This should work but currently raises an error
++    template1 = Template("{% load test_tags %}{% hello greeting='hi' %}")
++    result1 = template1.render(Context())
++    print("SUCCESS: hello with greeting='hi':", result1)
++except Exception as e:
++    print("ERROR with hello tag:", e)
++
++print("\nTesting hi tag with duplicate argument:")
++try:
++    # This should raise "multiple values" error but currently raises "unexpected keyword argument"
++    template2 = Template("{% load test_tags %}{% hi greeting='hi' greeting='hello' %}")
++    result2 = template2.render(Context())
++    print("SUCCESS: hi with duplicate greeting:", result2)
++except Exception as e:
++    print("ERROR with hi tag (duplicate):", e)
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..bffa7aa046
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,147 @@
++#!/usr/bin/env python
++# Simple test without Django setup
++
++# Mock the necessary classes
++class TemplateSyntaxError(Exception):
++    pass
++
++class Variable:
++    def __init__(self, var):
++        self.var = var
++    def __repr__(self):
++        return f"<Variable: {self.var}>"
++
++def token_kwargs(bits, parser):
++    """Mock token_kwargs function"""
++    if not bits:
++        return None
++    bit = bits[0]
++    if '=' in bit:
++        key, value = bit.split('=', 1)
++        return {key: parser.compile_filter(value)}
++    return None
++
++class MockParser:
++    def compile_filter(self, token):
++        return Variable(token)
++
++def parse_bits(parser, bits, params, varargs, varkw, defaults,
++               kwonly, kwonly_defaults, takes_context, name):
++    """
++    Simplified version of parse_bits for testing
++    """
++    args = []
++    kwargs = {}
++    unhandled_params = list(params)
++    # Keyword-only arguments without defaults must be provided
++    unhandled_kwargs = [
++        kwarg for kwarg in kwonly
++        if not kwonly_defaults or kwarg not in kwonly_defaults
++    ]
++    # Keyword-only arguments with defaults are optional
++    unhandled_kwonly_defaults = list(kwonly_defaults.keys()) if kwonly_defaults else []
++    
++    for bit in bits:
++        # First we try to extract a potential kwarg from the bit
++        kwarg = token_kwargs([bit], parser)
++        if kwarg:
++            # The kwarg was successfully extracted
++            param, value = list(kwarg.items())[0]
++            if param in kwargs:
++                # The keyword argument has already been supplied once
++                raise TemplateSyntaxError(
++                    "'%s' received multiple values for keyword argument '%s'" %
++                    (name, param))
++            elif param not in params and param not in unhandled_kwargs and param not in unhandled_kwonly_defaults and varkw is None:
++                # An unexpected keyword argument was supplied
++                raise TemplateSyntaxError(
++                    "'%s' received unexpected keyword argument '%s'" %
++                    (name, param))
++            else:
++                # All good, record the keyword argument
++                kwargs[str(param)] = value
++                if param in unhandled_params:
++                    # If using the keyword syntax for a positional arg, then
++                    # consume it.
++                    unhandled_params.remove(param)
++                elif param in unhandled_kwargs:
++                    # Same for keyword-only arguments
++                    unhandled_kwargs.remove(param)
++                elif param in unhandled_kwonly_defaults:
++                    # Same for keyword-only arguments with defaults
++                    unhandled_kwonly_defaults.remove(param)
++        else:
++            if kwargs:
++                raise TemplateSyntaxError(
++                    "'%s' received some positional argument(s) after some "
++                    "keyword argument(s)" % name)
++            else:
++                # Record the positional argument
++                args.append(parser.compile_filter(bit))
++                try:
++                    # Consume from the list of expected positional arguments
++                    unhandled_params.pop(0)
++                except IndexError:
++                    if varargs is None:
++                        raise TemplateSyntaxError(
++                            "'%s' received too many positional arguments" %
++                            name)
++    
++    if defaults is not None:
++        # Consider the last n params handled, where n is the
++        # number of defaults.
++        unhandled_params = unhandled_params[:-len(defaults)]
++    
++    if unhandled_params or unhandled_kwargs or unhandled_kwonly_defaults:
++        # Some positional arguments were not supplied
++        raise TemplateSyntaxError(
++            "'%s' did not receive value(s) for the argument(s): %s" %
++            (name, ", ".join("'%s'" % p for p in unhandled_params + unhandled_kwargs + unhandled_kwonly_defaults)))
++    
++    return args, kwargs
++
++# Test the parse_bits function directly
++def test_parse_bits():
++    parser = MockParser()
++    
++    print("Testing keyword-only argument with default:")
++    try:
++        # Test case: def hello(*, greeting='hello')
++        # Call: hello greeting='hi'
++        params = []  # No regular parameters
++        varargs = None  # No *args
++        varkw = None  # No **kwargs
++        defaults = None  # No regular defaults
++        kwonly = ['greeting']  # Keyword-only parameter
++        kwonly_defaults = {'greeting': 'hello'}  # Default value
++        bits = ['greeting="hi"']  # Provided argument
++        
++        args, kwargs = parse_bits(parser, bits, params, varargs, varkw, defaults, kwonly, kwonly_defaults, False, 'hello')
++        print("SUCCESS: args =", [str(a) for a in args], "kwargs =", {k: str(v) for k, v in kwargs.items()})
++    except Exception as e:
++        print("ERROR:", e)
++    
++    print("\nTesting keyword-only argument without default:")
++    try:
++        # Test case: def hi(*, greeting)
++        # Call: hi greeting='hi' greeting='hello' (duplicate)
++        params = []  # No regular parameters
++        varargs = None  # No *args
++        varkw = None  # No **kwargs
++        defaults = None  # No regular defaults
++        kwonly = ['greeting']  # Keyword-only parameter
++        kwonly_defaults = None  # No defaults
++        bits = ['greeting="hi"', 'greeting="hello"']  # Duplicate argument
++        
++        args, kwargs = parse_bits(parser, bits, params, varargs, varkw, defaults, kwonly, kwonly_defaults, False, 'hi')
++        print("UNEXPECTED SUCCESS: args =", [str(a) for a in args], "kwargs =", {k: str(v) for k, v in kwargs.items()})
++    except TemplateSyntaxError as e:
++        if "multiple values" in str(e):
++            print("SUCCESS: Correctly caught duplicate argument error:", e)
++        else:
++            print("ERROR: Wrong error message:", e)
++    except Exception as e:
++        print("UNEXPECTED ERROR:", e)
++
++if __name__ == "__main__":
++    test_parse_bits()
+diff --git a/temp_patch.py b/temp_patch.py
+new file mode 100644
+index 0000000000..e9d2493623
+--- /dev/null
++++ b/temp_patch.py
+@@ -0,0 +1,46 @@
++f = open('./django/template/library.py', 'r')
++lines = f.readlines()
++f.close()
++
++# Find the line numbers we need to modify
++insert_line_1 = None  # after unhandled_kwargs definition
++insert_line_2 = None  # in the if condition
++insert_line_3 = None  # in the elif conditions
++insert_line_4 = None  # in the final check
++
++for i, line in enumerate(lines):
++    if 'unhandled_kwargs = [' in line:
++        insert_line_1 = i + 3  # after the list definition
++    if 'param not in params and param not in unhandled_kwargs and varkw is None' in line:
++        insert_line_2 = i
++    if 'elif param in unhandled_kwargs:' in line:
++        insert_line_3 = i + 2  # after this block
++    if 'if unhandled_params or unhandled_kwargs:' in line:
++        insert_line_4 = i
++
++# Apply the changes
++if insert_line_1 is not None:
++    lines.insert(insert_line_1, '    # Keyword-only arguments with defaults are optional\n')
++    lines.insert(insert_line_1, '    unhandled_kwonly_defaults = list(kwonly_defaults.keys()) if kwonly_defaults else []\n')
++
++if insert_line_2 is not None:
++    lines[insert_line_2] = lines[insert_line_2].replace(
++        'param not in params and param not in unhandled_kwargs and varkw is None',
++        'param not in params and param not in unhandled_kwargs and param not in unhandled_kwonly_defaults and varkw is None'
++    )
++
++if insert_line_3 is not None:
++    lines.insert(insert_line_3, '                elif param in unhandled_kwonly_defaults:\n')
++    lines.insert(insert_line_3 + 1, '                    # Same for keyword-only arguments with defaults\n')
++    lines.insert(insert_line_3 + 2, '                    unhandled_kwonly_defaults.remove(param)\n')
++
++if insert_line_4 is not None:
++    lines[insert_line_4] = lines[insert_line_4].replace(
++        'if unhandled_params or unhandled_kwargs:',
++        'if unhandled_params or unhandled_kwargs or unhandled_kwonly_defaults:'
++    )
++
++# Write the file back
++f = open('./django/template/library.py', 'w')
++f.writelines(lines)
++f.close()
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..c831e01d9a
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,61 @@
++#!/usr/bin/env python
++import sys
++import os
++sys.path.insert(0, os.path.abspath('.'))
++
++# Configure Django settings
++import django
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'OPTIONS': {
++                'loaders': [
++                    'django.template.loaders.filesystem.Loader',
++                ],
++            },
++        }],
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ]
++    )
++django.setup()
++
++from django.template import Template, Context
++from django.template.library import Library
++
++# Create a library instance
++register = Library()
++
++# Define a simple tag with keyword-only argument with default
++@register.simple_tag
++def hello(*, greeting='hello'):
++    return f'{greeting} world'
++
++# Define a simple tag with keyword-only argument without default
++@register.simple_tag
++def hi(*, greeting):
++    return f'{greeting} world'
++
++# Test the tags
++print("Testing hello tag with default value:")
++try:
++    # This should work now with our fix
++    template1 = Template("{% load test_tags %}{% hello greeting='hi' %}")
++    result1 = template1.render(Context())
++    print("SUCCESS: hello with greeting='hi':", result1)
++except Exception as e:
++    print("ERROR with hello tag:", e)
++
++print("\nTesting hi tag with duplicate argument:")
++try:
++    # This should raise "multiple values" error
++    template2 = Template("{% load test_tags %}{% hi greeting='hi' greeting='hello' %}")
++    result2 = template2.render(Context())
++    print("UNEXPECTED SUCCESS: hi with duplicate greeting:", result2)
++except Exception as e:
++    print("EXPECTED ERROR with hi tag (duplicate):", e)
+diff --git a/test_parse_bits.py b/test_parse_bits.py
+new file mode 100644
+index 0000000000..7f4734ba66
+--- /dev/null
++++ b/test_parse_bits.py
+@@ -0,0 +1,75 @@
++#!/usr/bin/env python
++import sys
++import os
++sys.path.insert(0, os.path.abspath('.'))
++
++# Configure Django settings
++import django
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++        }],
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ]
++    )
++django.setup()
++
++from django.template.library import parse_bits
++from django.template.base import token_kwargs, Variable
++from django.template import TemplateSyntaxError
++
++# Mock parser
++class MockParser:
++    def compile_filter(self, token):
++        return Variable(token)
++
++# Test the parse_bits function directly
++def test_parse_bits():
++    parser = MockParser()
++    
++    print("Testing keyword-only argument with default:")
++    try:
++        # Test case: def hello(*, greeting='hello')
++        # Call: hello greeting='hi'
++        params = []  # No regular parameters
++        varargs = None  # No *args
++        varkw = None  # No **kwargs
++        defaults = None  # No regular defaults
++        kwonly = ['greeting']  # Keyword-only parameter
++        kwonly_defaults = {'greeting': 'hello'}  # Default value
++        bits = ['greeting="hi"']  # Provided argument
++        
++        args, kwargs = parse_bits(parser, bits, params, varargs, varkw, defaults, kwonly, kwonly_defaults, False, 'hello')
++        print("SUCCESS: args =", args, "kwargs =", kwargs)
++    except Exception as e:
++        print("ERROR:", e)
++    
++    print("\nTesting keyword-only argument without default:")
++    try:
++        # Test case: def hi(*, greeting)
++        # Call: hi greeting='hi' greeting='hello' (duplicate)
++        params = []  # No regular parameters
++        varargs = None  # No *args
++        varkw = None  # No **kwargs
++        defaults = None  # No regular defaults
++        kwonly = ['greeting']  # Keyword-only parameter
++        kwonly_defaults = None  # No defaults
++        bits = ['greeting="hi"', 'greeting="hello"']  # Duplicate argument
++        
++        args, kwargs = parse_bits(parser, bits, params, varargs, varkw, defaults, kwonly, kwonly_defaults, False, 'hi')
++        print("UNEXPECTED SUCCESS: args =", args, "kwargs =", kwargs)
++    except TemplateSyntaxError as e:
++        if "multiple values" in str(e):
++            print("SUCCESS: Correctly caught duplicate argument error:", e)
++        else:
++            print("ERROR: Wrong error message:", e)
++    except Exception as e:
++        print("UNEXPECTED ERROR:", e)
++
++if __name__ == "__main__":
++    test_parse_bits()
+diff --git a/test_template_tags.py b/test_template_tags.py
+new file mode 100644
+index 0000000000..045fcb7937
+--- /dev/null
++++ b/test_template_tags.py
+@@ -0,0 +1,58 @@
++#!/usr/bin/env python
++import sys
++import os
++sys.path.insert(0, os.path.abspath('.'))
++
++# Configure Django settings
++import django
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++        }],
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ]
++    )
++django.setup()
++
++from django.template import Template, Context
++from django.template.library import Library
++
++# Create a library instance
++register = Library()
++
++# Define a simple tag with keyword-only argument with default
++@register.simple_tag
++def hello(*, greeting='hello'):
++    return f'{greeting} world'
++
++# Define a simple tag with keyword-only argument without default
++@register.simple_tag
++def hi(*, greeting):
++    return f'{greeting} world'
++
++# Add the tags to the template engine
++from django.template.engine import Engine
++engine = Engine.get_default()
++engine.libraries['test_tags'] = register
++
++# Test the tags
++try:
++    # This should work but currently raises an error
++    template1 = Template("{% load test_tags %}{% hello greeting='hi' %}")
++    result1 = template1.render(Context())
++    print("hello with greeting='hi':", result1)
++except Exception as e:
++    print("Error with hello tag:", e)
++
++try:
++    # This should raise "multiple values" error but currently raises "unexpected keyword argument"
++    template2 = Template("{% load test_tags %}{% hi greeting='hi' greeting='hello' %}")
++    result2 = template2.render(Context())
++    print("hi with duplicate greeting:", result2)
++except Exception as e:
++    print("Error with hi tag (duplicate):", e)

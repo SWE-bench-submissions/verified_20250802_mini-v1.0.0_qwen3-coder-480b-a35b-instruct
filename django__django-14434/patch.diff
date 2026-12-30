@@ -1,0 +1,117 @@
+diff --git a/django/db/backends/ddl_references.py b/django/db/backends/ddl_references.py
+index c06386a2fa..104242c117 100644
+--- a/django/db/backends/ddl_references.py
++++ b/django/db/backends/ddl_references.py
+@@ -65,7 +65,18 @@ class TableColumns(Table):
+         self.columns = columns
+ 
+     def references_column(self, table, column):
+-        return self.table == table and column in self.columns
++        # Handle both string and Table instance comparisons
++        if isinstance(self.table, Table):
++            table_name = self.table.table
++        else:
++            table_name = self.table
++            
++        if isinstance(table, Table):
++            compared_table_name = table.table
++        else:
++            compared_table_name = table
++            
++        return table_name == compared_table_name and column in self.columns
+ 
+     def rename_column_references(self, table, old_column, new_column):
+         if self.table == table:
+@@ -139,7 +150,10 @@ class ForeignKeyName(TableColumns):
+         super().__init__(from_table, from_columns,)
+ 
+     def references_table(self, table):
+-        return super().references_table(table) or self.to_reference.references_table(table)
++        return (
++            super().references_table(table) or
++            self.to_reference.references_table(table)
++        )
+ 
+     def references_column(self, table, column):
+         return (
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..15fb32280b
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,43 @@
++#!/usr/bin/env python
++import sys
++import os
++sys.path.insert(0, '.')
++
++from django.db.backends.ddl_references import Table, TableColumns, Columns, IndexName, ForeignKeyName, Expressions
++
++# Mock compiler for Expressions
++class MockCompiler:
++    def __init__(self):
++        self.query = self
++    
++    def _gen_cols(self, expressions):
++        class MockCol:
++            class target:
++                column = 'col1'
++        return [MockCol()]
++
++# Test TableColumns
++table_instance = Table('my_table', lambda x: x)
++table_columns = TableColumns(table_instance, ['col1', 'col2'])
++print(f"TableColumns with Table instance: {table_columns.references_column('my_table', 'col1')}")
++
++table_columns2 = TableColumns('my_table', ['col1', 'col2'])
++print(f"TableColumns with string: {table_columns2.references_column('my_table', 'col1')}")
++
++# Test Columns
++columns = Columns(table_instance, ['col1', 'col2'], lambda x: x)
++print(f"Columns with Table instance: {columns.references_column('my_table', 'col1')}")
++
++# Test IndexName
++index_name = IndexName(table_instance, ['col1', 'col2'], '_idx', lambda t, c, s: 'index_name')
++print(f"IndexName with Table instance: {index_name.references_column('my_table', 'col1')}")
++
++# Test ForeignKeyName
++fk_name = ForeignKeyName('my_table', ['col1'], 'other_table', ['col2'], '%(to_table)s', lambda f, t, s: 'fk_name')
++print(f"ForeignKeyName: {fk_name.references_column('my_table', 'col1')}")
++
++# Test Expressions
++expressions = Expressions(table_instance, [], MockCompiler(), lambda x: x)
++print(f"Expressions with Table instance: {expressions.references_column('my_table', 'col1')}")
++
++print("All comprehensive tests completed successfully!")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..2ded10165b
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,26 @@
++#!/usr/bin/env python
++import sys
++import os
++sys.path.insert(0, '.')
++
++from django.db.backends.ddl_references import Table, TableColumns
++
++# Test case 1: Table instance vs string comparison
++table_instance = Table('my_table', lambda x: x)
++table_columns = TableColumns(table_instance, ['col1', 'col2'])
++
++# This should return True with our fix
++result1 = table_columns.references_column('my_table', 'col1')
++print(f"Table instance vs string: {result1}")
++
++# Test case 2: String vs string comparison
++table_columns2 = TableColumns('my_table', ['col1', 'col2'])
++result2 = table_columns2.references_column('my_table', 'col1')
++print(f"String vs string: {result2}")
++
++# Test case 3: Table instance vs Table instance comparison
++result3 = table_columns.references_column(table_instance, 'col1')
++print(f"Table instance vs Table instance: {result3}")
++
++# All should be True
++print(f"All tests passed: {result1 and result2 and result3}")

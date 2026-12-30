@@ -1,0 +1,166 @@
+diff --git a/astropy/utils/introspection.py b/astropy/utils/introspection.py
+index 3e784f9fc3..8803b5e788 100644
+--- a/astropy/utils/introspection.py
++++ b/astropy/utils/introspection.py
+@@ -6,7 +6,7 @@
+ import inspect
+ import types
+ import importlib
+-from distutils.version import LooseVersion
++import pkg_resources
+ 
+ 
+ __all__ = ['resolve_name', 'minversion', 'find_current_module',
+@@ -140,9 +140,9 @@ def minversion(module, version, inclusive=True, version_path='__version__'):
+         have_version = resolve_name(module.__name__, version_path)
+ 
+     if inclusive:
+-        return LooseVersion(have_version) >= LooseVersion(version)
++        return pkg_resources.parse_version(have_version) >= pkg_resources.parse_version(version)
+     else:
+-        return LooseVersion(have_version) > LooseVersion(version)
++        return pkg_resources.parse_version(have_version) > pkg_resources.parse_version(version)
+ 
+ 
+ def find_current_module(depth=1, finddiff=False):
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..e0bf6c0c6d
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,30 @@
++import sys
++from astropy.utils import minversion
++
++# Test edge cases
++edge_cases = [
++    ('1.0.0', '1.0.0', True),  # Equal versions
++    ('1.0.1', '1.0.0', True),  # Greater version
++    ('1.0.0', '1.0.1', False), # Lesser version
++    ('1.0.0a1', '1.0.0a0', True), # Alpha versions
++    ('1.0.0b1', '1.0.0a1', True), # Beta vs Alpha
++    ('1.0.0rc1', '1.0.0b1', True), # Release candidate vs Beta
++    ('1.0.0', '1.0.0rc1', True), # Final vs Release candidate
++    ('2.0.0', '1.99.99', True), # Major version jump
++    ('1.10.0', '1.9.0', True), # Minor version jump with carry
++]
++
++# Create a mock module
++class MockModule:
++    __name__ = 'mock_module'
++
++for have_version, check_version, expected in edge_cases:
++    MockModule.__version__ = have_version
++    sys.modules['mock_module'] = MockModule()
++    
++    try:
++        result = minversion('mock_module', check_version)
++        status = "PASS" if result == expected else "FAIL"
++        print(f"minversion('{have_version}', '{check_version}') = {result} [{status}]")
++    except Exception as e:
++        print(f"Error with minversion('{have_version}', '{check_version}'): {type(e).__name__}: {e}")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..917a77c4e2
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,28 @@
++import sys
++from astropy.utils import minversion
++
++# Test cases that should work with our fix
++test_cases = [
++    ('1.14.3', '1.14dev'),
++    ('1.15.0', '1.14dev'),
++    ('1.14dev', '1.14.3'),
++    ('1.14.3', '1.14'),
++    ('1.14', '1.14.3'),
++    ('2.0.0', '1.9.9'),
++    ('1.0.0', '1.0.0'),
++]
++
++# Create a mock module with different versions
++class MockModule:
++    __name__ = 'mock_module'
++
++for have_version, check_version in test_cases:
++    # Set the version of our mock module
++    MockModule.__version__ = have_version
++    sys.modules['mock_module'] = MockModule()
++    
++    try:
++        result = minversion('mock_module', check_version)
++        print(f"minversion('{have_version}', '{check_version}') = {result}")
++    except Exception as e:
++        print(f"Error with minversion('{have_version}', '{check_version}'): {type(e).__name__}: {e}")
+diff --git a/test_minversion.py b/test_minversion.py
+new file mode 100644
+index 0000000000..bf187fca16
+--- /dev/null
++++ b/test_minversion.py
+@@ -0,0 +1,24 @@
++from astropy.utils import minversion
++
++# This should fail with the current implementation
++try:
++    result = minversion('numpy', '1.14dev')
++    print(f"minversion('numpy', '1.14dev') = {result}")
++except Exception as e:
++    print(f"Error: {type(e).__name__}: {e}")
++
++# This should also fail with the current implementation
++try:
++    from distutils.version import LooseVersion
++    result = LooseVersion('1.14.3') >= LooseVersion('1.14dev')
++    print(f"LooseVersion('1.14.3') >= LooseVersion('1.14dev') = {result}")
++except Exception as e:
++    print(f"Error: {type(e).__name__}: {e}")
++
++# This should work with pkg_resources.parse_version
++try:
++    from pkg_resources import parse_version
++    result = parse_version('1.14.3') >= parse_version('1.14dev')
++    print(f"parse_version('1.14.3') >= parse_version('1.14dev') = {result}")
++except Exception as e:
++    print(f"Error: {type(e).__name__}: {e}")
+diff --git a/test_minversion2.py b/test_minversion2.py
+new file mode 100644
+index 0000000000..f109730a28
+--- /dev/null
++++ b/test_minversion2.py
+@@ -0,0 +1,35 @@
++from distutils.version import LooseVersion
++
++# This should fail with the current implementation
++try:
++    result = LooseVersion('1.14.3') >= LooseVersion('1.14dev')
++    print(f"LooseVersion('1.14.3') >= LooseVersion('1.14dev') = {result}")
++except Exception as e:
++    print(f"Error: {type(e).__name__}: {e}")
++
++# This should work with pkg_resources.parse_version
++try:
++    from pkg_resources import parse_version
++    result = parse_version('1.14.3') >= parse_version('1.14dev')
++    print(f"parse_version('1.14.3') >= parse_version('1.14dev') = {result}")
++except Exception as e:
++    print(f"Error: {type(e).__name__}: {e}")
++
++# Let's also test a more specific case that might trigger the issue in minversion
++# by mocking a module with a specific version
++import sys
++from astropy.utils import minversion
++
++# Create a mock module
++class MockModule:
++    __name__ = 'mock_module'
++    __version__ = '1.14.3'
++
++# Add it to sys.modules
++sys.modules['mock_module'] = MockModule()
++
++try:
++    result = minversion('mock_module', '1.14dev')
++    print(f"minversion('mock_module', '1.14dev') = {result}")
++except Exception as e:
++    print(f"Error: {type(e).__name__}: {e}")

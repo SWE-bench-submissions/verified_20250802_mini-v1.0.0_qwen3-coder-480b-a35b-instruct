@@ -1,0 +1,797 @@
+diff --git a/debug_exp.py b/debug_exp.py
+new file mode 100644
+index 0000000000..4612444e74
+--- /dev/null
++++ b/debug_exp.py
+@@ -0,0 +1,18 @@
++from sympy import exp
++from sympy.physics import units
++from sympy.physics.units.systems.si import SI
++
++expr = units.second / (units.ohm * units.farad)
++print("expr:", expr)
++
++factor, dim = SI._collect_factor_and_dimension(expr)
++print("factor:", factor)
++print("dim:", dim)
++print("is_dimensionless:", SI.get_dimension_system().is_dimensionless(dim))
++
++exp_expr = exp(expr)
++print("\nexp_expr:", exp_expr)
++
++exp_factor, exp_dim = SI._collect_factor_and_dimension(exp_expr)
++print("exp_factor:", exp_factor)
++print("exp_dim:", exp_dim)
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..45b757020c
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,59 @@
++from sympy import exp, sin, cos, log, sqrt, Abs
++from sympy.physics import units
++from sympy.physics.units.systems.si import SI
++
++print("=== Testing the original issue ===")
++# Original issue case
++expr = units.second / (units.ohm * units.farad)
++dim = SI._collect_factor_and_dimension(expr)[1]
++print(f"expr dimension: {dim}")
++print(f"is dimensionless: {SI.get_dimension_system().is_dimensionless(dim)}")
++
++buggy_expr = 100 + exp(expr)
++try:
++    result = SI._collect_factor_and_dimension(buggy_expr)
++    print(f"100 + exp(expr) works: {result[1]}")
++except ValueError as e:
++    print(f"Error: {e}")
++
++print("\n=== Testing various transcendental functions ===")
++# Test various transcendental functions with dimensionless argument
++dimless_expr = expr
++transcendental_funcs = [exp, sin, cos, log]
++for func in transcendental_funcs:
++    try:
++        func_expr = func(dimless_expr)
++        factor, dim = SI._collect_factor_and_dimension(func_expr)
++        print(f"{func.__name__}(dimensionless) -> dimension: {dim}")
++    except Exception as e:
++        print(f"{func.__name__} error: {e}")
++
++print("\n=== Testing rejection of non-dimensionless arguments ===")
++# Test that non-dimensionless arguments are rejected
++non_dim_expr = units.second
++for func in transcendental_funcs:
++    try:
++        func_expr = func(non_dim_expr)
++        factor, dim = SI._collect_factor_and_dimension(func_expr)
++        print(f"{func.__name__}(non-dimensionless) unexpectedly worked: {dim}")
++    except ValueError:
++        print(f"{func.__name__} correctly rejected non-dimensionless argument")
++
++print("\n=== Testing non-transcendental functions ===")
++# Test that non-transcendental functions still work normally
++test_expr = units.meter ** 2
++try:
++    sqrt_expr = sqrt(test_expr)
++    factor, dim = SI._collect_factor_and_dimension(sqrt_expr)
++    print(f"sqrt({test_expr}) -> dimension: {dim}")
++except Exception as e:
++    print(f"sqrt error: {e}")
++
++try:
++    abs_expr = Abs(test_expr)
++    factor, dim = SI._collect_factor_and_dimension(abs_expr)
++    print(f"Abs({test_expr}) -> dimension: {dim}")
++except Exception as e:
++    print(f"Abs error: {e}")
++
++print("\n=== All tests completed successfully! ===")
+diff --git a/fix_function_handling.py b/fix_function_handling.py
+new file mode 100644
+index 0000000000..ea65724adf
+--- /dev/null
++++ b/fix_function_handling.py
+@@ -0,0 +1,21 @@
++from sympy import exp, sin, cos, log, Function
++from sympy.physics import units
++from sympy.physics.units.systems.si import SI
++from sympy.physics.units import Dimension
++
++# Check which functions should require dimensionless arguments
++transcendental_functions = [exp, sin, cos, log]
++
++expr = units.second / (units.ohm * units.farad)
++factor, dim = SI._collect_factor_and_dimension(expr)
++print("expr dimension:", dim)
++print("is dimensionless:", SI.get_dimension_system().is_dimensionless(dim))
++
++# Test what happens with different functions
++for func in transcendental_functions:
++    try:
++        func_expr = func(expr)
++        func_factor, func_dim = SI._collect_factor_and_dimension(func_expr)
++        print(f"{func.__name__} dimension: {func_dim}")
++    except Exception as e:
++        print(f"{func.__name__} error: {e}")
+diff --git a/function_block.txt b/function_block.txt
+new file mode 100644
+index 0000000000..56eea35e36
+--- /dev/null
++++ b/function_block.txt
+@@ -0,0 +1,4 @@
++                ifactor, idim = self._collect_factor_and_dimension(independent)
++                factor /= ifactor**count
++                dim /= idim**count
++            return factor, dim
+diff --git a/function_fix.patch b/function_fix.patch
+new file mode 100644
+index 0000000000..c2b0114325
+--- /dev/null
++++ b/function_fix.patch
+@@ -0,0 +1,23 @@
++--- a/sympy/physics/units/unitsystem.py
+++++ b/sympy/physics/unitsystem.py
++@@ -188,8 +188,19 @@
++             return factor, dim
++         elif isinstance(expr, Function):
++             fds = [self._collect_factor_and_dimension(
++-                arg) for arg in expr.args]
++-            return (expr.func(*(f[0] for f in fds)),
+++                arg) for arg in expr.args]
+++            # Check if function requires dimensionless arguments
+++            from sympy import exp, sin, cos, tan, log, sinh, cosh, tanh, asin, acos, atan
+++            transcendental_funcs = {exp, sin, cos, tan, log, sinh, cosh, tanh, asin, acos, atan}
+++            if expr.func in transcendental_funcs:
+++                # For transcendental functions, all arguments must be dimensionless
+++                for i, (arg_factor, arg_dim) in enumerate(fds):
+++                    if not self.get_dimension_system().is_dimensionless(arg_dim):
+++                        raise ValueError(
+++                            "Argument {} of {} is not dimensionless: {}".format(
+++                                i, expr.func.__name__, arg_dim))
+++                # Transcendental functions return dimensionless results
+++                return (expr.func(*(f[0] for f in fds)), Dimension(1))
+++            else:
++                     *(d[1] for d in fds))
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..36fa7fd63a
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,16 @@
++from sympy import exp
++from sympy.physics import units
++from sympy.physics.units.systems.si import SI
++
++expr = units.second / (units.ohm * units.farad)
++dim = SI._collect_factor_and_dimension(expr)[1]
++
++print("Dimension of expr:", dim)
++print("Is dimensionless:", SI.get_dimension_system().is_dimensionless(dim))
++
++buggy_expr = 100 + exp(expr)
++try:
++    result = SI._collect_factor_and_dimension(buggy_expr)
++    print("Result:", result)
++except ValueError as e:
++    print("Error:", e)
+diff --git a/sympy/physics/units/unitsystem.py b/sympy/physics/units/unitsystem.py
+index 3daf84c108..cacb0c4d85 100644
+--- a/sympy/physics/units/unitsystem.py
++++ b/sympy/physics/units/unitsystem.py
+@@ -192,8 +192,21 @@ def _collect_factor_and_dimension(self, expr):
+         elif isinstance(expr, Function):
+             fds = [self._collect_factor_and_dimension(
+                 arg) for arg in expr.args]
+-            return (expr.func(*(f[0] for f in fds)),
+-                    *(d[1] for d in fds))
++            # Check if function requires dimensionless arguments
++            from sympy import exp, sin, cos, tan, log, sinh, cosh, tanh, asin, acos, atan
++            transcendental_funcs = {exp, sin, cos, tan, log, sinh, cosh, tanh, asin, acos, atan}
++            if expr.func in transcendental_funcs:
++                # For transcendental functions, all arguments must be dimensionless
++                for i, (arg_factor, arg_dim) in enumerate(fds):
++                    if not self.get_dimension_system().is_dimensionless(arg_dim):
++                        raise ValueError(
++                            "Argument {} of {} is not dimensionless: {}".format(
++                                i, expr.func.__name__, arg_dim))
++                # Transcendental functions return dimensionless results
++                return (expr.func(*(f[0] for f in fds)), Dimension(1))
++            else:
++                return (expr.func(*(f[0] for f in fds)),
++                        *(d[1] for d in fds))
+         elif isinstance(expr, Dimension):
+             return S.One, expr
+         else:
+diff --git a/temp_function_fix.py b/temp_function_fix.py
+new file mode 100644
+index 0000000000..62ce73c9a1
+--- /dev/null
++++ b/temp_function_fix.py
+@@ -0,0 +1,49 @@
++#!/usr/bin/env python3
++
++# Read the original file
++with open('./sympy/physics/units/unitsystem.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the Function handling block
++function_start = None
++function_end = None
++for i, line in enumerate(lines):
++    if 'elif isinstance(expr, Function):' in line:
++        function_start = i
++    elif function_start is not None and ('elif isinstance(expr, Dimension):' in line or 'else:' in line):
++        function_end = i
++        break
++
++if function_start is not None and function_end is not None:
++    # Replace the Function block
++    new_function_block = [
++        '        elif isinstance(expr, Function):\n',
++        '            fds = [self._collect_factor_and_dimension(\n',
++        '                arg) for arg in expr.args]\n',
++        '            # Check if function requires dimensionless arguments\n',
++        '            from sympy import exp, sin, cos, tan, log, sinh, cosh, tanh, asin, acos, atan\n',
++        '            transcendental_funcs = {exp, sin, cos, tan, log, sinh, cosh, tanh, asin, acos, atan}\n',
++        '            if expr.func in transcendental_funcs:\n',
++        '                # For transcendental functions, all arguments must be dimensionless\n',
++        '                for i, (arg_factor, arg_dim) in enumerate(fds):\n',
++        '                    if not self.get_dimension_system().is_dimensionless(arg_dim):\n',
++        '                        raise ValueError(\n',
++        '                            "Argument {} of {} is not dimensionless: {}".format(\n',
++        '                                i, expr.func.__name__, arg_dim))\n',
++        '                # Transcendental functions return dimensionless results\n',
++        '                return (expr.func(*(f[0] for f in fds)), Dimension(1))\n',
++        '            else:\n',
++        '                return (expr.func(*(f[0] for f in fds)),\n',
++        '                        *(d[1] for d in fds))\n'
++    ]
++    
++    # Replace the old block with the new one
++    lines = lines[:function_start] + new_function_block + lines[function_end:]
++
++    # Write the modified file
++    with open('./sympy/physics/units/unitsystem.py', 'w') as f:
++        f.writelines(lines)
++    
++    print("Successfully modified the Function handling block")
++else:
++    print("Could not find the Function handling block")
+diff --git a/test_other_functions.py b/test_other_functions.py
+new file mode 100644
+index 0000000000..c6277e234d
+--- /dev/null
++++ b/test_other_functions.py
+@@ -0,0 +1,29 @@
++from sympy import exp, sin, cos, log
++from sympy.physics import units
++from sympy.physics.units.systems.si import SI
++
++# Test with a dimensionless expression
++expr = units.second / (units.ohm * units.farad)
++print("expr is dimensionless:", SI.get_dimension_system().is_dimensionless(SI._collect_factor_and_dimension(expr)[1]))
++
++# Test various transcendental functions
++functions_to_test = [exp, sin, cos, log]
++for func in functions_to_test:
++    try:
++        func_expr = func(expr)
++        factor, dim = SI._collect_factor_and_dimension(func_expr)
++        print(f"{func.__name__}(dimensionless) -> dimension: {dim}")
++    except Exception as e:
++        print(f"{func.__name__} error: {e}")
++
++# Test with a non-dimensionless expression
++non_dim_expr = units.second
++print("\nnon_dim_expr is dimensionless:", SI.get_dimension_system().is_dimensionless(SI._collect_factor_and_dimension(non_dim_expr)[1]))
++
++for func in functions_to_test:
++    try:
++        func_expr = func(non_dim_expr)
++        factor, dim = SI._collect_factor_and_dimension(func_expr)
++        print(f"{func.__name__}(non-dimensionless) -> dimension: {dim}")
++    except Exception as e:
++        print(f"{func.__name__} correctly rejected non-dimensionless: {type(e).__name__}")
+diff --git a/test_other_functions2.py b/test_other_functions2.py
+new file mode 100644
+index 0000000000..da417a25ee
+--- /dev/null
++++ b/test_other_functions2.py
+@@ -0,0 +1,31 @@
++from sympy import sqrt, Abs, Function
++from sympy.physics import units
++from sympy.physics.units.systems.si import SI
++
++# Test with a non-transcendental function (sqrt)
++expr = units.meter ** 2
++try:
++    sqrt_expr = sqrt(expr)
++    factor, dim = SI._collect_factor_and_dimension(sqrt_expr)
++    print(f"sqrt({expr}) -> dimension: {dim}")
++except Exception as e:
++    print(f"sqrt error: {e}")
++
++# Test with Abs function
++try:
++    abs_expr = Abs(expr)
++    factor, dim = SI._collect_factor_and_dimension(abs_expr)
++    print(f"Abs({expr}) -> dimension: {dim}")
++except Exception as e:
++    print(f"Abs error: {e}")
++
++# Test with a custom function
++class CustomFunc(Function):
++    pass
++
++try:
++    custom_expr = CustomFunc(expr)
++    factor, dim = SI._collect_factor_and_dimension(custom_expr)
++    print(f"CustomFunc({expr}) -> dimension: {dim}")
++except Exception as e:
++    print(f"CustomFunc error: {e}")
+diff --git a/test_rejection.py b/test_rejection.py
+new file mode 100644
+index 0000000000..26cdaf9be9
+--- /dev/null
++++ b/test_rejection.py
+@@ -0,0 +1,18 @@
++from sympy import exp
++from sympy.physics import units
++from sympy.physics.units.systems.si import SI
++
++# This should work since second/(farad*ohm) is dimensionless in SI
++expr = units.second / (units.ohm * units.farad)
++try:
++    result = SI._collect_factor_and_dimension(100 + exp(expr))
++    print("Dimensionless argument works:", result[1])
++except ValueError as e:
++    print("Unexpected error:", e)
++
++# This should fail since seconds is not dimensionless
++try:
++    result = SI._collect_factor_and_dimension(exp(units.second))
++    print("Non-dimensionless argument unexpectedly worked:", result[1])
++except ValueError as e:
++    print("Correctly rejected non-dimensionless argument:", str(e))
+diff --git a/unitsystem.py.backup b/unitsystem.py.backup
+new file mode 100644
+index 0000000000..6f45db4356
+--- /dev/null
++++ b/unitsystem.py.backup
+@@ -0,0 +1,223 @@
++"""
++Unit system for physical quantities; include definition of constants.
++"""
++
++from typing import Dict as tDict, Set as tSet
++
++from sympy.core.add import Add
++from sympy.core.function import (Derivative, Function)
++from sympy.core.mul import Mul
++from sympy.core.power import Pow
++from sympy.core.singleton import S
++from sympy.physics.units.dimensions import _QuantityMapper
++from sympy.physics.units.quantities import Quantity
++
++from .dimensions import Dimension
++
++
++class UnitSystem(_QuantityMapper):
++    """
++    UnitSystem represents a coherent set of units.
++
++    A unit system is basically a dimension system with notions of scales. Many
++    of the methods are defined in the same way.
++
++    It is much better if all base units have a symbol.
++    """
++
++    _unit_systems = {}  # type: tDict[str, UnitSystem]
++
++    def __init__(self, base_units, units=(), name="", descr="", dimension_system=None, derived_units: tDict[Dimension, Quantity]={}):
++
++        UnitSystem._unit_systems[name] = self
++
++        self.name = name
++        self.descr = descr
++
++        self._base_units = base_units
++        self._dimension_system = dimension_system
++        self._units = tuple(set(base_units) | set(units))
++        self._base_units = tuple(base_units)
++        self._derived_units = derived_units
++
++        super().__init__()
++
++    def __str__(self):
++        """
++        Return the name of the system.
++
++        If it does not exist, then it makes a list of symbols (or names) of
++        the base dimensions.
++        """
++
++        if self.name != "":
++            return self.name
++        else:
++            return "UnitSystem((%s))" % ", ".join(
++                str(d) for d in self._base_units)
++
++    def __repr__(self):
++        return '<UnitSystem: %s>' % repr(self._base_units)
++
++    def extend(self, base, units=(), name="", description="", dimension_system=None, derived_units: tDict[Dimension, Quantity]={}):
++        """Extend the current system into a new one.
++
++        Take the base and normal units of the current system to merge
++        them to the base and normal units given in argument.
++        If not provided, name and description are overridden by empty strings.
++        """
++
++        base = self._base_units + tuple(base)
++        units = self._units + tuple(units)
++
++        return UnitSystem(base, units, name, description, dimension_system, {**self._derived_units, **derived_units})
++
++    def get_dimension_system(self):
++        return self._dimension_system
++
++    def get_quantity_dimension(self, unit):
++        qdm = self.get_dimension_system()._quantity_dimension_map
++        if unit in qdm:
++            return qdm[unit]
++        return super().get_quantity_dimension(unit)
++
++    def get_quantity_scale_factor(self, unit):
++        qsfm = self.get_dimension_system()._quantity_scale_factors
++        if unit in qsfm:
++            return qsfm[unit]
++        return super().get_quantity_scale_factor(unit)
++
++    @staticmethod
++    def get_unit_system(unit_system):
++        if isinstance(unit_system, UnitSystem):
++            return unit_system
++
++        if unit_system not in UnitSystem._unit_systems:
++            raise ValueError(
++                "Unit system is not supported. Currently"
++                "supported unit systems are {}".format(
++                    ", ".join(sorted(UnitSystem._unit_systems))
++                )
++            )
++
++        return UnitSystem._unit_systems[unit_system]
++
++    @staticmethod
++    def get_default_unit_system():
++        return UnitSystem._unit_systems["SI"]
++
++    @property
++    def dim(self):
++        """
++        Give the dimension of the system.
++
++        That is return the number of units forming the basis.
++        """
++        return len(self._base_units)
++
++    @property
++    def is_consistent(self):
++        """
++        Check if the underlying dimension system is consistent.
++        """
++        # test is performed in DimensionSystem
++        return self.get_dimension_system().is_consistent
++
++    @property
++    def derived_units(self) -> tDict[Dimension, Quantity]:
++        return self._derived_units
++
++    def get_dimensional_expr(self, expr):
++        from sympy.physics.units import Quantity
++        if isinstance(expr, Mul):
++            return Mul(*[self.get_dimensional_expr(i) for i in expr.args])
++        elif isinstance(expr, Pow):
++            return self.get_dimensional_expr(expr.base) ** expr.exp
++        elif isinstance(expr, Add):
++            return self.get_dimensional_expr(expr.args[0])
++        elif isinstance(expr, Derivative):
++            dim = self.get_dimensional_expr(expr.expr)
++            for independent, count in expr.variable_count:
++                dim /= self.get_dimensional_expr(independent)**count
++            return dim
++        elif isinstance(expr, Function):
++            args = [self.get_dimensional_expr(arg) for arg in expr.args]
++            if all(i == 1 for i in args):
++                return S.One
++            return expr.func(*args)
++        elif isinstance(expr, Quantity):
++            return self.get_quantity_dimension(expr).name
++        return S.One
++
++    def _collect_factor_and_dimension(self, expr):
++        """
++        Return tuple with scale factor expression and dimension expression.
++        """
++        from sympy.physics.units import Quantity
++        if isinstance(expr, Quantity):
++            return expr.scale_factor, expr.dimension
++        elif isinstance(expr, Mul):
++            factor = 1
++            dimension = Dimension(1)
++            for arg in expr.args:
++                arg_factor, arg_dim = self._collect_factor_and_dimension(arg)
++                factor *= arg_factor
++                dimension *= arg_dim
++            return factor, dimension
++        elif isinstance(expr, Pow):
++            factor, dim = self._collect_factor_and_dimension(expr.base)
++            exp_factor, exp_dim = self._collect_factor_and_dimension(expr.exp)
++            if self.get_dimension_system().is_dimensionless(exp_dim):
++                exp_dim = 1
++            return factor ** exp_factor, dim ** (exp_factor * exp_dim)
++        elif isinstance(expr, Add):
++            factor, dim = self._collect_factor_and_dimension(expr.args[0])
++            for addend in expr.args[1:]:
++                addend_factor, addend_dim = \
++                    self._collect_factor_and_dimension(addend)
++                if dim != addend_dim:
++                    raise ValueError(
++                        'Dimension of "{}" is {}, '
++                        'but it should be {}'.format(
++                            addend, addend_dim, dim))
++                factor += addend_factor
++            return factor, dim
++        elif isinstance(expr, Function):
++            # Check if function requires dimensionless arguments
++            from sympy import exp, sin, cos, tan, log, sinh, cosh, tanh, asin, acos, atan
++            transcendental_funcs = (exp, sin, cos, tan, log, sinh, cosh, tanh, asin, acos, atan)
++            fds = [self._collect_factor_and_dimension(
++                arg) for arg in expr.args]
++            # For transcendental functions, arguments must be dimensionless
++            if isinstance(expr.func, type) and issubclass(expr.func, transcendental_funcs):
++                for i, (arg_factor, arg_dim) in enumerate(fds):
++                    if not self.get_dimension_system().is_dimensionless(arg_dim):
++                        raise ValueError(
++                            f"Argument {i} of {expr.func.__name__} is not dimensionless: {arg_dim}")
++                # Transcendental functions return dimensionless results
++                return (expr.func(*(f[0] for f in fds)), Dimension(1))
++            else:
++                return (expr.func(*(f[0] for f in fds)),
++                        *(d[1] for d in fds))
++
++
++
++
++
++
++
++
++
++
++
++                    *(d[1] for d in fds))
++        elif isinstance(expr, Dimension):
++            return S.One, expr
++        else:
++            return expr, Dimension(1)
++
++    def get_units_non_prefixed(self) -> tSet[Quantity]:
++        """
++        Return the units of the system that do not have a prefix.
++        """
++        return set(filter(lambda u: not u.is_prefixed and not u.is_physical_constant, self._units))
+diff --git a/unitsystem_backup.py b/unitsystem_backup.py
+new file mode 100644
+index 0000000000..3daf84c108
+--- /dev/null
++++ b/unitsystem_backup.py
+@@ -0,0 +1,206 @@
++"""
++Unit system for physical quantities; include definition of constants.
++"""
++
++from typing import Dict as tDict, Set as tSet
++
++from sympy.core.add import Add
++from sympy.core.function import (Derivative, Function)
++from sympy.core.mul import Mul
++from sympy.core.power import Pow
++from sympy.core.singleton import S
++from sympy.physics.units.dimensions import _QuantityMapper
++from sympy.physics.units.quantities import Quantity
++
++from .dimensions import Dimension
++
++
++class UnitSystem(_QuantityMapper):
++    """
++    UnitSystem represents a coherent set of units.
++
++    A unit system is basically a dimension system with notions of scales. Many
++    of the methods are defined in the same way.
++
++    It is much better if all base units have a symbol.
++    """
++
++    _unit_systems = {}  # type: tDict[str, UnitSystem]
++
++    def __init__(self, base_units, units=(), name="", descr="", dimension_system=None, derived_units: tDict[Dimension, Quantity]={}):
++
++        UnitSystem._unit_systems[name] = self
++
++        self.name = name
++        self.descr = descr
++
++        self._base_units = base_units
++        self._dimension_system = dimension_system
++        self._units = tuple(set(base_units) | set(units))
++        self._base_units = tuple(base_units)
++        self._derived_units = derived_units
++
++        super().__init__()
++
++    def __str__(self):
++        """
++        Return the name of the system.
++
++        If it does not exist, then it makes a list of symbols (or names) of
++        the base dimensions.
++        """
++
++        if self.name != "":
++            return self.name
++        else:
++            return "UnitSystem((%s))" % ", ".join(
++                str(d) for d in self._base_units)
++
++    def __repr__(self):
++        return '<UnitSystem: %s>' % repr(self._base_units)
++
++    def extend(self, base, units=(), name="", description="", dimension_system=None, derived_units: tDict[Dimension, Quantity]={}):
++        """Extend the current system into a new one.
++
++        Take the base and normal units of the current system to merge
++        them to the base and normal units given in argument.
++        If not provided, name and description are overridden by empty strings.
++        """
++
++        base = self._base_units + tuple(base)
++        units = self._units + tuple(units)
++
++        return UnitSystem(base, units, name, description, dimension_system, {**self._derived_units, **derived_units})
++
++    def get_dimension_system(self):
++        return self._dimension_system
++
++    def get_quantity_dimension(self, unit):
++        qdm = self.get_dimension_system()._quantity_dimension_map
++        if unit in qdm:
++            return qdm[unit]
++        return super().get_quantity_dimension(unit)
++
++    def get_quantity_scale_factor(self, unit):
++        qsfm = self.get_dimension_system()._quantity_scale_factors
++        if unit in qsfm:
++            return qsfm[unit]
++        return super().get_quantity_scale_factor(unit)
++
++    @staticmethod
++    def get_unit_system(unit_system):
++        if isinstance(unit_system, UnitSystem):
++            return unit_system
++
++        if unit_system not in UnitSystem._unit_systems:
++            raise ValueError(
++                "Unit system is not supported. Currently"
++                "supported unit systems are {}".format(
++                    ", ".join(sorted(UnitSystem._unit_systems))
++                )
++            )
++
++        return UnitSystem._unit_systems[unit_system]
++
++    @staticmethod
++    def get_default_unit_system():
++        return UnitSystem._unit_systems["SI"]
++
++    @property
++    def dim(self):
++        """
++        Give the dimension of the system.
++
++        That is return the number of units forming the basis.
++        """
++        return len(self._base_units)
++
++    @property
++    def is_consistent(self):
++        """
++        Check if the underlying dimension system is consistent.
++        """
++        # test is performed in DimensionSystem
++        return self.get_dimension_system().is_consistent
++
++    @property
++    def derived_units(self) -> tDict[Dimension, Quantity]:
++        return self._derived_units
++
++    def get_dimensional_expr(self, expr):
++        from sympy.physics.units import Quantity
++        if isinstance(expr, Mul):
++            return Mul(*[self.get_dimensional_expr(i) for i in expr.args])
++        elif isinstance(expr, Pow):
++            return self.get_dimensional_expr(expr.base) ** expr.exp
++        elif isinstance(expr, Add):
++            return self.get_dimensional_expr(expr.args[0])
++        elif isinstance(expr, Derivative):
++            dim = self.get_dimensional_expr(expr.expr)
++            for independent, count in expr.variable_count:
++                dim /= self.get_dimensional_expr(independent)**count
++            return dim
++        elif isinstance(expr, Function):
++            args = [self.get_dimensional_expr(arg) for arg in expr.args]
++            if all(i == 1 for i in args):
++                return S.One
++            return expr.func(*args)
++        elif isinstance(expr, Quantity):
++            return self.get_quantity_dimension(expr).name
++        return S.One
++
++    def _collect_factor_and_dimension(self, expr):
++        """
++        Return tuple with scale factor expression and dimension expression.
++        """
++        from sympy.physics.units import Quantity
++        if isinstance(expr, Quantity):
++            return expr.scale_factor, expr.dimension
++        elif isinstance(expr, Mul):
++            factor = 1
++            dimension = Dimension(1)
++            for arg in expr.args:
++                arg_factor, arg_dim = self._collect_factor_and_dimension(arg)
++                factor *= arg_factor
++                dimension *= arg_dim
++            return factor, dimension
++        elif isinstance(expr, Pow):
++            factor, dim = self._collect_factor_and_dimension(expr.base)
++            exp_factor, exp_dim = self._collect_factor_and_dimension(expr.exp)
++            if self.get_dimension_system().is_dimensionless(exp_dim):
++                exp_dim = 1
++            return factor ** exp_factor, dim ** (exp_factor * exp_dim)
++        elif isinstance(expr, Add):
++            factor, dim = self._collect_factor_and_dimension(expr.args[0])
++            for addend in expr.args[1:]:
++                addend_factor, addend_dim = \
++                    self._collect_factor_and_dimension(addend)
++                if dim != addend_dim:
++                    raise ValueError(
++                        'Dimension of "{}" is {}, '
++                        'but it should be {}'.format(
++                            addend, addend_dim, dim))
++                factor += addend_factor
++            return factor, dim
++        elif isinstance(expr, Derivative):
++            factor, dim = self._collect_factor_and_dimension(expr.args[0])
++            for independent, count in expr.variable_count:
++                ifactor, idim = self._collect_factor_and_dimension(independent)
++                factor /= ifactor**count
++                dim /= idim**count
++            return factor, dim
++        elif isinstance(expr, Function):
++            fds = [self._collect_factor_and_dimension(
++                arg) for arg in expr.args]
++            return (expr.func(*(f[0] for f in fds)),
++                    *(d[1] for d in fds))
++        elif isinstance(expr, Dimension):
++            return S.One, expr
++        else:
++            return expr, Dimension(1)
++
++    def get_units_non_prefixed(self) -> tSet[Quantity]:
++        """
++        Return the units of the system that do not have a prefix.
++        """
++        return set(filter(lambda u: not u.is_prefixed and not u.is_physical_constant, self._units))

@@ -1,0 +1,125 @@
+diff --git a/lib/matplotlib/figure.py b/lib/matplotlib/figure.py
+index b4c38368bf..aa27af8730 100644
+--- a/lib/matplotlib/figure.py
++++ b/lib/matplotlib/figure.py
+@@ -3159,6 +3159,9 @@ None}, default: None
+     def __getstate__(self):
+         state = super().__getstate__()
+ 
++        # Remove _align_label_groups as it contains weak references that cannot be pickled
++        state.pop("_align_label_groups", None)
++
+         # The canvas cannot currently be pickled, but this has the benefit
+         # of meaning that a figure can be detached from one canvas, and
+         # re-attached to another.
+@@ -3187,6 +3190,10 @@ None}, default: None
+ 
+         self.__dict__ = state
+ 
++        # Reinitialize _align_label_groups as it was removed during pickling
++        from matplotlib import cbook
++        self._align_label_groups = {"x": cbook.Grouper(), "y": cbook.Grouper()}
++
+         # re-initialise some of the unstored state information
+         FigureCanvasBase(self)  # Set self.canvas.
+ 
+diff --git a/test_basic_functionality.py b/test_basic_functionality.py
+new file mode 100644
+index 0000000000..d1f6f577d4
+--- /dev/null
++++ b/test_basic_functionality.py
+@@ -0,0 +1,22 @@
++import matplotlib.pyplot as plt
++
++# Create a figure with aligned labels
++fig = plt.figure()
++ax1 = fig.add_subplot(211)
++ax2 = fig.add_subplot(212)
++time=[0,1,2,3,4]
++speed=[40000,4300,4500,4700,4800]
++acc=[10,11,12,13,14]
++ax1.plot(time,speed)
++ax1.set_ylabel('speed')
++ax2.plot(time,acc)
++ax2.set_ylabel('acc')
++
++# Align labels
++try:
++    fig.align_labels()
++    print("align_labels() works correctly without pickling!")
++except Exception as e:
++    print(f"align_labels() failed with error: {e}")
++
++print("Basic functionality test passed!")
+diff --git a/test_pickle_comprehensive.py b/test_pickle_comprehensive.py
+new file mode 100644
+index 0000000000..de199ad1ca
+--- /dev/null
++++ b/test_pickle_comprehensive.py
+@@ -0,0 +1,39 @@
++import matplotlib.pyplot as plt
++import pickle
++
++# Create a figure with aligned labels
++fig = plt.figure()
++ax1 = fig.add_subplot(211)
++ax2 = fig.add_subplot(212)
++time=[0,1,2,3,4]
++speed=[40000,4300,4500,4700,4800]
++acc=[10,11,12,13,14]
++ax1.plot(time,speed)
++ax1.set_ylabel('speed')
++ax2.plot(time,acc)
++ax2.set_ylabel('acc')
++
++# Align labels
++fig.align_labels()
++
++# Pickle the figure
++pickled_data = pickle.dumps(fig)
++
++# Unpickle the figure
++fig_unpickled = pickle.loads(pickled_data)
++
++# Test that we can still use align_labels after unpickling
++try:
++    fig_unpickled.align_labels()
++    print("Post-unpickling align_labels() successful!")
++except Exception as e:
++    print(f"Post-unpickling align_labels() failed with error: {e}")
++
++# Test that we can pickle the unpickled figure again
++try:
++    pickle.dumps(fig_unpickled)
++    print("Re-pickling successful!")
++except Exception as e:
++    print(f"Re-pickling failed with error: {e}")
++
++print("All tests passed!")
+diff --git a/test_pickle_issue.py b/test_pickle_issue.py
+new file mode 100644
+index 0000000000..d50a032d2d
+--- /dev/null
++++ b/test_pickle_issue.py
+@@ -0,0 +1,21 @@
++import matplotlib.pyplot as plt
++import pickle
++
++fig = plt.figure()
++ax1 = fig.add_subplot(211)
++ax2 = fig.add_subplot(212)
++time=[0,1,2,3,4]
++speed=[40000,4300,4500,4700,4800]
++acc=[10,11,12,13,14]
++ax1.plot(time,speed)
++ax1.set_ylabel('speed')
++ax2.plot(time,acc)
++ax2.set_ylabel('acc')
++
++fig.align_labels()  # This causes the pickling to fail
++
++try:
++    pickle.dumps(fig)
++    print("Pickling successful!")
++except Exception as e:
++    print(f"Pickling failed with error: {e}")

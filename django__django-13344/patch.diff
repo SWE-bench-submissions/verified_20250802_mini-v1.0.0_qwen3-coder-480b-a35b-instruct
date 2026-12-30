@@ -1,0 +1,337 @@
+diff --git a/accurate_test.py b/accurate_test.py
+new file mode 100644
+index 0000000000..66f4a18f6c
+--- /dev/null
++++ b/accurate_test.py
+@@ -0,0 +1,61 @@
++import asyncio
++import sys
++import os
++
++# Add the current directory to Python path
++sys.path.insert(0, os.getcwd())
++
++# Mock the necessary Django components
++class MockHttpResponse:
++    def __init__(self, content=""):
++        self.content = content
++
++# Mock the sync_to_async function to just call the function directly
++def mock_sync_to_async(func, thread_sensitive=True):
++    async def wrapper(*args, **kwargs):
++        return func(*args, **kwargs)
++    return wrapper
++
++# Temporarily replace the sync_to_async import
++import django.utils.deprecation
++django.utils.deprecation.sync_to_async = mock_sync_to_async
++
++from django.utils.deprecation import MiddlewareMixin
++import asyncio
++
++# Create a mock async get_response function that returns a coroutine
++async def async_response_func():
++    await asyncio.sleep(0.01)  # Simulate async work
++    return MockHttpResponse("Test Response")
++
++async def mock_get_response(request):
++    # This simulates the issue - returning a coroutine that needs to be awaited
++    return async_response_func()
++
++# Create a test middleware that prints the type of response it receives
++class TestMiddleware(MiddlewareMixin):
++    def __init__(self, get_response):
++        self.get_response = get_response
++        self._async_check()
++        
++    def process_response(self, request, response):
++        print(f"process_response called with response type: {type(response)}")
++        if asyncio.iscoroutine(response):
++            print("ERROR: Received a coroutine instead of awaited response!")
++        else:
++            print("SUCCESS: Received an awaited response object!")
++        return response
++
++# Test the fix
++async def test_middleware():
++    middleware = TestMiddleware(mock_get_response)
++    request = object()  # Mock request
++    
++    # This should not print "coroutine" as the response type
++    response = await middleware.__acall__(request)
++    print(f"Final response type: {type(response)}")
++
++# Run the test
++if __name__ == "__main__":
++    loop = asyncio.get_event_loop()
++    loop.run_until_complete(test_middleware())
+diff --git a/better_test.py b/better_test.py
+new file mode 100644
+index 0000000000..9f98133020
+--- /dev/null
++++ b/better_test.py
+@@ -0,0 +1,55 @@
++import asyncio
++import sys
++import os
++
++# Add the current directory to Python path
++sys.path.insert(0, os.getcwd())
++
++# Mock the necessary Django components
++class MockHttpResponse:
++    def __init__(self, content=""):
++        self.content = content
++
++# Mock the sync_to_async function to just call the function directly
++def mock_sync_to_async(func, thread_sensitive=True):
++    async def wrapper(*args, **kwargs):
++        return func(*args, **kwargs)
++    return wrapper
++
++# Temporarily replace the sync_to_async import
++import django.utils.deprecation
++django.utils.deprecation.sync_to_async = mock_sync_to_async
++
++from django.utils.deprecation import MiddlewareMixin
++
++# Create a mock async get_response function that returns a coroutine
++async def mock_get_response(request):
++    # Simulate an async response - return an HttpResponse directly
++    # But make it awaitable to simulate the issue
++    response = MockHttpResponse("Test Response")
++    # Return the response directly, not as a coroutine
++    return response
++
++# Create a test middleware that prints the type of response it receives
++class TestMiddleware(MiddlewareMixin):
++    def __init__(self, get_response):
++        self.get_response = get_response
++        self._async_check()
++        
++    def process_response(self, request, response):
++        print(f"process_response called with response type: {type(response)}")
++        return response
++
++# Test the fix
++async def test_middleware():
++    middleware = TestMiddleware(mock_get_response)
++    request = object()  # Mock request
++    
++    # This should not print "coroutine" as the response type
++    response = await middleware.__acall__(request)
++    print(f"Final response type: {type(response)}")
++
++# Run the test
++if __name__ == "__main__":
++    loop = asyncio.get_event_loop()
++    loop.run_until_complete(test_middleware())
+diff --git a/django/utils/deprecation.py b/django/utils/deprecation.py
+index b2c681b33c..afa6ca2ab9 100644
+--- a/django/utils/deprecation.py
++++ b/django/utils/deprecation.py
+@@ -131,6 +131,9 @@ class MiddlewareMixin:
+                 thread_sensitive=True,
+             )(request)
+         response = response or await self.get_response(request)
++        # Ensure response is awaited if it's a coroutine
++        if asyncio.iscoroutine(response):
++            response = await response
+         if hasattr(self, 'process_response'):
+             response = await sync_to_async(
+                 self.process_response,
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..ca5259d0f9
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,52 @@
++import asyncio
++import sys
++import os
++
++# Add the current directory to Python path
++sys.path.insert(0, os.getcwd())
++
++# Mock the necessary Django components
++class MockHttpResponse:
++    def __init__(self, content=""):
++        self.content = content
++
++# Mock the sync_to_async function to just call the function directly
++def mock_sync_to_async(func, thread_sensitive=True):
++    return func
++
++# Temporarily replace the sync_to_async import
++import django.utils.deprecation
++django.utils.deprecation.sync_to_async = mock_sync_to_async
++
++from django.utils.deprecation import MiddlewareMixin
++
++# Create a mock async get_response function that returns a coroutine
++async def mock_get_response(request):
++    # Simulate an async response - return an HttpResponse directly
++    return MockHttpResponse("Test Response")
++
++# Create a test middleware that prints the type of response it receives
++class TestMiddleware(MiddlewareMixin):
++    def __init__(self, get_response):
++        self.get_response = get_response
++        self._async_check()
++        
++    def process_response(self, request, response):
++        print(f"process_response called with response type: {type(response)}")
++        if hasattr(response, '__await__'):
++            print("Response is awaitable!")
++        return response
++
++# Test the fix
++async def test_middleware():
++    middleware = TestMiddleware(mock_get_response)
++    request = object()  # Mock request
++    
++    # This should not print "coroutine" as the response type
++    response = await middleware.__acall__(request)
++    print(f"Final response type: {type(response)}")
++
++# Run the test
++if __name__ == "__main__":
++    loop = asyncio.get_event_loop()
++    loop.run_until_complete(test_middleware())
+diff --git a/test_middleware_fix.py b/test_middleware_fix.py
+new file mode 100644
+index 0000000000..910a45bd21
+--- /dev/null
++++ b/test_middleware_fix.py
+@@ -0,0 +1,32 @@
++import asyncio
++from django.utils.deprecation import MiddlewareMixin
++from django.http import HttpResponse
++
++# Create a mock async get_response function that returns a coroutine
++async def mock_get_response(request):
++    # Simulate an async response
++    await asyncio.sleep(0.01)
++    return HttpResponse("Test Response")
++
++# Create a test middleware that prints the type of response it receives
++class TestMiddleware(MiddlewareMixin):
++    def __init__(self, get_response):
++        super().__init__(get_response)
++        
++    def process_response(self, request, response):
++        print(f"process_response called with response type: {type(response)}")
++        return response
++
++# Test the fix
++async def test_middleware():
++    middleware = TestMiddleware(mock_get_response)
++    request = object()  # Mock request
++    
++    # This should not print "coroutine" as the response type
++    response = await middleware.__acall__(request)
++    print(f"Final response type: {type(response)}")
++
++# Run the test
++if __name__ == "__main__":
++    loop = asyncio.get_event_loop()
++    loop.run_until_complete(test_middleware())
+diff --git a/test_without_fix.py b/test_without_fix.py
+new file mode 100644
+index 0000000000..b959833e3f
+--- /dev/null
++++ b/test_without_fix.py
+@@ -0,0 +1,93 @@
++import asyncio
++import sys
++import os
++
++# Add the current directory to Python path
++sys.path.insert(0, os.getcwd())
++
++# Mock the necessary Django components
++class MockHttpResponse:
++    def __init__(self, content=""):
++        self.content = content
++
++# Mock the sync_to_async function to just call the function directly
++def mock_sync_to_async(func, thread_sensitive=True):
++    async def wrapper(*args, **kwargs):
++        return func(*args, **kwargs)
++    return wrapper
++
++# Temporarily replace the sync_to_async import
++import django.utils.deprecation
++django.utils.deprecation.sync_to_async = mock_sync_to_async
++
++# Create a version of MiddlewareMixin without the fix
++import asyncio
++import inspect
++import warnings
++
++class MiddlewareMixinWithoutFix:
++    sync_capable = True
++    async_capable = True
++
++    def __init__(self, get_response=None):
++        self.get_response = get_response
++        if asyncio.iscoroutinefunction(self.get_response):
++            self._is_coroutine = asyncio.coroutines._is_coroutine
++        super().__init__()
++
++    async def __acall__(self, request):
++        """
++        Async version of __call__ that is swapped in when an async request
++        is running.
++        """
++        response = None
++        if hasattr(self, 'process_request'):
++            response = await mock_sync_to_async(
++                self.process_request,
++                thread_sensitive=True,
++            )(request)
++        # WITHOUT THE FIX: response is not awaited if it's a coroutine
++        response = response or await self.get_response(request)
++        # Missing: await the response if it's a coroutine
++        if hasattr(self, 'process_response'):
++            response = await mock_sync_to_async(
++                self.process_response,
++                thread_sensitive=True,
++            )(request, response)
++        return response
++
++# Create a mock async get_response function that returns a coroutine
++async def async_response_func():
++    await asyncio.sleep(0.01)  # Simulate async work
++    return MockHttpResponse("Test Response")
++
++async def mock_get_response(request):
++    # This simulates the issue - returning a coroutine that needs to be awaited
++    return async_response_func()
++
++# Create a test middleware that prints the type of response it receives
++class TestMiddlewareWithoutFix(MiddlewareMixinWithoutFix):
++    def __init__(self, get_response):
++        super().__init__(get_response)
++        
++    def process_response(self, request, response):
++        print(f"process_response called with response type: {type(response)}")
++        if asyncio.iscoroutine(response):
++            print("ERROR: Received a coroutine instead of awaited response!")
++        else:
++            print("SUCCESS: Received an awaited response object!")
++        return response
++
++# Test WITHOUT the fix
++async def test_middleware_without_fix():
++    middleware = TestMiddlewareWithoutFix(mock_get_response)
++    request = object()  # Mock request
++    
++    # This should print "coroutine" as the response type (the bug)
++    response = await middleware.__acall__(request)
++    print(f"Final response type: {type(response)}")
++
++# Run the test
++if __name__ == "__main__":
++    loop = asyncio.get_event_loop()
++    loop.run_until_complete(test_middleware_without_fix())

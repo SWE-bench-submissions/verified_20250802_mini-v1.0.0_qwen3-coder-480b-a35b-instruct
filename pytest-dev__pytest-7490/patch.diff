@@ -1,0 +1,100 @@
+diff --git a/src/_pytest/skipping.py b/src/_pytest/skipping.py
+index 335e10996..c444d7e44 100644
+--- a/src/_pytest/skipping.py
++++ b/src/_pytest/skipping.py
+@@ -262,6 +262,13 @@ def pytest_runtest_makereport(item: Item, call: CallInfo[None]):
+     outcome = yield
+     rep = outcome.get_result()
+     xfailed = item._store.get(xfailed_key, None)
++    # Re-evaluate xfail marks if test failed and xfailed is not set
++    if call.excinfo and xfailed is None:
++        try:
++            xfailed = evaluate_xfail_marks(item)
++        except BaseException:
++            # If evaluating xfail marks fails, leave xfailed as None
++            pass
+     # unittest special case, see setting of unexpectedsuccess_key
+     if unexpectedsuccess_key in item._store and rep.when == "call":
+         reason = item._store[unexpectedsuccess_key]
+diff --git a/test_additional.py b/test_additional.py
+new file mode 100644
+index 000000000..c67406530
+--- /dev/null
++++ b/test_additional.py
+@@ -0,0 +1,24 @@
++import pytest
++
++def test_xfail_during_test_execution(request):
++    """Test that dynamically adding xfail marker during test works."""
++    mark = pytest.mark.xfail(reason="xfail added during test")
++    request.node.add_marker(mark)
++    assert 0
++
++def test_xfail_static():
++    """Test that statically defined xfail still works."""
++    pytest.xfail("static xfail")
++
++def test_normal_failure():
++    """Test that normal failures still fail."""
++    assert 0
++
++@pytest.mark.xfail(reason="static xfail pass")
++def test_xfail_pass():
++    """Test that static xfail that passes is handled correctly."""
++    pass
++
++def test_normal_pass():
++    """Test that normal passes still pass."""
++    assert True
+diff --git a/test_edge_case.py b/test_edge_case.py
+new file mode 100644
+index 000000000..cc71b7632
+--- /dev/null
++++ b/test_edge_case.py
+@@ -0,0 +1,13 @@
++import pytest
++
++def test_xfail_added_but_passes(request):
++    """Test that dynamically adding xfail marker but then passing works."""
++    mark = pytest.mark.xfail(reason="this should not trigger")
++    request.node.add_marker(mark)
++    assert True
++
++def test_xfail_added_and_fails(request):
++    """Test that dynamically adding xfail marker and then failing works."""
++    mark = pytest.mark.xfail(reason="this should trigger")
++    request.node.add_marker(mark)
++    assert False
+diff --git a/test_final.py b/test_final.py
+new file mode 100644
+index 000000000..6cfe76d18
+--- /dev/null
++++ b/test_final.py
+@@ -0,0 +1,15 @@
++import pytest
++
++def test_xfail_during_test_execution(request):
++    """Test that dynamically adding xfail marker during test works."""
++    mark = pytest.mark.xfail(reason="xfail added during test")
++    request.node.add_marker(mark)
++    assert 0
++
++def test_normal_failure():
++    """Test that normal failures still fail."""
++    assert 0
++
++def test_normal_pass():
++    """Test that normal passes still pass."""
++    assert True
+diff --git a/test_reproduce.py b/test_reproduce.py
+new file mode 100644
+index 000000000..71d3ed4e5
+--- /dev/null
++++ b/test_reproduce.py
+@@ -0,0 +1,6 @@
++import pytest
++
++def test_xfail_test(request):
++    mark = pytest.mark.xfail(reason="xfail")
++    request.node.add_marker(mark)
++    assert 0

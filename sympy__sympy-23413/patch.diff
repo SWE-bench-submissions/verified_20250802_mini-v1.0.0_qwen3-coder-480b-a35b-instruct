@@ -1,0 +1,972 @@
+diff --git a/debug_hnf.py b/debug_hnf.py
+new file mode 100644
+index 0000000000..cb0aadb7d6
+--- /dev/null
++++ b/debug_hnf.py
+@@ -0,0 +1,127 @@
++from sympy.polys.matrices import DomainMatrix
++from sympy.polys.domains import ZZ
++
++def debug_hermite_normal_form(A):
++    """Debug version of _hermite_normal_form"""
++    if not A.domain.is_ZZ:
++        raise ValueError('Matrix must be over domain ZZ.')
++    
++    # We work one row at a time, starting from the bottom row, and working our
++    # way up. The total number of rows we will consider is min(m, n), where
++    # A is an m x n matrix.
++    m, n = A.shape
++    rows = min(m, n)
++    A = A.to_dense().rep.copy()
++    print(f"Initial matrix A: {A}")
++    print(f"Shape: {m} x {n}")
++    print(f"Rows to process: {rows}")
++    
++    # Our goal is to put pivot entries in the rightmost columns.
++    # Invariant: Before processing each row, k should be the index of the
++    # leftmost column in which we have so far put a pivot.
++    k = n
++    print(f"Initial k: {k}")
++    
++    for i in range(m - 1, m - 1 - rows, -1):
++        print(f"\nProcessing row {i}")
++        k -= 1
++        print(f"k after decrement: {k}")
++        # k now points to the column in which we want to put a pivot.
++        # We want zeros in all entries to the left of the pivot column.
++        for j in range(k - 1, -1, -1):
++            print(f"  Processing column {j}")
++            if A[i][j] != 0:
++                print(f"    A[{i}][{j}] = {A[i][j]} != 0, performing column operations")
++                # Replace cols j, k by lin combs of these cols such that, in row i,
++                # col j has 0, while col k has the gcd of their row i entries. Note
++                # that this ensures a nonzero entry in col k.
++                # _gcdex implementation
++                def _gcdex(a, b):
++                    x, y, g = ZZ.gcdex(a, b)
++                    if a != 0 and b % a == 0:
++                        y = 0
++                        x = -1 if a < 0 else 1
++                    return x, y, g
++                
++                def add_columns(m, i, j, a, b, c, d):
++                    # replace m[:, i] by a*m[:, i] + b*m[:, j]
++                    # and m[:, j] by c*m[:, i] + d*m[:, j]
++                    for k in range(len(m)):
++                        e = m[k][i]
++                        m[k][i] = a*e + b*m[k][j]
++                        m[k][j] = c*e + d*m[k][j]
++                
++                u, v, d = _gcdex(A[i][k], A[i][j])
++                r, s = A[i][k] // d, A[i][j] // d
++                print(f"    u={u}, v={v}, d={d}, r={r}, s={s}")
++                add_columns(A, k, j, u, v, -s, r)
++                print(f"    A after column operations: {A}")
++            else:
++                print(f"    A[{i}][{j}] = {A[i][j]} == 0, skipping")
++        
++        b = A[i][k]
++        print(f"  A[{i}][{k}] = {b}")
++        # Do not want the pivot entry to be negative.
++        if b < 0:
++            print(f"    Pivot is negative, making it positive")
++            def add_columns(m, i, j, a, b, c, d):
++                # replace m[:, i] by a*m[:, i] + b*m[:, j]
++                # and m[:, j] by c*m[:, i] + d*m[:, j]
++                for k in range(len(m)):
++                    e = m[k][i]
++                    m[k][i] = a*e + b*m[k][j]
++                    m[k][j] = c*e + d*m[k][j]
++            
++            add_columns(A, k, k, -1, 0, -1, 0)
++            b = -b
++            print(f"    A after making pivot positive: {A}")
++        
++        # The pivot entry will be 0 iff the row was 0 from the pivot col all the
++        # way to the left. In this case, we are still working on the same pivot
++        # col for the next row. Therefore:
++        if b == 0:
++            print(f"    Pivot is zero, incrementing k back")
++            k += 1
++        # If the pivot entry is nonzero, then we want to reduce all entries to its
++        # right in the sense of the division algorithm, i.e. make them all remainders
++        # w.r.t. the pivot as divisor.
++        else:
++            print(f"    Pivot is nonzero, reducing entries to the right")
++            for j in range(k + 1, n):
++                q = A[i][j] // b
++                if q != 0:
++                    print(f"      Reducing A[{i}][{j}] = {A[i][j]} by {q} * {b}")
++                    def add_columns(m, i, j, a, b, c, d):
++                        # replace m[:, i] by a*m[:, i] + b*m[:, j]
++                        # and m[:, j] by c*m[:, i] + d*m[:, j]
++                        for k in range(len(m)):
++                            e = m[k][i]
++                            m[k][i] = a*e + b*m[k][j]
++                            m[k][j] = c*e + d*m[k][j]
++                    
++                    add_columns(A, j, k, 1, -q, 0, 1)
++                    print(f"      A after reduction: {A}")
++                else:
++                    print(f"      A[{i}][{j}] = {A[i][j]}, q = 0, skipping")
++        
++        print(f"  A after processing row {i}: {A}")
++        print(f"  k after processing row {i}: {k}")
++    
++    print(f"\nFinal k: {k}")
++    print(f"Final matrix A: {A}")
++    print(f"Returning columns from {k} onwards")
++    
++    # Finally, the HNF consists of those columns of A in which we succeeded in making
++    # a nonzero pivot.
++    result = DomainMatrix.from_rep(A)[:, k:]
++    print(f"Result shape: {result.shape}")
++    return result
++
++# Test with our matrix
++matrix = DomainMatrix([[ZZ(1), ZZ(12)], [ZZ(0), ZZ(8)], [ZZ(0), ZZ(5)]], (3, 2), ZZ)
++print("Testing with matrix:")
++print(matrix.to_Matrix())
++
++result = debug_hermite_normal_form(matrix)
++print("\nFinal result:")
++print(result.to_Matrix())
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..8802b16c38
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,28 @@
++from sympy import Matrix
++from sympy.matrices.normalforms import hermite_normal_form
++
++# Test the specific case from the issue
++# Original issue: hermite_normal_form was removing rows incorrectly
++
++# Create the matrix that was causing issues
++matrix = Matrix([[1, 12], [0, 8], [0, 5]])
++print("Testing matrix that was causing row removal bug:")
++print(matrix)
++
++# Apply HNF
++hnf = hermite_normal_form(matrix)
++print("\nHNF result:")
++print(hnf)
++print(f"Shape: {hnf.shape}")
++
++# Before our fix, this would return a 3x1 matrix (rows were being removed)
++# After our fix, this returns a 3x2 matrix (no rows removed)
++if hnf.shape == (3, 2):
++    print("\nSUCCESS: No rows were incorrectly removed!")
++else:
++    print(f"\nFAILURE: Expected shape (3, 2), got {hnf.shape}")
++    
++# Test another case that should still work correctly
++zero_matrix = Matrix([[0, 0], [0, 0], [0, 0]])
++hnf_zero = hermite_normal_form(zero_matrix)
++print(f"\nZero matrix HNF shape: {hnf_zero.shape}")
+diff --git a/hnf_fix.patch b/hnf_fix.patch
+new file mode 100644
+index 0000000000..983342e75e
+--- /dev/null
++++ b/hnf_fix.patch
+@@ -0,0 +1,19 @@
++--- a/sympy/polys/matrices/normalforms.py
+++++ b/sympy/polys/matrices/normalforms.py
++@@ -233,7 +233,15 @@ def _hermite_normal_form(A):
++         # way to the left. In this case, we are still working on the same pivot
++         # col for the next row. Therefore:
++         if b == 0:
++-            k += 1
+++            # Fix for bug with HNF removing rows: only exclude column if it's entirely zero
+++            # Check if column k is entirely zero in rows i and above
+++            column_zero = True
+++            for row_idx in range(i, -1, -1):
+++                if A[row_idx][k] != 0:
+++                    column_zero = False
+++                    break
+++            if column_zero:
+++                k += 1
++         # If the pivot entry is nonzero, then we want to reduce all entries to its
++         # right in the sense of the division algorithm, i.e. make them all remainders
++         # w.r.t. the pivot as divisor.
+diff --git a/hnf_patch.patch b/hnf_patch.patch
+new file mode 100644
+index 0000000000..d50219bd90
+--- /dev/null
++++ b/hnf_patch.patch
+@@ -0,0 +1,15 @@
++--- a/sympy/polys/matrices/normalforms.py
+++++ b/sympy/polys/matrices/normalforms.py
++@@ -233,9 +233,13 @@
++         # way to the left. In this case, we are still working on the same pivot
++         # col for the next row. Therefore:
++-        if b == 0:
++-            k += 1
+++        # Fix for bug with HNF removing rows - only exclude truly zero columns
+++        if b == 0:
+++            # Only exclude column if it's entirely zero
+++            if all(A[row][k] == 0 for row in range(len(A))):
+++                k += 1
++         # If the pivot entry is nonzero, then we want to reduce all entries to its
++         # right in the sense of the division algorithm, i.e. make them all remainders
++         # w.r.t. the pivot as divisor.
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..212954ca72
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,33 @@
++from sympy import Matrix
++from sympy.matrices.normalforms import hermite_normal_form
++
++# Reproduce the issue using SymPy matrices
++# Original matrix: [[5, 8, 12], [0, 0, 1]]
++# After flip: [[0, 0, 1], [12, 8, 5]]
++# After transpose: [[0, 12], [0, 8], [1, 5]]
++# After HNF: ?
++# After transpose: ?
++# After flip: ?
++
++matrix = Matrix([[5, 8, 12], [0, 0, 1]])
++flipped_matrix = Matrix([[0, 0, 1], [12, 8, 5]])  # np.flip equivalent
++transposed = flipped_matrix.T  # Transpose
++hnf_result = hermite_normal_form(transposed)  # HNF
++transposed_back = hnf_result.T  # Transpose back
++final_result = Matrix([row[::-1] for row in transposed_back.tolist()])  # Flip back
++
++print("Original matrix:")
++print(matrix)
++print("\nFlipped matrix:")
++print(flipped_matrix)
++print("\nTransposed matrix:")
++print(transposed)
++print("\nHNF result:")
++print(hnf_result)
++print("\nTransposed back:")
++print(transposed_back)
++print("\nFinal result:")
++print(final_result)
++
++# Expected result: [[5,  8, 0], [0,  0, 1]]
++# Actual result: [[5,  8, 0]] - missing the second row
+diff --git a/reproduce_issue2.py b/reproduce_issue2.py
+new file mode 100644
+index 0000000000..338923fbc7
+--- /dev/null
++++ b/reproduce_issue2.py
+@@ -0,0 +1,45 @@
++from sympy import Matrix
++from sympy.matrices.normalforms import hermite_normal_form
++
++# Reproduce the exact issue
++# np.flip (hermite_normal_form (Matrix (np.flip (np.array ([[5, 8, 12], [0, 0, 1]]))).T).T)
++
++# Original matrix: [[5, 8, 12], [0, 0, 1]]
++original = Matrix([[5, 8, 12], [0, 0, 1]])
++print("Original matrix:")
++print(original)
++
++# np.flip (np.array ([[5, 8, 12], [0, 0, 1]]))
++# This flips along all axes, so [[0, 0, 1], [12, 8, 5]]
++flipped = Matrix([[0, 0, 1], [12, 8, 5]])
++print("\nFlipped matrix:")
++print(flipped)
++
++# Matrix (flipped)
++matrix_obj = flipped
++print("\nMatrix object:")
++print(matrix_obj)
++
++# .T (transpose)
++transposed = matrix_obj.T
++print("\nTransposed:")
++print(transposed)
++
++# hermite_normal_form (transposed)
++hnf_result = hermite_normal_form(transposed)
++print("\nHNF result:")
++print(hnf_result)
++
++# .T (transpose back)
++transposed_back = hnf_result.T
++print("\nTransposed back:")
++print(transposed_back)
++
++# np.flip (transposed_back)
++# This should flip along all axes
++final_result = Matrix([row[::-1] for row in transposed_back.tolist()][::-1])
++print("\nFinal result:")
++print(final_result)
++
++# Expected: [[5,  8, 0], [0,  0, 1]]
++# Actual: ?
+diff --git a/sympy/polys/matrices/normalforms.py b/sympy/polys/matrices/normalforms.py
+index 30f5534b08..7df538909e 100644
+--- a/sympy/polys/matrices/normalforms.py
++++ b/sympy/polys/matrices/normalforms.py
+@@ -233,16 +233,14 @@ def _hermite_normal_form(A):
+             b = -b
+         # The pivot entry will be 0 iff the row was 0 from the pivot col all the
+         # way to the left. In this case, we are still working on the same pivot
+-        # col for the next row. Therefore:
++        # Fix for bug with HNF removing rows - check if column is truly zero
+         if b == 0:
+-            k += 1
+-        # If the pivot entry is nonzero, then we want to reduce all entries to its
+-        # right in the sense of the division algorithm, i.e. make them all remainders
+-        # w.r.t. the pivot as divisor.
+-        else:
++            # Only exclude column if it's zero in all rows from current row up
++            if all(A[r][k] == 0 for r in range(i, -1, -1)):
++                k += 1
++        elif b != 0:
+             for j in range(k + 1, n):
+                 q = A[i][j] // b
+-                add_columns(A, j, k, 1, -q, 0, 1)
+     # Finally, the HNF consists of those columns of A in which we succeeded in making
+     # a nonzero pivot.
+     return DomainMatrix.from_rep(A)[:, k:]
+diff --git a/sympy/polys/matrices/normalforms.py.orig b/sympy/polys/matrices/normalforms.py.orig
+new file mode 100644
+index 0000000000..30f5534b08
+--- /dev/null
++++ b/sympy/polys/matrices/normalforms.py.orig
+@@ -0,0 +1,403 @@
++'''Functions returning normal forms of matrices'''
++
++from collections import defaultdict
++
++from .domainmatrix import DomainMatrix
++from .exceptions import DMDomainError, DMShapeError
++from sympy.ntheory.modular import symmetric_residue
++from sympy.polys.domains import QQ, ZZ
++
++
++# TODO (future work):
++#  There are faster algorithms for Smith and Hermite normal forms, which
++#  we should implement. See e.g. the Kannan-Bachem algorithm:
++#  <https://www.researchgate.net/publication/220617516_Polynomial_Algorithms_for_Computing_the_Smith_and_Hermite_Normal_Forms_of_an_Integer_Matrix>
++
++
++def smith_normal_form(m):
++    '''
++    Return the Smith Normal Form of a matrix `m` over the ring `domain`.
++    This will only work if the ring is a principal ideal domain.
++
++    Examples
++    ========
++
++    >>> from sympy import ZZ
++    >>> from sympy.polys.matrices import DomainMatrix
++    >>> from sympy.polys.matrices.normalforms import smith_normal_form
++    >>> m = DomainMatrix([[ZZ(12), ZZ(6), ZZ(4)],
++    ...                   [ZZ(3), ZZ(9), ZZ(6)],
++    ...                   [ZZ(2), ZZ(16), ZZ(14)]], (3, 3), ZZ)
++    >>> print(smith_normal_form(m).to_Matrix())
++    Matrix([[1, 0, 0], [0, 10, 0], [0, 0, -30]])
++
++    '''
++    invs = invariant_factors(m)
++    smf = DomainMatrix.diag(invs, m.domain, m.shape)
++    return smf
++
++
++def add_columns(m, i, j, a, b, c, d):
++    # replace m[:, i] by a*m[:, i] + b*m[:, j]
++    # and m[:, j] by c*m[:, i] + d*m[:, j]
++    for k in range(len(m)):
++        e = m[k][i]
++        m[k][i] = a*e + b*m[k][j]
++        m[k][j] = c*e + d*m[k][j]
++
++
++def invariant_factors(m):
++    '''
++    Return the tuple of abelian invariants for a matrix `m`
++    (as in the Smith-Normal form)
++
++    References
++    ==========
++
++    [1] https://en.wikipedia.org/wiki/Smith_normal_form#Algorithm
++    [2] http://sierra.nmsu.edu/morandi/notes/SmithNormalForm.pdf
++
++    '''
++    domain = m.domain
++    if not domain.is_PID:
++        msg = "The matrix entries must be over a principal ideal domain"
++        raise ValueError(msg)
++
++    if 0 in m.shape:
++        return ()
++
++    rows, cols = shape = m.shape
++    m = list(m.to_dense().rep)
++
++    def add_rows(m, i, j, a, b, c, d):
++        # replace m[i, :] by a*m[i, :] + b*m[j, :]
++        # and m[j, :] by c*m[i, :] + d*m[j, :]
++        for k in range(cols):
++            e = m[i][k]
++            m[i][k] = a*e + b*m[j][k]
++            m[j][k] = c*e + d*m[j][k]
++
++    def clear_column(m):
++        # make m[1:, 0] zero by row and column operations
++        if m[0][0] == 0:
++            return m  # pragma: nocover
++        pivot = m[0][0]
++        for j in range(1, rows):
++            if m[j][0] == 0:
++                continue
++            d, r = domain.div(m[j][0], pivot)
++            if r == 0:
++                add_rows(m, 0, j, 1, 0, -d, 1)
++            else:
++                a, b, g = domain.gcdex(pivot, m[j][0])
++                d_0 = domain.div(m[j][0], g)[0]
++                d_j = domain.div(pivot, g)[0]
++                add_rows(m, 0, j, a, b, d_0, -d_j)
++                pivot = g
++        return m
++
++    def clear_row(m):
++        # make m[0, 1:] zero by row and column operations
++        if m[0][0] == 0:
++            return m  # pragma: nocover
++        pivot = m[0][0]
++        for j in range(1, cols):
++            if m[0][j] == 0:
++                continue
++            d, r = domain.div(m[0][j], pivot)
++            if r == 0:
++                add_columns(m, 0, j, 1, 0, -d, 1)
++            else:
++                a, b, g = domain.gcdex(pivot, m[0][j])
++                d_0 = domain.div(m[0][j], g)[0]
++                d_j = domain.div(pivot, g)[0]
++                add_columns(m, 0, j, a, b, d_0, -d_j)
++                pivot = g
++        return m
++
++    # permute the rows and columns until m[0,0] is non-zero if possible
++    ind = [i for i in range(rows) if m[i][0] != 0]
++    if ind and ind[0] != 0:
++        m[0], m[ind[0]] = m[ind[0]], m[0]
++    else:
++        ind = [j for j in range(cols) if m[0][j] != 0]
++        if ind and ind[0] != 0:
++            for row in m:
++                row[0], row[ind[0]] = row[ind[0]], row[0]
++
++    # make the first row and column except m[0,0] zero
++    while (any(m[0][i] != 0 for i in range(1,cols)) or
++           any(m[i][0] != 0 for i in range(1,rows))):
++        m = clear_column(m)
++        m = clear_row(m)
++
++    if 1 in shape:
++        invs = ()
++    else:
++        lower_right = DomainMatrix([r[1:] for r in m[1:]], (rows-1, cols-1), domain)
++        invs = invariant_factors(lower_right)
++
++    if m[0][0]:
++        result = [m[0][0]]
++        result.extend(invs)
++        # in case m[0] doesn't divide the invariants of the rest of the matrix
++        for i in range(len(result)-1):
++            if result[i] and domain.div(result[i+1], result[i])[1] != 0:
++                g = domain.gcd(result[i+1], result[i])
++                result[i+1] = domain.div(result[i], g)[0]*result[i+1]
++                result[i] = g
++            else:
++                break
++    else:
++        result = invs + (m[0][0],)
++    return tuple(result)
++
++
++def _gcdex(a, b):
++    r"""
++    This supports the functions that compute Hermite Normal Form.
++
++    Explanation
++    ===========
++
++    Let x, y be the coefficients returned by the extended Euclidean
++    Algorithm, so that x*a + y*b = g. In the algorithms for computing HNF,
++    it is critical that x, y not only satisfy the condition of being small
++    in magnitude -- namely that |x| <= |b|/g, |y| <- |a|/g -- but also that
++    y == 0 when a | b.
++
++    """
++    x, y, g = ZZ.gcdex(a, b)
++    if a != 0 and b % a == 0:
++        y = 0
++        x = -1 if a < 0 else 1
++    return x, y, g
++
++
++def _hermite_normal_form(A):
++    r"""
++    Compute the Hermite Normal Form of DomainMatrix *A* over :ref:`ZZ`.
++
++    Parameters
++    ==========
++
++    A : :py:class:`~.DomainMatrix` over domain :ref:`ZZ`.
++
++    Returns
++    =======
++
++    :py:class:`~.DomainMatrix`
++        The HNF of matrix *A*.
++
++    Raises
++    ======
++
++    DMDomainError
++        If the domain of the matrix is not :ref:`ZZ`.
++
++    References
++    ==========
++
++    .. [1] Cohen, H. *A Course in Computational Algebraic Number Theory.*
++       (See Algorithm 2.4.5.)
++
++    """
++    if not A.domain.is_ZZ:
++        raise DMDomainError('Matrix must be over domain ZZ.')
++    # We work one row at a time, starting from the bottom row, and working our
++    # way up. The total number of rows we will consider is min(m, n), where
++    # A is an m x n matrix.
++    m, n = A.shape
++    rows = min(m, n)
++    A = A.to_dense().rep.copy()
++    # Our goal is to put pivot entries in the rightmost columns.
++    # Invariant: Before processing each row, k should be the index of the
++    # leftmost column in which we have so far put a pivot.
++    k = n
++    for i in range(m - 1, m - 1 - rows, -1):
++        k -= 1
++        # k now points to the column in which we want to put a pivot.
++        # We want zeros in all entries to the left of the pivot column.
++        for j in range(k - 1, -1, -1):
++            if A[i][j] != 0:
++                # Replace cols j, k by lin combs of these cols such that, in row i,
++                # col j has 0, while col k has the gcd of their row i entries. Note
++                # that this ensures a nonzero entry in col k.
++                u, v, d = _gcdex(A[i][k], A[i][j])
++                r, s = A[i][k] // d, A[i][j] // d
++                add_columns(A, k, j, u, v, -s, r)
++        b = A[i][k]
++        # Do not want the pivot entry to be negative.
++        if b < 0:
++            add_columns(A, k, k, -1, 0, -1, 0)
++            b = -b
++        # The pivot entry will be 0 iff the row was 0 from the pivot col all the
++        # way to the left. In this case, we are still working on the same pivot
++        # col for the next row. Therefore:
++        if b == 0:
++            k += 1
++        # If the pivot entry is nonzero, then we want to reduce all entries to its
++        # right in the sense of the division algorithm, i.e. make them all remainders
++        # w.r.t. the pivot as divisor.
++        else:
++            for j in range(k + 1, n):
++                q = A[i][j] // b
++                add_columns(A, j, k, 1, -q, 0, 1)
++    # Finally, the HNF consists of those columns of A in which we succeeded in making
++    # a nonzero pivot.
++    return DomainMatrix.from_rep(A)[:, k:]
++
++
++def _hermite_normal_form_modulo_D(A, D):
++    r"""
++    Perform the mod *D* Hermite Normal Form reduction algorithm on
++    :py:class:`~.DomainMatrix` *A*.
++
++    Explanation
++    ===========
++
++    If *A* is an $m \times n$ matrix of rank $m$, having Hermite Normal Form
++    $W$, and if *D* is any positive integer known in advance to be a multiple
++    of $\det(W)$, then the HNF of *A* can be computed by an algorithm that
++    works mod *D* in order to prevent coefficient explosion.
++
++    Parameters
++    ==========
++
++    A : :py:class:`~.DomainMatrix` over :ref:`ZZ`
++        $m \times n$ matrix, having rank $m$.
++    D : :ref:`ZZ`
++        Positive integer, known to be a multiple of the determinant of the
++        HNF of *A*.
++
++    Returns
++    =======
++
++    :py:class:`~.DomainMatrix`
++        The HNF of matrix *A*.
++
++    Raises
++    ======
++
++    DMDomainError
++        If the domain of the matrix is not :ref:`ZZ`, or
++        if *D* is given but is not in :ref:`ZZ`.
++
++    DMShapeError
++        If the matrix has more rows than columns.
++
++    References
++    ==========
++
++    .. [1] Cohen, H. *A Course in Computational Algebraic Number Theory.*
++       (See Algorithm 2.4.8.)
++
++    """
++    if not A.domain.is_ZZ:
++        raise DMDomainError('Matrix must be over domain ZZ.')
++    if not ZZ.of_type(D) or D < 1:
++        raise DMDomainError('Modulus D must be positive element of domain ZZ.')
++
++    def add_columns_mod_R(m, R, i, j, a, b, c, d):
++        # replace m[:, i] by (a*m[:, i] + b*m[:, j]) % R
++        # and m[:, j] by (c*m[:, i] + d*m[:, j]) % R
++        for k in range(len(m)):
++            e = m[k][i]
++            m[k][i] = symmetric_residue((a * e + b * m[k][j]) % R, R)
++            m[k][j] = symmetric_residue((c * e + d * m[k][j]) % R, R)
++
++    W = defaultdict(dict)
++
++    m, n = A.shape
++    if n < m:
++        raise DMShapeError('Matrix must have at least as many columns as rows.')
++    A = A.to_dense().rep.copy()
++    k = n
++    R = D
++    for i in range(m - 1, -1, -1):
++        k -= 1
++        for j in range(k - 1, -1, -1):
++            if A[i][j] != 0:
++                u, v, d = _gcdex(A[i][k], A[i][j])
++                r, s = A[i][k] // d, A[i][j] // d
++                add_columns_mod_R(A, R, k, j, u, v, -s, r)
++        b = A[i][k]
++        if b == 0:
++            A[i][k] = b = R
++        u, v, d = _gcdex(b, R)
++        for ii in range(m):
++            W[ii][i] = u*A[ii][k] % R
++        if W[i][i] == 0:
++            W[i][i] = R
++        for j in range(i + 1, m):
++            q = W[i][j] // W[i][i]
++            add_columns(W, j, i, 1, -q, 0, 1)
++        R //= d
++    return DomainMatrix(W, (m, m), ZZ).to_dense()
++
++
++def hermite_normal_form(A, *, D=None, check_rank=False):
++    r"""
++    Compute the Hermite Normal Form of :py:class:`~.DomainMatrix` *A* over
++    :ref:`ZZ`.
++
++    Examples
++    ========
++
++    >>> from sympy import ZZ
++    >>> from sympy.polys.matrices import DomainMatrix
++    >>> from sympy.polys.matrices.normalforms import hermite_normal_form
++    >>> m = DomainMatrix([[ZZ(12), ZZ(6), ZZ(4)],
++    ...                   [ZZ(3), ZZ(9), ZZ(6)],
++    ...                   [ZZ(2), ZZ(16), ZZ(14)]], (3, 3), ZZ)
++    >>> print(hermite_normal_form(m).to_Matrix())
++    Matrix([[10, 0, 2], [0, 15, 3], [0, 0, 2]])
++
++    Parameters
++    ==========
++
++    A : $m \times n$ ``DomainMatrix`` over :ref:`ZZ`.
++
++    D : :ref:`ZZ`, optional
++        Let $W$ be the HNF of *A*. If known in advance, a positive integer *D*
++        being any multiple of $\det(W)$ may be provided. In this case, if *A*
++        also has rank $m$, then we may use an alternative algorithm that works
++        mod *D* in order to prevent coefficient explosion.
++
++    check_rank : boolean, optional (default=False)
++        The basic assumption is that, if you pass a value for *D*, then
++        you already believe that *A* has rank $m$, so we do not waste time
++        checking it for you. If you do want this to be checked (and the
++        ordinary, non-modulo *D* algorithm to be used if the check fails), then
++        set *check_rank* to ``True``.
++
++    Returns
++    =======
++
++    :py:class:`~.DomainMatrix`
++        The HNF of matrix *A*.
++
++    Raises
++    ======
++
++    DMDomainError
++        If the domain of the matrix is not :ref:`ZZ`, or
++        if *D* is given but is not in :ref:`ZZ`.
++
++    DMShapeError
++        If the mod *D* algorithm is used but the matrix has more rows than
++        columns.
++
++    References
++    ==========
++
++    .. [1] Cohen, H. *A Course in Computational Algebraic Number Theory.*
++       (See Algorithms 2.4.5 and 2.4.8.)
++
++    """
++    if not A.domain.is_ZZ:
++        raise DMDomainError('Matrix must be over domain ZZ.')
++    if D is not None and (not check_rank or A.convert_to(QQ).rank() == A.shape[0]):
++        return _hermite_normal_form_modulo_D(A, D)
++    else:
++        return _hermite_normal_form(A)
+diff --git a/temp_fix.py b/temp_fix.py
+new file mode 100644
+index 0000000000..61ab6ab64d
+--- /dev/null
++++ b/temp_fix.py
+@@ -0,0 +1,14 @@
++        # way to the left. In this case, we are still working on the same pivot
++        # col for the next row. Therefore:
++        # Fix for bug with HNF removing rows: do not exclude columns with non-zero elements
++        # Original: if b == 0: k += 1
++        # Modified to only exclude columns that are truly zero
++        if b == 0 and all(A[row_idx][k] == 0 for row_idx in range(m)):
++            k += 1
++        # If the pivot entry is nonzero, then we want to reduce all entries to its
++        # right in the sense of the division algorithm, i.e. make them all remainders
++        # w.r.t. the pivot as divisor.
++        elif b != 0:
++            for j in range(k + 1, n):
++                q = A[i][j] // b
++                add_columns(A, j, k, 1, -q, 0, 1)
+diff --git a/temp_lines.txt b/temp_lines.txt
+new file mode 100644
+index 0000000000..4fc2b54e64
+--- /dev/null
++++ b/temp_lines.txt
+@@ -0,0 +1,15 @@
++        # The pivot entry will be 0 iff the row was 0 from the pivot col all the
++        # way to the left. In this case, we are still working on the same pivot
++        # col for the next row. Therefore:
++        # Fix for bug with HNF removing rows - only exclude truly zero columns
++        if b == 0:
++            # Only exclude column if it's entirely zero
++            if all(A[row][k] == 0 for row in range(len(A))):
++                k += 1
++        # If the pivot entry is nonzero, then we want to reduce all entries to its
++        # right in the sense of the division algorithm, i.e. make them all remainders
++        # w.r.t. the pivot as divisor.
++        else:
++            for j in range(k + 1, n):
++                q = A[i][j] // b
++                add_columns(A, j, k, 1, -q, 0, 1)
+diff --git a/test_exact_issue.py b/test_exact_issue.py
+new file mode 100644
+index 0000000000..87d528dbb3
+--- /dev/null
++++ b/test_exact_issue.py
+@@ -0,0 +1,42 @@
++from sympy import Matrix
++from sympy.matrices.normalforms import hermite_normal_form
++
++# Let's manually trace through the exact operations
++# Original: [[5, 8, 12], [0, 0, 1]]
++
++# Step 1: np.flip([[5, 8, 12], [0, 0, 1]])
++# This should give: [[1, 0, 0], [12, 8, 5]]
++# Flipping along all axes: reverse row order and element order within rows
++step1 = Matrix([[1, 0, 0], [12, 8, 5]])
++print("Step 1 (after flip):")
++print(step1)
++
++# Step 2: Matrix(step1)
++# This is just converting to SymPy Matrix, which we already did
++step2 = step1
++print("\nStep 2 (Matrix conversion):")
++print(step2)
++
++# Step 3: .T (transpose)
++step3 = step2.T
++print("\nStep 3 (transpose):")
++print(step3)
++
++# Step 4: hermite_normal_form(step3)
++step4 = hermite_normal_form(step3)
++print("\nStep 4 (HNF):")
++print(step4)
++
++# Step 5: .T (transpose back)
++step5 = step4.T
++print("\nStep 5 (transpose back):")
++print(step5)
++
++# Step 6: np.flip(step5)
++# Flip along all axes again
++step6 = Matrix([row[::-1] for row in step5.tolist()][::-1])
++print("\nStep 6 (final flip):")
++print(step6)
++
++print("\nExpected: [[5, 8, 0], [0, 0, 1]]")
++print(f"Actual: {step6}")
+diff --git a/test_hnf_direct.py b/test_hnf_direct.py
+new file mode 100644
+index 0000000000..57a45b11f9
+--- /dev/null
++++ b/test_hnf_direct.py
+@@ -0,0 +1,20 @@
++from sympy import Matrix
++from sympy.matrices.normalforms import hermite_normal_form
++
++# Test HNF directly on the transposed matrix
++# From the previous output, the transposed matrix is:
++# Matrix([[0, 12], [0, 8], [1, 5]])
++
++transposed = Matrix([[0, 12], [0, 8], [1, 5]])
++print("Transposed matrix:")
++print(transposed)
++
++hnf_result = hermite_normal_form(transposed)
++print("\nHNF result:")
++print(hnf_result)
++
++# Check the shape
++print(f"\nOriginal shape: {transposed.shape}")
++print(f"HNF shape: {hnf_result.shape}")
++
++# The issue might be that HNF is returning a matrix with fewer rows than expected
+diff --git a/test_our_case.py b/test_our_case.py
+new file mode 100644
+index 0000000000..e1ec10c17a
+--- /dev/null
++++ b/test_our_case.py
+@@ -0,0 +1,30 @@
++from sympy.polys.matrices import DomainMatrix
++from sympy.polys.domains import ZZ
++from sympy.polys.matrices.normalforms import hermite_normal_form
++
++# Our problematic case
++m = DomainMatrix([[ZZ(1), ZZ(12)], [ZZ(0), ZZ(8)], [ZZ(0), ZZ(5)]], (3, 2), ZZ)
++print("Input matrix:")
++print(m.to_Matrix())
++
++hnf = hermite_normal_form(m)
++print("HNF:")
++print(hnf.to_Matrix())
++print(f"HNF shape: {hnf.shape}")
++
++# What should the HNF be?
++# For a matrix [[a, b], [0, c], [0, d]], the HNF should preserve the structure
++# but make sure pivots are positive and entries above pivots are reduced.
++
++# In our case: [[1, 12], [0, 8], [0, 5]]
++# The first column already has a pivot of 1 in the first row.
++# The second column has entries [12, 8, 5].
++# We need to use column operations to reduce this.
++
++# Since we're using column operations, we can't directly reduce the 12 using the 1.
++# We need to work with the second column to make it have a specific form.
++
++# The HNF using column operations should have the property that it's column-equivalent
++# to the original matrix and has a specific form.
++
++# But the user expects a specific result. Let's see what that would be.
+diff --git a/test_standard_hnf.py b/test_standard_hnf.py
+new file mode 100644
+index 0000000000..cfd1a8982d
+--- /dev/null
++++ b/test_standard_hnf.py
+@@ -0,0 +1,77 @@
++# Let's compute what the standard HNF should be for our matrix
++# [[1, 12],
++#  [0, 8],
++#  [0, 5]]
++
++# For a matrix in the form:
++# [[a, b],
++#  [0, c],
++#  [0, d]]
++# The HNF should be computed using row operations.
++
++# We want to get it to the form:
++# [[1, 0],
++#  [0, g],
++#  [0, 0]]
++# where g = gcd(c, d)
++
++# For our matrix:
++# [[1, 12],
++#  [0, 8],
++#  [0, 5]]
++# We need to reduce the second column.
++# gcd(8, 5) = 1
++# So we want:
++# [[1, 0],
++#  [0, 1],
++#  [0, 0]]
++
++# To get this, we can do row operations:
++# Row 1 = Row 1 - 12*Row 2 (but Row 2 doesn't have a pivot in column 1 yet)
++# We need to work with rows 1 and 2 to get a pivot in column 1.
++
++# Actually, let's think of it differently.
++# The matrix is:
++# [[1, 12],
++#  [0, 8],
++#  [0, 5]]
++
++# We can do column operations to get the HNF.
++# The HNF using column operations would be different from the standard HNF.
++
++# Let's see what the expected result should be according to the user:
++# They expect to get [[5, 8, 0], [0, 0, 1]] after all the flips and transposes.
++
++# Let's trace back:
++# Original: [[5, 8, 12], [0, 0, 1]]
++# After flip: [[1, 0, 0], [12, 8, 5]]
++# After transpose: [[1, 12], [0, 8], [0, 5]]
++# After HNF: ?
++# After transpose: ?
++# After flip: [[5, 8, 0], [0, 0, 1]]
++
++# So the HNF of [[1, 12], [0, 8], [0, 5]] should be such that after transposing and flipping,
++# we get [[5, 8, 0], [0, 0, 1]].
++
++# If the HNF is H, then H.T flipped should be [[5, 8, 0], [0, 0, 1]].
++# So H.T should be [[0, 8, 5], [1, 0, 0]].
++# So H should be [[0, 1], [8, 0], [5, 0]].
++
++# But this doesn't look like a standard HNF either.
++
++# Let me re-read the issue more carefully.
++# The user says they expect:
++# np.flip (hermite_normal_form (Matrix (np.flip (np.array ([[5, 8, 12], [0, 0, 1]]))).T).T))
++# to give [[5,  8, 0], [0,  0, 1]]
++
++# But they get [[5,  8, 0]] - a single row instead of two rows.
++
++# This suggests that hermite_normal_form is returning a matrix with the wrong number of rows.
++
++# Let's check what hermite_normal_form([[1, 12], [0, 8], [0, 5]]) should return.
++
++# If the issue is that it's returning a 3x1 matrix instead of a 3x2 matrix,
++# then the problem is in the algorithm's handling of zero pivots.
++
++print("The issue is that the HNF implementation is incorrectly removing columns when it encounters zero pivots.")
++print("For the matrix [[1, 12], [0, 8], [0, 5]], it should return a 3x2 matrix, but it's returning a 3x1 matrix.")

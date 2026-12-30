@@ -1,0 +1,210 @@
+diff --git a/django/db/models/manager.py b/django/db/models/manager.py
+index e37e56cd17..426c9c1092 100644
+--- a/django/db/models/manager.py
++++ b/django/db/models/manager.py
+@@ -1,4 +1,5 @@
+ import copy
++import functools
+ import inspect
+ from importlib import import_module
+ 
+@@ -81,11 +82,10 @@ class BaseManager:
+     @classmethod
+     def _get_queryset_methods(cls, queryset_class):
+         def create_method(name, method):
++            @functools.wraps(method)
+             def manager_method(self, *args, **kwargs):
+                 return getattr(self.get_queryset(), name)(*args, **kwargs)
+ 
+-            manager_method.__name__ = method.__name__
+-            manager_method.__doc__ = method.__doc__
+             return manager_method
+ 
+         new_methods = {}
+diff --git a/test_app/__init__.py b/test_app/__init__.py
+new file mode 100644
+index 0000000000..e69de29bb2
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..8e84c0c280
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,96 @@
++import inspect
++import sys
++import os
++
++# Add the current directory to the path so we can import django
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal settings file
++with open('test_settings.py', 'w') as f:
++    f.write("""
++SECRET_KEY = 'test-key'
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++INSTALLED_APPS = ['test_app']
++""")
++
++# Create a minimal app structure
++os.makedirs('test_app', exist_ok=True)
++with open('test_app/__init__.py', 'w') as f:
++    f.write('')
++
++with open('test_app/models.py', 'w') as f:
++    f.write("""
++from django.db import models
++
++class Person(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++""")
++
++# Configure Django
++import django
++from django.conf import settings
++django.setup()
++
++# Now test multiple methods
++from test_app.models import Person
++
++methods_to_test = [
++    'bulk_create',
++    'get',
++    'filter',
++    'exclude',
++    'all',
++    'count',
++    'first',
++    'last'
++]
++
++print("Testing inspect.signature on various manager methods:")
++print("=" * 60)
++
++for method_name in methods_to_test:
++    try:
++        method = getattr(Person.objects, method_name)
++        sig = inspect.signature(method)
++        params = list(sig.parameters.keys())
++        print(f"{method_name:15}: {sig}")
++    except Exception as e:
++        print(f"{method_name:15}: Error - {e}")
++
++# Test that the methods still work functionally
++print("\nTesting functional behavior:")
++print("=" * 60)
++
++try:
++    # This should work without errors
++    qs = Person.objects.all()
++    print(f"Person.objects.all() returns: {type(qs)}")
++    
++    # Test that we can still call methods
++    sig = inspect.signature(Person.objects.filter)
++    print(f"Person.objects.filter signature: {sig}")
++    
++    print("SUCCESS: All tests passed!")
++    
++except Exception as e:
++    print(f"FAILURE: {e}")
++
++# Clean up
++import os
++try:
++    os.remove('test_settings.py')
++    os.remove('test_app/models.py')
++    os.rmdir('test_app')
++except:
++    pass
+diff --git a/test_signature.py b/test_signature.py
+new file mode 100644
+index 0000000000..e48cca6654
+--- /dev/null
++++ b/test_signature.py
+@@ -0,0 +1,76 @@
++import inspect
++import sys
++import os
++
++# Add the current directory to the path so we can import django
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal settings file
++with open('test_settings.py', 'w') as f:
++    f.write("""
++SECRET_KEY = 'test-key'
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++INSTALLED_APPS = ['test_app']
++""")
++
++# Create a minimal app structure
++os.makedirs('test_app', exist_ok=True)
++with open('test_app/__init__.py', 'w') as f:
++    f.write('')
++
++with open('test_app/models.py', 'w') as f:
++    f.write("""
++from django.db import models
++
++class Person(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++""")
++
++# Configure Django
++import django
++from django.conf import settings
++django.setup()
++
++# Now test the signature
++from test_app.models import Person
++import functools
++
++print("Testing inspect.signature on Person.objects.bulk_create:")
++try:
++    sig = inspect.signature(Person.objects.bulk_create)
++    print(f"Signature: {sig}")
++    
++    # Check if the signature has the expected parameters
++    params = list(sig.parameters.keys())
++    expected_params = ['objs', 'batch_size', 'ignore_conflicts']
++    
++    print(f"Parameters: {params}")
++    print(f"Expected parameters: {expected_params}")
++    
++    if params == expected_params or (len(params) >= 1 and params[0] == 'objs'):
++        print("SUCCESS: Signature looks correct!")
++    else:
++        print("FAILURE: Signature is not as expected")
++        
++except Exception as e:
++    print(f"Error getting signature: {e}")
++
++# Clean up
++import os
++try:
++    os.remove('test_settings.py')
++    os.remove('test_app/models.py')
++    os.rmdir('test_app')
++except:
++    pass

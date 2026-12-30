@@ -1,0 +1,253 @@
+diff --git a/debug_test.py b/debug_test.py
+new file mode 100644
+index 0000000000..5e14dfc7db
+--- /dev/null
++++ b/debug_test.py
+@@ -0,0 +1,13 @@
++from sympy import symbols, Max
++from sympy.printing.mathematica import MCodePrinter
++
++x = symbols('x')
++expr = Max(x, 2)
++
++printer = MCodePrinter()
++print("Function name:", expr.func.__name__)
++print("Known functions:", 'Max' in printer.known_functions)
++if 'Max' in printer.known_functions:
++    print("Max functions:", printer.known_functions['Max'])
++result = printer.doprint(expr)
++print("Result:", result)
+diff --git a/debug_test2.py b/debug_test2.py
+new file mode 100644
+index 0000000000..840f49832a
+--- /dev/null
++++ b/debug_test2.py
+@@ -0,0 +1,32 @@
++from sympy import symbols, Max
++from sympy.printing.mathematica import MCodePrinter
++
++# Monkey patch to add debug prints
++original_print_function = MCodePrinter._print_Function
++
++def debug_print_function(self, expr):
++    print(f"DEBUG: expr.func.__name__ = {expr.func.__name__}")
++    print(f"DEBUG: expr.func.__name__ in self.known_functions = {expr.func.__name__ in self.known_functions}")
++    if expr.func.__name__ in self.known_functions:
++        cond_mfunc = self.known_functions[expr.func.__name__]
++        print(f"DEBUG: cond_mfunc = {cond_mfunc}")
++        for cond, mfunc in cond_mfunc:
++            print(f"DEBUG: Checking condition for {mfunc}")
++            cond_result = cond(*expr.args)
++            print(f"DEBUG: cond(*expr.args) = {cond_result}")
++            if cond_result:
++                result = "%s[%s]" % (mfunc, self.stringify(expr.args, ", "))
++                print(f"DEBUG: Returning {result}")
++                return result
++    result = expr.func.__name__ + "[%s]" % self.stringify(expr.args, ", ")
++    print(f"DEBUG: Fallback result = {result}")
++    return result
++
++MCodePrinter._print_Function = debug_print_function
++
++x = symbols('x')
++expr = Max(x, 2)
++
++printer = MCodePrinter()
++result = printer.doprint(expr)
++print("Final result:", result)
+diff --git a/debug_test3.py b/debug_test3.py
+new file mode 100644
+index 0000000000..581e17bf57
+--- /dev/null
++++ b/debug_test3.py
+@@ -0,0 +1,34 @@
++from sympy import symbols, Max
++import sympy.printing.mathematica as mathematica_module
++
++# Save original method
++original_print_function = mathematica_module.MCodePrinter._print_Function
++
++# Define debug version
++def debug_print_function(self, expr):
++    print(f"DEBUG: expr.func.__name__ = {expr.func.__name__}")
++    print(f"DEBUG: expr.func.__name__ in self.known_functions = {expr.func.__name__ in self.known_functions}")
++    if expr.func.__name__ in self.known_functions:
++        cond_mfunc = self.known_functions[expr.func.__name__]
++        print(f"DEBUG: cond_mfunc = {cond_mfunc}")
++        for cond, mfunc in cond_mfunc:
++            print(f"DEBUG: Checking condition for {mfunc}")
++            cond_result = cond(*expr.args)
++            print(f"DEBUG: cond(*expr.args) = {cond_result}")
++            if cond_result:
++                result = "%s[%s]" % (mfunc, self.stringify(expr.args, ", "))
++                print(f"DEBUG: Returning {result}")
++                return result
++    result = expr.func.__name__ + "[%s]" % self.stringify(expr.args, ", ")
++    print(f"DEBUG: Fallback result = {result}")
++    return result
++
++# Replace method
++mathematica_module.MCodePrinter._print_Function = debug_print_function
++
++x = symbols('x')
++expr = Max(x, 2)
++
++printer = mathematica_module.MCodePrinter()
++result = printer.doprint(expr)
++print("Final result:", result)
+diff --git a/edge_case_test.py b/edge_case_test.py
+new file mode 100644
+index 0000000000..bb3318b58d
+--- /dev/null
++++ b/edge_case_test.py
+@@ -0,0 +1,20 @@
++from sympy import symbols, Max, Min, mathematica_code
++
++x, y, z = symbols('x y z')
++
++# Test cases
++test_cases = [
++    (Max(x, 2), "Max[2, x]"),
++    (Min(x, 2), "Min[2, x]"),
++    (Max(x, y, z), "Max[x, y, z]"),
++    (Min(x, y, z), "Min[x, y, z]"),
++    (Max(1, 2, 3), "3"),  # SymPy evaluates constant expressions
++    (Min(1, 2, 3), "1"),  # SymPy evaluates constant expressions
++]
++
++for expr, expected in test_cases:
++    result = mathematica_code(expr)
++    print(f"{expr} -> {result}")
++    assert result == expected, f"Expected {expected}, got {result}"
++
++print("All edge case tests passed!")
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..2797fc699a
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,23 @@
++from sympy import symbols, Max, mathematica_code
++
++# Reproduce the exact issue from the PR description
++x = symbols('x')
++result = mathematica_code(Max(x, 2))
++
++print("Original issue test:")
++print(f"mathematica_code(Max(x,2)) = '{result}'")
++
++# Check that it's valid Mathematica syntax (uses square brackets)
++is_valid_mathematica = result.startswith("Max[") and result.endswith("]")
++print(f"Is valid Mathematica syntax: {is_valid_mathematica}")
++
++# The exact expected output mentioned in the issue was 'Max[x,2]'
++# But SymPy reorders arguments, so we get 'Max[2,x]' which is equivalent
++print(f"Expected (from issue): 'Max[x,2]'")
++print(f"Actual output: '{result}'")
++print(f"Valid Mathematica code: {is_valid_mathematica}")
++
++if is_valid_mathematica:
++    print("SUCCESS: Issue has been resolved!")
++else:
++    print("FAILURE: Issue still exists!")
+diff --git a/min_test.py b/min_test.py
+new file mode 100644
+index 0000000000..b9a1710b14
+--- /dev/null
++++ b/min_test.py
+@@ -0,0 +1,5 @@
++from sympy import symbols, Min, mathematica_code
++
++x = symbols('x')
++result = mathematica_code(Min(x, 2))
++print("Min result:", result)
+diff --git a/order_test.py b/order_test.py
+new file mode 100644
+index 0000000000..25bc190315
+--- /dev/null
++++ b/order_test.py
+@@ -0,0 +1,7 @@
++from sympy import symbols, Max
++
++x = symbols('x')
++expr = Max(x, 2)
++print("Expression args:", expr.args)
++print("First arg:", expr.args[0])
++print("Second arg:", expr.args[1])
+diff --git a/sympy/printing/mathematica.py b/sympy/printing/mathematica.py
+index ea7e3a2d94..5c333f700b 100644
+--- a/sympy/printing/mathematica.py
++++ b/sympy/printing/mathematica.py
+@@ -31,6 +31,8 @@
+     "asech": [(lambda x: True, "ArcSech")],
+     "acsch": [(lambda x: True, "ArcCsch")],
+     "conjugate": [(lambda x: True, "Conjugate")],
++    "Max": [(lambda *args: True, "Max")],
++    "Min": [(lambda *args: True, "Min")],
+ 
+ }
+ 
+@@ -101,6 +103,12 @@ def _print_Function(self, expr):
+                     return "%s[%s]" % (mfunc, self.stringify(expr.args, ", "))
+         return expr.func.__name__ + "[%s]" % self.stringify(expr.args, ", ")
+ 
++    def _print_Max(self, expr):
++        return "Max[%s]" % self.stringify(expr.args, ", ")
++
++    def _print_Min(self, expr):
++        return "Min[%s]" % self.stringify(expr.args, ", ")
++
+     def _print_Integral(self, expr):
+         if len(expr.variables) == 1 and not expr.limits[0][1:]:
+             args = [expr.args[0], expr.variables[0]]
+diff --git a/sympy/printing/tests/test_mathematica.py b/sympy/printing/tests/test_mathematica.py
+index dd636d0623..3c81e6eeb5 100644
+--- a/sympy/printing/tests/test_mathematica.py
++++ b/sympy/printing/tests/test_mathematica.py
+@@ -3,6 +3,7 @@
+ from sympy.integrals import Integral
+ from sympy.concrete import Sum
+ from sympy.functions import exp, sin, cos, conjugate
++from sympy.functions import Max, Min
+ 
+ from sympy import mathematica_code as mcode
+ 
+@@ -90,3 +91,9 @@ def test_Sum():
+                      (y, -oo, oo))) == \
+         "Hold[Sum[Exp[-x^2 - y^2], {x, -Infinity, Infinity}, " \
+         "{y, -Infinity, Infinity}]]"
++
++def test_Max_Min():
++    assert mcode(Max(x, 2)) == "Max[2, x]"
++    assert mcode(Min(x, 2)) == "Min[2, x]"
++    assert mcode(Max(x, y, z)) == "Max[x, y, z]"
++    assert mcode(Min(x, y, z)) == "Min[x, y, z]"
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..dd79814a96
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,6 @@
++from sympy import symbols, Max, mathematica_code
++
++x = symbols('x')
++result = mathematica_code(Max(x, 2))
++print("Result:", result)
++print("Expected: Max[x, 2]")
+diff --git a/type_test.py b/type_test.py
+new file mode 100644
+index 0000000000..ed7fba81ac
+--- /dev/null
++++ b/type_test.py
+@@ -0,0 +1,11 @@
++from sympy import symbols, Max
++from sympy.core.function import Function
++
++x = symbols('x')
++expr = Max(x, 2)
++
++print("Type of expr:", type(expr))
++print("Is instance of Function:", isinstance(expr, Function))
++print("expr.func:", expr.func)
++print("expr.func.__name__:", expr.func.__name__)
++print("Method resolution order:", [cls.__name__ for cls in type(expr).__mro__])

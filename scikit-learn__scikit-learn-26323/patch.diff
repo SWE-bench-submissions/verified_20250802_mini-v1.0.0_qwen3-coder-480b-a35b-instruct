@@ -1,0 +1,183 @@
+diff --git a/column_transformer_patch.py b/column_transformer_patch.py
+new file mode 100644
+index 000000000..8efdde405
+--- /dev/null
++++ b/column_transformer_patch.py
+@@ -0,0 +1,5 @@
++        # Also set output for remainder if it is an estimator
++        if hasattr(self, "remainder") and self.remainder not in {"passthrough", "drop"}:
++            _safe_set_output(self.remainder, transform=transform)
++
++        return self
+diff --git a/sklearn/compose/_column_transformer.py b/sklearn/compose/_column_transformer.py
+index 4eddd12b1..6e28300c6 100644
+--- a/sklearn/compose/_column_transformer.py
++++ b/sklearn/compose/_column_transformer.py
+@@ -303,6 +303,10 @@ class ColumnTransformer(TransformerMixin, _BaseComposition):
+         for trans in transformers:
+             _safe_set_output(trans, transform=transform)
+ 
++        # Also set output for remainder if it is an estimator
++        if hasattr(self, "remainder") and self.remainder not in {"passthrough", "drop"}:
++            _safe_set_output(self.remainder, transform=transform)
++
+         return self
+ 
+     def get_params(self, deep=True):
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..2e1fe26a5
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,46 @@
++import pandas as pd
++from sklearn.compose import ColumnTransformer
++from sklearn.feature_selection import VarianceThreshold
++from sklearn.preprocessing import StandardScaler
++
++# Test case 1: remainder='drop' (should not break)
++print("Test 1: remainder='drop'")
++df = pd.DataFrame({"a": [True, False, True], "b": [1, 2, 3]})
++ct1 = ColumnTransformer(
++    [("bool_transformer", VarianceThreshold(), [0])],
++    remainder='drop'
++).set_output(transform="pandas")
++result1 = ct1.fit_transform(df)
++print("Result shape:", result1.shape)
++print()
++
++# Test case 2: remainder='passthrough' (should not break)
++print("Test 2: remainder='passthrough'")
++ct2 = ColumnTransformer(
++    [("bool_transformer", VarianceThreshold(), [0])],
++    remainder='passthrough'
++).set_output(transform="pandas")
++result2 = ct2.fit_transform(df)
++print("Result shape:", result2.shape)
++print(result2)
++print()
++
++# Test case 3: remainder=estimator (our fix)
++print("Test 3: remainder=estimator")
++ct3 = ColumnTransformer(
++    [("bool_transformer", VarianceThreshold(), [0])],
++    remainder=StandardScaler()
++).set_output(transform="pandas")
++result3 = ct3.fit_transform(df)
++print("Result shape:", result3.shape)
++print(result3)
++print()
++
++# Test case 4: No remainder specified (default should be 'drop')
++print("Test 4: No remainder specified")
++ct4 = ColumnTransformer(
++    [("bool_transformer", VarianceThreshold(), [0])]
++).set_output(transform="pandas")
++result4 = ct4.fit_transform(df)
++print("Result shape:", result4.shape)
++print()
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 000000000..010753b16
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,25 @@
++import pandas as pd
++from sklearn.compose import make_column_selector, make_column_transformer
++from sklearn.feature_selection import VarianceThreshold
++
++df = pd.DataFrame({"a": [True, False, True], "b": [1, 2, 3]})
++out1 = make_column_transformer(
++    (VarianceThreshold(), make_column_selector(dtype_include=bool)),
++    remainder=VarianceThreshold(),
++    verbose_feature_names_out=False,
++).set_output(transform="pandas").fit_transform(df)
++print("out1:")
++print(out1)
++print()
++
++out2 = make_column_transformer(
++    (VarianceThreshold(), make_column_selector(dtype_include=bool)),
++    (VarianceThreshold(), make_column_selector(dtype_exclude=bool)),
++    verbose_feature_names_out=False,
++).set_output(transform="pandas").fit_transform(df)
++print("out2:")
++print(out2)
++print()
++
++# Check if they are equal
++print("Are they equal?", out1.equals(out2))
+diff --git a/test_remainder_estimator.py b/test_remainder_estimator.py
+new file mode 100644
+index 000000000..408be94eb
+--- /dev/null
++++ b/test_remainder_estimator.py
+@@ -0,0 +1,68 @@
++import pandas as pd
++import numpy as np
++from sklearn.compose import make_column_selector, make_column_transformer, ColumnTransformer
++from sklearn.feature_selection import VarianceThreshold
++from sklearn.preprocessing import StandardScaler
++
++def test_set_output_with_remainder_estimator():
++    """Test that set_output works correctly when remainder is an estimator."""
++    # Create test data
++    df = pd.DataFrame({"a": [True, False, True], "b": [1, 2, 3]})
++    
++    # Create column transformer with remainder as estimator
++    ct1 = make_column_transformer(
++        (VarianceThreshold(), make_column_selector(dtype_include=bool)),
++        remainder=VarianceThreshold(),
++        verbose_feature_names_out=False,
++    ).set_output(transform="pandas")
++    
++    # Create equivalent column transformer with explicit transformers
++    ct2 = make_column_transformer(
++        (VarianceThreshold(), make_column_selector(dtype_include=bool)),
++        (VarianceThreshold(), make_column_selector(dtype_exclude=bool)),
++        verbose_feature_names_out=False,
++    ).set_output(transform="pandas")
++    
++    # Transform data
++    out1 = ct1.fit_transform(df)
++    out2 = ct2.fit_transform(df)
++    
++    # They should be equal
++    assert out1.equals(out2), f"Outputs are not equal:\nout1:\n{out1}\nout2:\n{out2}"
++    
++    # Both should preserve the original data types
++    assert out1["a"].dtype == bool, f"Expected bool, got {out1['a'].dtype}"
++    assert out1["b"].dtype == int, f"Expected int, got {out1['b'].dtype}"
++    
++    print("Test passed!")
++
++def test_set_output_remainder_estimator_with_fitting():
++    """Test that set_output works with remainder estimator that requires fitting."""
++    # Create test data
++    df = pd.DataFrame({"a": [True, False, True, False], "b": [1.0, 2.0, 3.0, 4.0]})
++    
++    # Create column transformer with remainder as StandardScaler
++    ct = ColumnTransformer(
++        [("bool_selector", "passthrough", [0])],
++        remainder=StandardScaler(),
++        verbose_feature_names_out=False,
++    ).set_output(transform="pandas")
++    
++    # Transform data
++    result = ct.fit_transform(df)
++    
++    # Check that we get a pandas DataFrame
++    assert isinstance(result, pd.DataFrame), f"Expected DataFrame, got {type(result)}"
++    
++    # Check shapes
++    assert result.shape == (4, 2), f"Expected shape (4, 2), got {result.shape}"
++    
++    # Check column names
++    assert list(result.columns) == ["a", "b"], f"Unexpected columns: {list(result.columns)}"
++    
++    print("Test passed!")
++
++if __name__ == "__main__":
++    test_set_output_with_remainder_estimator()
++    test_set_output_remainder_estimator_with_fitting()
++    print("All tests passed!")

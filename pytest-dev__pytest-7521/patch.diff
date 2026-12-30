@@ -1,0 +1,179 @@
+diff --git a/src/_pytest/capture.py b/src/_pytest/capture.py
+index 3f9c60fb9..f2eb6d538 100644
+--- a/src/_pytest/capture.py
++++ b/src/_pytest/capture.py
+@@ -177,6 +177,9 @@ def pytest_load_initial_conftests(early_config: Config):
+ class EncodedFile(io.TextIOWrapper):
+     __slots__ = ()
+ 
++    def __init__(self, buffer, encoding=None, errors=None, newline=None, write_through=False):
++        super().__init__(buffer, encoding=encoding, errors=errors, newline="", write_through=write_through)
++
+     @property
+     def name(self) -> str:
+         # Ensure that file.name is a string. Workaround for a Python bug
+diff --git a/test_capfd_carriage_return.py b/test_capfd_carriage_return.py
+new file mode 100644
+index 000000000..8716d2193
+--- /dev/null
++++ b/test_capfd_carriage_return.py
+@@ -0,0 +1,39 @@
++import pytest
++from _pytest.capture import CaptureFixture, FDCapture
++from _pytest.fixtures import SubRequest
++
++def test_capfd_carriage_return_preserved():
++    """Test that capfd preserves carriage returns."""
++    # This simulates what happens when capfd fixture is used
++    import io
++    import os
++    from tempfile import TemporaryFile
++    from src._pytest.capture import EncodedFile, FDCapture
++    
++    # Create an FDCapture instance for stdout (fd=1)
++    fd_capture = FDCapture(1)
++    
++    # Start capturing
++    fd_capture.start()
++    
++    # Write something with carriage return to stdout
++    import sys
++    original_stdout = sys.stdout
++    try:
++        sys.stdout.write("  0%\r")
++        sys.stdout.flush()
++    finally:
++        sys.stdout = original_stdout
++    
++    # Read the captured output
++    captured = fd_capture.snap()
++    fd_capture.done()
++    
++    # Check that carriage return is preserved
++    assert captured == "  0%\r"
++    assert captured.endswith('\r')
++    
++    print("Test passed: capfd preserves carriage returns")
++
++if __name__ == "__main__":
++    test_capfd_carriage_return_preserved()
+diff --git a/test_carriage_return.py b/test_carriage_return.py
+new file mode 100644
+index 000000000..f1dcd20b3
+--- /dev/null
++++ b/test_carriage_return.py
+@@ -0,0 +1,26 @@
++def test_carriage_return_preserved():
++    import io
++    from src._pytest.capture import EncodedFile
++    from tempfile import TemporaryFile
++    
++    # Create a temporary file and wrap it with EncodedFile
++    tmp_file = TemporaryFile(buffering=0)
++    encoded_file = EncodedFile(tmp_file, encoding="utf-8", errors="replace", write_through=True)
++    
++    # Write a string with carriage return
++    test_string = "Greetings from DOS\r"
++    encoded_file.write(test_string)
++    encoded_file.flush()
++    
++    # Read it back
++    encoded_file.seek(0)
++    result = encoded_file.read()
++    
++    # Check that the carriage return is preserved
++    assert result == test_string
++    assert result.endswith('\r')
++    
++    print("Test passed: carriage return preserved")
++
++if __name__ == "__main__":
++    test_carriage_return_preserved()
+diff --git a/test_exact_pr_example.py b/test_exact_pr_example.py
+new file mode 100644
+index 000000000..c9a42d532
+--- /dev/null
++++ b/test_exact_pr_example.py
+@@ -0,0 +1,49 @@
++def test_progress_percentage_sameline_simulation():
++    """Simulate the exact test case from the PR description."""
++    import io
++    import sys
++    import os
++    from src._pytest.capture import FDCapture
++    
++    # Simulate the environment variables from the PR
++    original_columns = os.environ.get('COLUMNS')
++    original_lines = os.environ.get('LINES')
++    
++    try:
++        os.environ['COLUMNS'] = '4'
++        os.environ['LINES'] = '1'
++        
++        # Create FDCapture for stderr (as in the PR example)
++        fd_capture = FDCapture(2)  # stderr is fd 2
++        fd_capture.start()
++        
++        # Simulate what ProgressIndicatorPercent does
++        original_stderr = sys.stderr
++        try:
++            sys.stderr.write('  0%\r')
++            sys.stderr.flush()
++        finally:
++            sys.stderr = original_stderr
++        
++        # Read captured output (as in the PR example)
++        out, err = "", fd_capture.snap()
++        fd_capture.done()
++        
++        # Verify the assertion from the PR
++        assert err == '  0%\r', f"Expected '  0%\\r', but got: {repr(err)}"
++        print("Exact PR example test passed!")
++        
++    finally:
++        # Restore environment variables
++        if original_columns is not None:
++            os.environ['COLUMNS'] = original_columns
++        else:
++            os.environ.pop('COLUMNS', None)
++            
++        if original_lines is not None:
++            os.environ['LINES'] = original_lines
++        else:
++            os.environ.pop('LINES', None)
++
++if __name__ == "__main__":
++    test_progress_percentage_sameline_simulation()
+diff --git a/test_pr_reproducer.py b/test_pr_reproducer.py
+new file mode 100644
+index 000000000..dd1ece610
+--- /dev/null
++++ b/test_pr_reproducer.py
+@@ -0,0 +1,27 @@
++def test_cafd_includes_carriage_return():
++    """Reproducer for the PR: pytest 6.0.0rc1: capfd.readouterr() converts \r to \n"""
++    import io
++    import sys
++    from src._pytest.capture import FDCapture
++    
++    # Create FDCapture for stdout
++    fd_capture = FDCapture(1)
++    fd_capture.start()
++    
++    # Print with carriage return (as in the PR example)
++    original_stdout = sys.stdout
++    try:
++        print('Greetings from DOS', end='\r')
++    finally:
++        sys.stdout = original_stdout
++    
++    # Read captured output
++    out = fd_capture.snap()
++    fd_capture.done()
++    
++    # Verify that carriage return is preserved
++    assert out.endswith('\r'), f"Expected output to end with \\r, but got: {repr(out)}"
++    print("PR reproducer test passed!")
++
++if __name__ == "__main__":
++    test_cafd_includes_carriage_return()

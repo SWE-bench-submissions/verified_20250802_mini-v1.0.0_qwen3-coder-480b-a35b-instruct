@@ -1,0 +1,169 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..211f980857
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,58 @@
++import traceback
++from functools import partial, wraps
++from django.utils.decorators import method_decorator
++
++def logger(func):
++    @wraps(func)
++    def inner(*args, **kwargs):
++        try:
++            result = func(*args, **kwargs)
++        except Exception as e:
++            result = str(e)
++        finally:
++            print(f"{func.__name__} called with args: {args} and kwargs: {kwargs} resulting: {result}")
++        return result
++    return inner
++
++# Test 1: Basic functionality
++class Test1:
++    @method_decorator(logger)
++    def hello_world(self):
++        return "hello"
++
++# Test 2: Method with parameters
++class Test2:
++    @method_decorator(logger)
++    def greet(self, name):
++        return f"Hello, {name}!"
++
++# Test 3: Multiple decorators
++def another_decorator(func):
++    @wraps(func)
++    def wrapper(*args, **kwargs):
++        print("Another decorator called")
++        return func(*args, **kwargs)
++    return wrapper
++
++class Test3:
++    @method_decorator([logger, another_decorator])
++    def multi_decorated(self):
++        return "multi"
++
++# Run tests
++try:
++    # Test 1
++    result1 = Test1().hello_world()
++    assert result1 == "hello", f"Expected 'hello', got {result1}"
++    
++    # Test 2
++    result2 = Test2().greet("World")
++    assert result2 == "Hello, World!", f"Expected 'Hello, World!', got {result2}"
++    
++    # Test 3
++    result3 = Test3().multi_decorated()
++    assert result3 == "multi", f"Expected 'multi', got {result3}"
++    
++    print("All tests passed!")
++except Exception as e:
++    traceback.print_exc()
+diff --git a/django/utils/decorators.py b/django/utils/decorators.py
+index 5c9a5d01c7..93e10ed982 100644
+--- a/django/utils/decorators.py
++++ b/django/utils/decorators.py
+@@ -38,6 +38,13 @@ def _multi_decorate(decorators, method):
+         # 'func'. Also, wrap method.__get__() in a function because new
+         # attributes can't be set on bound method objects, only on functions.
+         bound_method = partial(method.__get__(self, type(self)))
++        # Copy attributes from the original method to the partial object
++        for attr in ("__name__", "__doc__", "__module__", "__qualname__"):
++            try:
++                value = getattr(method, attr)
++                setattr(bound_method, attr, value)
++            except AttributeError:
++                pass
+         for dec in decorators:
+             bound_method = dec(bound_method)
+         return bound_method(*args, **kwargs)
+@@ -81,8 +88,14 @@ def method_decorator(decorator, name=''):
+     if not hasattr(decorator, '__iter__'):
+         update_wrapper(_dec, decorator)
+     # Change the name to aid debugging.
+-    obj = decorator if hasattr(decorator, '__name__') else decorator.__class__
+-    _dec.__name__ = 'method_decorator(%s)' % obj.__name__
++    # Get a meaningful name for the decorator, handling partial objects and others without __name__
++    if hasattr(decorator, '__name__'):
++        decorator_name = decorator.__name__
++    elif hasattr(decorator.__class__, '__name__'):
++        decorator_name = decorator.__class__.__name__
++    else:
++        decorator_name = repr(decorator)
++    _dec.__name__ = 'method_decorator(%s)' % decorator_name
+     return _dec
+ 
+ 
+diff --git a/exact_issue_test.py b/exact_issue_test.py
+new file mode 100644
+index 0000000000..7719cc5a48
+--- /dev/null
++++ b/exact_issue_test.py
+@@ -0,0 +1,31 @@
++# This test reproduces the exact scenario from the issue description
++from functools import wraps
++from django.utils.decorators import method_decorator
++
++def logger(func):
++    @wraps(func)
++    def inner(*args, **kwargs):
++        try:
++            result = func(*args, **kwargs)
++        except Exception as e:
++            result = str(e)
++        finally:
++            # This line was causing the AttributeError
++            print(f"{func.__name__} called with args: {args} and kwargs: {kwargs} resulting: {result}")
++        return result
++    return inner
++
++class Test:
++    @method_decorator(logger)
++    def hello_world(self):
++        return "hello"
++
++# This should work without throwing AttributeError
++try:
++    result = Test().hello_world()
++    print(f"Result: {result}")
++    print("SUCCESS: No AttributeError occurred!")
++except AttributeError as e:
++    print(f"FAILED: AttributeError still occurs: {e}")
++except Exception as e:
++    print(f"FAILED: Unexpected error: {e}")
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..5a79344b81
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,27 @@
++import traceback
++from functools import partial, wraps
++from django.utils.decorators import method_decorator
++
++def logger(func):
++    @wraps(func)
++    def inner(*args, **kwargs):
++        try:
++            result = func(*args, **kwargs)
++        except Exception as e:
++            result = str(e)
++        finally:
++            print(f"{func.__name__} called with args: {args} and kwargs: {kwargs} resulting: {result}")
++        return result
++    return inner
++
++class Test:
++    @method_decorator(logger)
++    def hello_world(self):
++        return "hello"
++
++# This should trigger the error
++try:
++    Test().hello_world()
++    print("Success!")
++except Exception as e:
++    traceback.print_exc()

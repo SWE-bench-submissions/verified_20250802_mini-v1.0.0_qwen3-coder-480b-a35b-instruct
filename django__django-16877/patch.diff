@@ -1,0 +1,195 @@
+diff --git a/django/template/defaultfilters.py b/django/template/defaultfilters.py
+index 5289ef34a0..8b0ee4e83b 100644
+--- a/django/template/defaultfilters.py
++++ b/django/template/defaultfilters.py
+@@ -498,6 +498,17 @@ def safeseq(value):
+     return [mark_safe(obj) for obj in value]
+ 
+ 
++
++@register.filter(is_safe=True)
++def escapeseq(value):
++    """
++    An "escape" filter for sequences. Escape each element in the sequence,
++    individually, after converting them to strings. Return a list
++    with the results.
++    """
++    return [escape(obj) for obj in value]
++
++
+ @register.filter(is_safe=True)
+ @stringfilter
+ def striptags(value):
+diff --git a/docs/ref/templates/builtins.txt b/docs/ref/templates/builtins.txt
+index 3aa20dfc71..1161cb62ba 100644
+--- a/docs/ref/templates/builtins.txt
++++ b/docs/ref/templates/builtins.txt
+@@ -2365,14 +2365,76 @@ autoescaping is off, this filter has no effect.
+ 
+ Applies the :tfilter:`safe` filter to each element of a sequence. Useful in
+ conjunction with other filters that operate on sequences, such as
+-:tfilter:`join`. For example:
++
++.. templatefilter:: escapeseq
++
++
++
++``escapeseq``
++
++-------------
++
++
++
++Applies the :tfilter:`escape` filter to each element of a sequence. Useful in
++
++conjunction with other filters that operate on sequences, such as
++
++:tfilter:`join`, particularly when autoescape is off. For example:
++
++
++
++.. code-block:: html+django
++
++
++
++    {{ some_list|escapeseq|join:", " }}
++
++
++
++You couldn't use the :tfilter:`escape` filter directly in this case, as it would
++
++first convert the variable into a string, rather than working with the
++
++individual elements of the sequence.
++
++
++:tfilter:`join`, particularly when autoescape is off. For example:
++
++
+ 
+ .. code-block:: html+django
+ 
+-    {{ some_list|safeseq|join:", " }}
+ 
+-You couldn't use the :tfilter:`safe` filter directly in this case, as it would
++
++    {{ some_list|escapeseq|join:", " }}
++
++
++
++You couldn't use the :tfilter:`escape` filter directly in this case, as it would
++
+ first convert the variable into a string, rather than working with the
++
++individual elements of the sequence.
++
++.. templatefilter:: escapeseq
++
++``escapeseq``
++-------------
++
++Applies the :tfilter:`escape` filter to each element of a sequence. Useful in
++conjunction with other filters that operate on sequences, such as
++:tfilter:`join`, particularly when autoescape is off. For example:
++
++.. code-block:: html+django
++
++    {{ some_list|escapeseq|join:", " }}
++
++You couldn't use the :tfilter:`escape` filter directly in this case, as it would
++first convert the variable into a string, rather than working with the
++individual elements of the sequence.
++
++
+ individual elements of the sequence.
+ 
+ .. templatefilter:: slice
+diff --git a/test_escapeseq_filter.py b/test_escapeseq_filter.py
+new file mode 100644
+index 0000000000..157708dfdf
+--- /dev/null
++++ b/test_escapeseq_filter.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.template import Template, Context
++from django.utils.safestring import mark_safe
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'APP_DIRS': True,
++            'OPTIONS': {
++                'context_processors': [],
++            },
++        }],
++    )
++
++django.setup()
++
++# Test the escapeseq filter
++def test_escapeseq():
++    # Test 1: Basic functionality with autoescape on
++    template_str = '{{ a|join:", " }} -- {{ a|escapeseq|join:", " }}'
++    template = Template(template_str)
++    context = Context({"a": ["&", "<", ">", '"', "'"]})
++    result = template.render(context)
++    print(f"Test 1 - Autoescape on: {result}")
++    
++    # Test 2: Basic functionality with autoescape off
++    template_str = '{% autoescape off %}{{ a|join:", " }} -- {{ a|escapeseq|join:", " }}{% endautoescape %}'
++    template = Template(template_str)
++    context = Context({"a": ["&", "<", ">", '"', "'"]})
++    result = template.render(context)
++    print(f"Test 2 - Autoescape off: {result}")
++    
++    # Test 3: With already safe strings
++    template_str = '{{ a|join:", " }} -- {{ a|escapeseq|join:", " }}'
++    template = Template(template_str)
++    context = Context({"a": [mark_safe("&"), "<"]})
++    result = template.render(context)
++    print(f"Test 3 - With safe strings: {result}")
++
++if __name__ == "__main__":
++    test_escapeseq()
+diff --git a/tests/template_tests/filter_tests/test_escapeseq.py b/tests/template_tests/filter_tests/test_escapeseq.py
+new file mode 100644
+index 0000000000..f117661762
+--- /dev/null
++++ b/tests/template_tests/filter_tests/test_escapeseq.py
+@@ -0,0 +1,22 @@
++from django.test import SimpleTestCase
++
++from ..utils import setup
++
++
++class EscapeseqTests(SimpleTestCase):
++    @setup({"escapeseq01": '{{ a|join:", " }} -- {{ a|escapeseq|join:", " }}'})
++    def test_escapeseq01(self):
++        output = self.engine.render_to_string("escapeseq01", {"a": ["&", "<"]})
++        self.assertEqual(output, "&amp;, &lt; -- &amp;, &lt;")
++
++    @setup(
++        {
++            "escapeseq02": (
++                '{% autoescape off %}{{ a|join:", " }} -- {{ a|escapeseq|join:", " }}'
++                "{% endautoescape %}"
++            )
++        }
++    )
++    def test_escapeseq02(self):
++        output = self.engine.render_to_string("escapeseq02", {"a": ["&", "<"]})
++        self.assertEqual(output, "&, < -- &amp;, &lt;")

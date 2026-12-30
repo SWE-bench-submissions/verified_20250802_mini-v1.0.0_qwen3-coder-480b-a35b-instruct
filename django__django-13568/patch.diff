@@ -1,0 +1,141 @@
+diff --git a/django/contrib/auth/checks.py b/django/contrib/auth/checks.py
+index 65fc266f7e..b870387379 100644
+--- a/django/contrib/auth/checks.py
++++ b/django/contrib/auth/checks.py
+@@ -1,3 +1,4 @@
++from django.db.models import UniqueConstraint
+ from itertools import chain
+ from types import MethodType
+ 
+@@ -52,7 +53,14 @@ def check_user_model(app_configs=None, **kwargs):
+         )
+ 
+     # Check that the username field is unique
+-    if not cls._meta.get_field(cls.USERNAME_FIELD).unique:
++    # Check if USERNAME_FIELD is in any UniqueConstraint
++    unique_constraint_found = False
++    for constraint in cls._meta.constraints:
++        if isinstance(constraint, UniqueConstraint) and cls.USERNAME_FIELD in constraint.fields:
++            unique_constraint_found = True
++            break
++
++    if not cls._meta.get_field(cls.USERNAME_FIELD).unique and not unique_constraint_found:
+         if (settings.AUTHENTICATION_BACKENDS ==
+                 ['django.contrib.auth.backends.ModelBackend']):
+             errors.append(
+diff --git a/test_auth_check.py b/test_auth_check.py
+new file mode 100644
+index 0000000000..f1f6dc7019
+--- /dev/null
++++ b/test_auth_check.py
+@@ -0,0 +1,110 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings first
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++    ],
++    USE_TZ=True,
++    SECRET_KEY='test-key',
++)
++
++django.setup()
++
++# Import Django modules
++from django.db import models
++from django.contrib.auth.models import AbstractBaseUser
++from django.db.models import UniqueConstraint
++
++# Create a simple test to verify our logic
++def test_unique_constraint_check():
++    # Create a mock model class
++    class MockMeta:
++        def __init__(self, constraints, username_field):
++            self.constraints = constraints
++            self.username_field = username_field
++    
++    class MockField:
++        def __init__(self, unique=False):
++            self.unique = unique
++    
++    class MockModel:
++        def __init__(self, meta, username_field, field):
++            self._meta = meta
++            self.USERNAME_FIELD = username_field
++            self.field = field
++            
++        def get_field(self, field_name):
++            return self.field
++    
++    # Test case 1: UniqueConstraint exists - should NOT trigger E003
++    constraint = UniqueConstraint(fields=["username"], name="user_username_unq")
++    meta = MockMeta(constraints=[constraint], username_field="username")
++    field = MockField(unique=False)  # Not unique=True
++    model = MockModel(meta, "username", field)
++    
++    # Apply our logic from the check
++    unique_constraint_found = False
++    for constraint in model._meta.constraints:
++        if isinstance(constraint, UniqueConstraint) and model.USERNAME_FIELD in constraint.fields:
++            unique_constraint_found = True
++            break
++    
++    should_trigger_error1 = not model.field.unique and not unique_constraint_found
++    print("Test 1 - With UniqueConstraint:")
++    print("  Should trigger E003:", should_trigger_error1)  # Should be False
++    print("  Result: ", "PASS" if not should_trigger_error1 else "FAIL")
++    
++    # Test case 2: No UniqueConstraint, no unique=True - should trigger E003
++    meta2 = MockMeta(constraints=[], username_field="username")
++    field2 = MockField(unique=False)
++    model2 = MockModel(meta2, "username", field2)
++    
++    unique_constraint_found2 = False
++    for constraint in model2._meta.constraints:
++        if isinstance(constraint, UniqueConstraint) and model2.USERNAME_FIELD in constraint.fields:
++            unique_constraint_found2 = True
++            break
++    
++    should_trigger_error2 = not model2.field.unique and not unique_constraint_found2
++    print("Test 2 - No uniqueness:")
++    print("  Should trigger E003:", should_trigger_error2)  # Should be True
++    print("  Result: ", "PASS" if should_trigger_error2 else "FAIL")
++    
++    # Test case 3: unique=True, no UniqueConstraint - should NOT trigger E003
++    meta3 = MockMeta(constraints=[], username_field="username")
++    field3 = MockField(unique=True)
++    model3 = MockModel(meta3, "username", field3)
++    
++    unique_constraint_found3 = False
++    for constraint in model3._meta.constraints:
++        if isinstance(constraint, UniqueConstraint) and model3.USERNAME_FIELD in constraint.fields:
++            unique_constraint_found3 = True
++            break
++    
++    should_trigger_error3 = not model3.field.unique and not unique_constraint_found3
++    print("Test 3 - With unique=True:")
++    print("  Should trigger E003:", should_trigger_error3)  # Should be False
++    print("  Result: ", "PASS" if not should_trigger_error3 else "FAIL")
++    
++    return not should_trigger_error1, should_trigger_error2, not should_trigger_error3
++
++# Run the test
++result1, result2, result3 = test_unique_constraint_check()
++print("\nOverall test result:")
++if result1 and result2 and result3:
++    print("ALL TESTS PASSED")
++else:
++    print("SOME TESTS FAILED")

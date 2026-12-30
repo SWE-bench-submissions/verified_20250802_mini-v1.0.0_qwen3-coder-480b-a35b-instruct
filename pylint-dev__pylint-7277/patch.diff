@@ -1,0 +1,165 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 000000000..0c5e41d0f
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,22 @@
++import sys
++import runpy
++
++# This is the exact reproduction case from the bug report
++sys.path.insert(0, "something")
++
++print("Before running pylint:")
++print(f"sys.path[0] = {repr(sys.path[0])}")
++
++try:
++    runpy.run_module('pylint', run_name="__main__", alter_sys=True)
++except SystemExit:
++    pass
++
++print("After running pylint:")
++print(f"sys.path[0] = {repr(sys.path[0])}")
++
++# Check if our fix worked
++if sys.path[0] == "something":
++    print("SUCCESS: The fix worked! The custom path entry was preserved.")
++else:
++    print("FAILURE: The fix didn't work. The custom path entry was removed.")
+diff --git a/pylint/__init__.py b/pylint/__init__.py
+index 9f3dd74e6..dcef42a75 100644
+--- a/pylint/__init__.py
++++ b/pylint/__init__.py
+@@ -96,7 +96,8 @@ def modify_sys_path() -> None:
+       if pylint is installed in an editable configuration (as the last item).
+       https://github.com/PyCQA/pylint/issues/4161
+     """
+-    sys.path.pop(0)
++    if sys.path and sys.path[0] in ("", ".", os.getcwd()):
++        sys.path.pop(0)
+     env_pythonpath = os.environ.get("PYTHONPATH", "")
+     cwd = os.getcwd()
+     if env_pythonpath.startswith(":") and env_pythonpath not in (f":{cwd}", ":."):
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..92e649e11
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,16 @@
++import sys
++import runpy
++
++# Add a custom path entry
++sys.path.insert(0, "something")
++
++print("Before running pylint:")
++print(f"sys.path[0] = {repr(sys.path[0])}")
++
++try:
++    runpy.run_module('pylint', run_name="__main__", alter_sys=True)
++except SystemExit:
++    pass
++
++print("After running pylint:")
++print(f"sys.path[0] = {repr(sys.path[0])}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..8a480bb90
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,42 @@
++import sys
++import os
++import runpy
++
++# Test case 1: Empty string as first item
++sys.path = ["", "other_item"]
++print("Before (empty string):", sys.path[0])
++try:
++    runpy.run_module('pylint', run_name="__main__", alter_sys=True)
++except SystemExit:
++    pass
++print("After (empty string):", sys.path[0])
++print()
++
++# Test case 2: Current directory "." as first item
++sys.path = [".", "other_item"]
++print("Before (dot):", sys.path[0])
++try:
++    runpy.run_module('pylint', run_name="__main__", alter_sys=True)
++except SystemExit:
++    pass
++print("After (dot):", sys.path[0])
++print()
++
++# Test case 3: Current working directory as first item
++sys.path = [os.getcwd(), "other_item"]
++print("Before (cwd):", sys.path[0])
++try:
++    runpy.run_module('pylint', run_name="__main__", alter_sys=True)
++except SystemExit:
++    pass
++print("After (cwd):", sys.path[0])
++print()
++
++# Test case 4: Other directory as first item (should not be removed)
++sys.path = ["/other/dir", "other_item"]
++print("Before (other dir):", sys.path[0])
++try:
++    runpy.run_module('pylint', run_name="__main__", alter_sys=True)
++except SystemExit:
++    pass
++print("After (other dir):", sys.path[0])
+diff --git a/test_modify_sys_path.py b/test_modify_sys_path.py
+new file mode 100644
+index 000000000..fd6cbb829
+--- /dev/null
++++ b/test_modify_sys_path.py
+@@ -0,0 +1,47 @@
++import sys
++import os
++
++# Save original sys.path
++original_path = sys.path[:]
++
++# Add the pylint directory to sys.path so we can import it
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++
++# Import the modify_sys_path function
++from pylint import modify_sys_path
++
++# Test case 1: Empty string as first item
++sys.path = ["", "other_item"]
++print("Before (empty string):", repr(sys.path[0]))
++modify_sys_path()
++print("After (empty string):", repr(sys.path[0]))
++print()
++
++# Restore sys.path
++sys.path = original_path[:]
++
++# Test case 2: Current directory "." as first item
++sys.path = [".", "other_item"]
++print("Before (dot):", repr(sys.path[0]))
++modify_sys_path()
++print("After (dot):", repr(sys.path[0]))
++print()
++
++# Restore sys.path
++sys.path = original_path[:]
++
++# Test case 3: Current working directory as first item
++sys.path = [os.getcwd(), "other_item"]
++print("Before (cwd):", repr(sys.path[0]))
++modify_sys_path()
++print("After (cwd):", repr(sys.path[0]))
++print()
++
++# Restore sys.path
++sys.path = original_path[:]
++
++# Test case 4: Other directory as first item (should not be removed)
++sys.path = ["/other/dir", "other_item"]
++print("Before (other dir):", repr(sys.path[0]))
++modify_sys_path()
++print("After (other dir):", repr(sys.path[0]))

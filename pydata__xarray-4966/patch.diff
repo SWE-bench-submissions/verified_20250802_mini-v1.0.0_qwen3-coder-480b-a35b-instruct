@@ -1,0 +1,213 @@
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 00000000..6a00f479
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,104 @@
++import numpy as np
++import xarray as xr
++from xarray.coding.variables import UnsignedIntegerCoder
++from xarray.core.variable import Variable
++
++# Test the fix for handling _Unsigned=False with unsigned data types
++def test_unsigned_false_with_unsigned_data():
++    # Create a variable with unsigned byte data
++    data = np.array([0, 1, 2, 255], dtype=np.uint8)  # unsigned bytes
++    dims = ("x",)
++    attrs = {"_Unsigned": "false"}
++    
++    # Create a Variable
++    var = Variable(dims, data, attrs)
++    
++    # Apply the UnsignedIntegerCoder
++    coder = UnsignedIntegerCoder()
++    decoded_var = coder.decode(var, name="test_var")
++    
++    # Check that the data type is now signed
++    assert decoded_var.data.dtype == np.int8, f"Expected int8, got {decoded_var.data.dtype}"
++    
++    # Check that the values are correctly converted
++    # 255 (unsigned) should become -1 (signed)
++    expected = np.array([0, 1, 2, -1], dtype=np.int8)
++    np.testing.assert_array_equal(decoded_var.data, expected)
++    
++    print("Test 1 passed: _Unsigned=False correctly converts unsigned to signed bytes")
++
++# Test that the existing functionality still works (_Unsigned=true with signed data)
++def test_unsigned_true_with_signed_data():
++    # Create a variable with signed byte data
++    data = np.array([-128, -1, 0, 1, 127], dtype=np.int8)  # signed bytes
++    dims = ("x",)
++    attrs = {"_Unsigned": "true"}
++    
++    # Create a Variable
++    var = Variable(dims, data, attrs)
++    
++    # Apply the UnsignedIntegerCoder
++    coder = UnsignedIntegerCoder()
++    decoded_var = coder.decode(var, name="test_var")
++    
++    # Check that the data type is now unsigned
++    assert decoded_var.data.dtype == np.uint8, f"Expected uint8, got {decoded_var.data.dtype}"
++    
++    # Check that the values are correctly converted
++    # -1 (signed) should become 255 (unsigned)
++    expected = np.array([128, 255, 0, 1, 127], dtype=np.uint8)
++    np.testing.assert_array_equal(decoded_var.data, expected)
++    
++    print("Test 2 passed: _Unsigned=true correctly converts signed to unsigned bytes")
++
++# Test that variables without _Unsigned attribute are not affected
++def test_no_unsigned_attribute():
++    # Create a variable without _Unsigned attribute
++    data = np.array([0, 1, 2, 255], dtype=np.uint8)  # unsigned bytes
++    dims = ("x",)
++    attrs = {"units": "meters"}
++    
++    # Create a Variable
++    var = Variable(dims, data, attrs)
++    
++    # Apply the UnsignedIntegerCoder
++    coder = UnsignedIntegerCoder()
++    decoded_var = coder.decode(var, name="test_var")
++    
++    # Check that the data type is unchanged
++    assert decoded_var.data.dtype == np.uint8, f"Expected uint8, got {decoded_var.data.dtype}"
++    
++    # Check that the values are unchanged
++    expected = np.array([0, 1, 2, 255], dtype=np.uint8)
++    np.testing.assert_array_equal(decoded_var.data, expected)
++    
++    print("Test 3 passed: Variables without _Unsigned attribute are not affected")
++
++# Test that variables with non-integer data types and _Unsigned attribute still warn
++def test_non_integer_with_unsigned():
++    # Create a variable with float data
++    data = np.array([0.0, 1.0, 2.0], dtype=np.float32)
++    dims = ("x",)
++    attrs = {"_Unsigned": "true"}
++    
++    # Create a Variable
++    var = Variable(dims, data, attrs)
++    
++    # Apply the UnsignedIntegerCoder
++    coder = UnsignedIntegerCoder()
++    decoded_var = coder.decode(var, name="test_var")
++    
++    # Check that the data type is unchanged
++    assert decoded_var.data.dtype == np.float32, f"Expected float32, got {decoded_var.data.dtype}"
++    
++    # Check that the values are unchanged
++    expected = np.array([0.0, 1.0, 2.0], dtype=np.float32)
++    np.testing.assert_array_equal(decoded_var.data, expected)
++    
++    print("Test 4 passed: Variables with non-integer data types and _Unsigned attribute are handled correctly")
++
++if __name__ == "__main__":
++    test_unsigned_false_with_unsigned_data()
++    test_unsigned_true_with_signed_data()
++    test_no_unsigned_attribute()
++    test_non_integer_with_unsigned()
+diff --git a/test_pydap_scenario.py b/test_pydap_scenario.py
+new file mode 100644
+index 00000000..225e90df
+--- /dev/null
++++ b/test_pydap_scenario.py
+@@ -0,0 +1,41 @@
++import numpy as np
++from xarray.coding.variables import UnsignedIntegerCoder
++from xarray.core.variable import Variable
++
++# Test the specific scenario described in the PR
++def test_pydap_unsigned_false_scenario():
++    """
++    Test the scenario where OPeNDAP returns unsigned bytes but _Unsigned=False
++    should convert them to signed bytes.
++    """
++    # Simulate what pydap might return: unsigned bytes
++    # But the _Unsigned=False attribute indicates they should be treated as signed
++    data = np.array([128, 255, 0, 1, 2, 127], dtype=np.uint8)  # unsigned bytes from OPeNDAP
++    dims = ("test",)
++    attrs = {"_Unsigned": "false"}
++    
++    # Create a Variable (as would be done by xarray when reading via pydap)
++    var = Variable(dims, data, attrs)
++    
++    # Apply the UnsignedIntegerCoder (as would be done during decoding)
++    coder = UnsignedIntegerCoder()
++    decoded_var = coder.decode(var, name="test")
++    
++    # Check that the data type is now signed
++    assert decoded_var.data.dtype == np.int8, f"Expected int8, got {decoded_var.data.dtype}"
++    
++    # Check that the values are correctly converted
++    # 128 (unsigned) should become -128 (signed)
++    # 255 (unsigned) should become -1 (signed)
++    # 0, 1, 2, 127 should remain the same
++    expected = np.array([-128, -1, 0, 1, 2, 127], dtype=np.int8)
++    np.testing.assert_array_equal(decoded_var.data, expected)
++    
++    # Check that the _Unsigned attribute was moved to encoding
++    assert "_Unsigned" not in decoded_var.attrs
++    # Note: We can't easily check the encoding here as it's not directly accessible
++    
++    print("Pydap scenario test passed: _Unsigned=False correctly converts OPeNDAP unsigned bytes to signed bytes")
++
++if __name__ == "__main__":
++    test_pydap_unsigned_false_scenario()
+diff --git a/test_unsigned_fix.py b/test_unsigned_fix.py
+new file mode 100644
+index 00000000..e8ae91d2
+--- /dev/null
++++ b/test_unsigned_fix.py
+@@ -0,0 +1,31 @@
++import numpy as np
++import xarray as xr
++from xarray.coding.variables import UnsignedIntegerCoder
++from xarray.core.variable import Variable
++
++# Test the fix for handling _Unsigned=False with unsigned data types
++def test_unsigned_false_with_unsigned_data():
++    # Create a variable with unsigned byte data
++    data = np.array([0, 1, 2, 255], dtype=np.uint8)  # unsigned bytes
++    dims = ("x",)
++    attrs = {"_Unsigned": "false"}
++    
++    # Create a Variable
++    var = Variable(dims, data, attrs)
++    
++    # Apply the UnsignedIntegerCoder
++    coder = UnsignedIntegerCoder()
++    decoded_var = coder.decode(var, name="test_var")
++    
++    # Check that the data type is now signed
++    assert decoded_var.data.dtype == np.int8, f"Expected int8, got {decoded_var.data.dtype}"
++    
++    # Check that the values are correctly converted
++    # 255 (unsigned) should become -1 (signed)
++    expected = np.array([0, 1, 2, -1], dtype=np.int8)
++    np.testing.assert_array_equal(decoded_var.data, expected)
++    
++    print("Test passed: _Unsigned=False correctly converts unsigned to signed bytes")
++
++if __name__ == "__main__":
++    test_unsigned_false_with_unsigned_data()
+diff --git a/xarray/coding/variables.py b/xarray/coding/variables.py
+index b035ff82..938752c4 100644
+--- a/xarray/coding/variables.py
++++ b/xarray/coding/variables.py
+@@ -316,6 +316,14 @@ class UnsignedIntegerCoder(VariableCoder):
+                     if "_FillValue" in attrs:
+                         new_fill = unsigned_dtype.type(attrs["_FillValue"])
+                         attrs["_FillValue"] = new_fill
++            elif data.dtype.kind == "u":
++                if unsigned == "false":
++                    signed_dtype = np.dtype("i%s" % data.dtype.itemsize)
++                    transform = partial(np.asarray, dtype=signed_dtype)
++                    data = lazy_elemwise_func(data, transform, signed_dtype)
++                    if "_FillValue" in attrs:
++                        new_fill = signed_dtype.type(attrs["_FillValue"])
++                        attrs["_FillValue"] = new_fill
+             else:
+                 warnings.warn(
+                     "variable %r has _Unsigned attribute but is not "

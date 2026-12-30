@@ -1,0 +1,385 @@
+diff --git a/django/db/models/query.py b/django/db/models/query.py
+index 07d6ffd4ca..11dbd9161d 100644
+--- a/django/db/models/query.py
++++ b/django/db/models/query.py
+@@ -925,6 +925,7 @@ class QuerySet:
+     ##################################################################
+     # PUBLIC METHODS THAT ALTER ATTRIBUTES AND RETURN A NEW QUERYSET #
+     ##################################################################
++    ##################################################################
+ 
+     def all(self):
+         """
+diff --git a/django/db/models/sql/compiler.py b/django/db/models/sql/compiler.py
+index 686e75c979..c4c5b4bc86 100644
+--- a/django/db/models/sql/compiler.py
++++ b/django/db/models/sql/compiler.py
+@@ -431,6 +431,8 @@ class SQLCompiler:
+         return sql, params
+ 
+     def get_combinator_sql(self, combinator, all):
++        if self.query.is_empty():
++            raise EmptyResultSet
+         features = self.connection.features
+         compilers = [
+             query.get_compiler(self.using, self.connection)
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..24f3ed026f
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Define models
++class Publication(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Publication)
++
++# Create test data
++pub1 = Publication.objects.create(name='Pub 1')
++pub2 = Publication.objects.create(name='Pub 2')
++pub3 = Publication.objects.create(name='Pub 3')
++
++print("=== Testing edge cases ===")
++
++# Test regular (non-combined) queries still work
++print("\n1. Testing regular queries:")
++regular_qs = Publication.objects.filter(id__lt=3)
++print("  Regular results:", list(regular_qs.values_list('id', flat=True)))
++print("  Regular .none() results:", list(regular_qs.none().values_list('id', flat=True)))
++
++# Test empty combined queries
++print("\n2. Testing empty combined queries:")
++empty_qs = Publication.objects.filter(id__lt=0).union(Publication.objects.filter(id__gt=10))
++print("  Empty combined results:", list(empty_qs.values_list('id', flat=True)))
++print("  Empty combined .none() results:", list(empty_qs.none().values_list('id', flat=True)))
++
++# Test combined query with one empty part
++print("\n3. Testing combined query with one empty part:")
++mixed_qs = Publication.objects.filter(id__lt=0).union(Publication.objects.filter(id__gt=2))
++print("  Mixed combined results:", list(mixed_qs.values_list('id', flat=True)))
++print("  Mixed combined .none() results:", list(mixed_qs.none().values_list('id', flat=True)))
++
++print("\n=== Edge case tests completed successfully! ===")
+diff --git a/test_none_combined.py b/test_none_combined.py
+new file mode 100644
+index 0000000000..b6309212de
+--- /dev/null
++++ b/test_none_combined.py
+@@ -0,0 +1,68 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.test import TestCase
++
++# Define models
++class Publication(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++class Article(models.Model):
++    title = models.CharField(max_length=100)
++    publications = models.ManyToManyField(Publication, blank=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Publication)
++    schema_editor.create_model(Article)
++
++# Create test data
++pub1 = Publication.objects.create(name='Pub 1')
++pub2 = Publication.objects.create(name='Pub 2')
++pub3 = Publication.objects.create(name='Pub 3')
++pub4 = Publication.objects.create(name='Pub 4')
++pub5 = Publication.objects.create(name='Pub 5')
++pub6 = Publication.objects.create(name='Pub 6')
++
++# Test the issue
++print("Testing OR query (should work correctly):")
++or_qs = Publication.objects.filter(id__lt=2) | Publication.objects.filter(id__gt=5)
++print("OR query results:", list(or_qs.values_list('id', flat=True)))
++print("OR query .none() results:", list(or_qs.none().values_list('id', flat=True)))
++
++print("\nTesting UNION query (demonstrates the bug):")
++union_qs = Publication.objects.filter(id__lt=2).union(Publication.objects.filter(id__gt=5))
++print("UNION query results:", list(union_qs.values_list('id', flat=True)))
++print("UNION query .none() results:", list(union_qs.none().values_list('id', flat=True)))
++
++print("\nUNION query is_empty:", union_qs.none().query.is_empty())
+diff --git a/test_none_combined_comprehensive.py b/test_none_combined_comprehensive.py
+new file mode 100644
+index 0000000000..cc48690da3
+--- /dev/null
++++ b/test_none_combined_comprehensive.py
+@@ -0,0 +1,85 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.test import TestCase
++
++# Define models
++class Publication(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++class Article(models.Model):
++    title = models.CharField(max_length=100)
++    publications = models.ManyToManyField(Publication, blank=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Publication)
++    schema_editor.create_model(Article)
++
++# Create test data
++pub1 = Publication.objects.create(name='Pub 1')
++pub2 = Publication.objects.create(name='Pub 2')
++pub3 = Publication.objects.create(name='Pub 3')
++pub4 = Publication.objects.create(name='Pub 4')
++pub5 = Publication.objects.create(name='Pub 5')
++pub6 = Publication.objects.create(name='Pub 6')
++
++print("=== Comprehensive test of none() on combined queries ===")
++
++# Test union
++print("\n1. Testing UNION:")
++union_qs = Publication.objects.filter(id__lt=3).union(Publication.objects.filter(id__gt=4))
++print("  Union results:", list(union_qs.values_list('id', flat=True)))
++print("  Union .none() results:", list(union_qs.none().values_list('id', flat=True)))
++
++# Test intersection
++print("\n2. Testing INTERSECTION:")
++intersection_qs = Publication.objects.filter(id__lt=5).intersection(Publication.objects.filter(id__gt=2))
++print("  Intersection results:", list(intersection_qs.values_list('id', flat=True)))
++print("  Intersection .none() results:", list(intersection_qs.none().values_list('id', flat=True)))
++
++# Test difference
++print("\n3. Testing DIFFERENCE:")
++difference_qs = Publication.objects.filter(id__lt=5).difference(Publication.objects.filter(id__gt=3))
++print("  Difference results:", list(difference_qs.values_list('id', flat=True)))
++print("  Difference .none() results:", list(difference_qs.none().values_list('id', flat=True)))
++
++# Test nested combined queries
++print("\n4. Testing nested combined queries:")
++nested_qs = Publication.objects.filter(id__lt=2).union(
++    Publication.objects.filter(id__gt=5)
++).intersection(Publication.objects.all())
++print("  Nested combined results:", list(nested_qs.values_list('id', flat=True)))
++print("  Nested combined .none() results:", list(nested_qs.none().values_list('id', flat=True)))
++
++print("\n=== All tests completed successfully! ===")
+diff --git a/test_pr_fix.py b/test_pr_fix.py
+new file mode 100644
+index 0000000000..107dee0177
+--- /dev/null
++++ b/test_pr_fix.py
+@@ -0,0 +1,118 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++
++# Define models exactly as in the PR description
++class Publication(models.Model):
++    pass
++    
++    class Meta:
++        app_label = 'test'
++
++class Article(models.Model):
++    publications = models.ManyToManyField(to=Publication, blank=True, null=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Publication)
++    schema_editor.create_model(Article)
++
++# Create test data
++pub1 = Publication.objects.create()
++pub2 = Publication.objects.create()
++pub3 = Publication.objects.create()
++pub4 = Publication.objects.create()
++pub5 = Publication.objects.create()
++pub6 = Publication.objects.create()
++
++print("=== Testing the exact issue from the PR description ===")
++
++# Test the OR query (should work correctly)
++print("\n1. Testing OR query (from PR description):")
++or_queryset = Publication.objects.filter(id__lt=2) | Publication.objects.filter(id__gt=5)
++print("  OR queryset results:", list(or_queryset.values_list('id', flat=True)))
++
++class ArticleFormOR(forms.ModelForm):
++    publications = forms.ModelMultipleChoiceField(
++        or_queryset,
++        required=False,
++    )
++    
++    class Meta:
++        model = Article
++        fields = ["publications"]
++
++# Test submitting empty form with OR query
++form_or = ArticleFormOR({})
++if form_or.is_valid():
++    print("  OR form is valid")
++    print("  OR form cleaned_data:", form_or.cleaned_data)
++    # This should be empty list
++    print("  OR form publications (should be []):", list(form_or.cleaned_data.get('publications', [])))
++else:
++    print("  OR form is invalid:", form_or.errors)
++
++# Test the UNION query (the one with the bug)
++print("\n2. Testing UNION query (from PR description - this had the bug):")
++union_queryset = Publication.objects.filter(id__lt=2).union(
++    Publication.objects.filter(id__gt=5)
++)
++print("  UNION queryset results:", list(union_queryset.values_list('id', flat=True)))
++
++class ArticleFormUNION(forms.ModelForm):
++    publications = forms.ModelMultipleChoiceField(
++        union_queryset,
++        required=False,
++    )
++    
++    class Meta:
++        model = Article
++        fields = ["publications"]
++
++# Test submitting empty form with UNION query
++form_union = ArticleFormUNION({})
++if form_union.is_valid():
++    print("  UNION form is valid")
++    print("  UNION form cleaned_data:", form_union.cleaned_data)
++    # This should be empty list, but previously would contain all matching objects
++    print("  UNION form publications (should be []):", list(form_union.cleaned_data.get('publications', [])))
++    
++    # Check if the bug is fixed
++    publications = list(form_union.cleaned_data.get('publications', []))
++    if len(publications) == 0:
++        print("  SUCCESS: UNION form correctly returns empty results!")
++    else:
++        print("  FAILURE: UNION form still has the bug - returns results when it should be empty!")
++        sys.exit(1)
++else:
++    print("  UNION form is invalid:", form_union.errors)
++
++print("\n=== PR fix verification completed successfully! ===")

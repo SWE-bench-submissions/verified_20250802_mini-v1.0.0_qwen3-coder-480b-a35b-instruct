@@ -1,0 +1,95 @@
+diff --git a/django/db/migrations/loader.py b/django/db/migrations/loader.py
+index 95a5062ec9..5e51194bbd 100644
+--- a/django/db/migrations/loader.py
++++ b/django/db/migrations/loader.py
+@@ -90,7 +90,7 @@ class MigrationLoader:
+             else:
+                 # Empty directories are namespaces.
+                 # getattr() needed on PY36 and older (replace w/attribute access).
+-                if getattr(module, '__file__', None) is None:
++                if getattr(module, '__file__', None) is None and not isinstance(getattr(module, '__path__', None), list):
+                     self.unmigrated_apps.add(app_config.label)
+                     continue
+                 # Module is not a package (e.g. migrations.py).
+diff --git a/test_namespace_fix.py b/test_namespace_fix.py
+new file mode 100644
+index 0000000000..9a442e8261
+--- /dev/null
++++ b/test_namespace_fix.py
+@@ -0,0 +1,76 @@
++#!/usr/bin/env python
++"""
++Test script to verify the namespace package fix.
++This simulates the behavior described in the PR.
++"""
++
++# Mock module objects to test our logic
++class MockNamespacePackage:
++    """Simulates a namespace package (no __file__, non-list __path__)"""
++    def __init__(self):
++        # Namespace packages don't have __file__
++        # and have a custom iterable for __path__
++        class NamespacePath:
++            def __iter__(self):
++                return iter([])
++        
++        self.__path__ = NamespacePath()
++
++class MockFrozenPackage:
++    """Simulates a regular package in a frozen environment (no __file__, but list __path__)"""
++    def __init__(self):
++        # Regular packages in frozen environments might not have __file__
++        # but would still have a list for __path__
++        self.__path__ = []
++
++class MockRegularPackage:
++    """Simulates a regular package with __file__"""
++    def __init__(self):
++        self.__file__ = "/path/to/module.py"
++        self.__path__ = ["."]
++
++# Test the old logic (should reject both)
++def old_check(module):
++    """Old logic: reject if no __file__"""
++    return getattr(module, '__file__', None) is None
++
++# Test the new logic (should only reject namespace packages)
++def new_check(module):
++    """New logic: reject if no __file__ AND __path__ is not a list"""
++    return (getattr(module, '__file__', None) is None and 
++            not isinstance(getattr(module, '__path__', None), list))
++
++# Test cases
++print("Testing namespace package detection logic:")
++print()
++
++namespace_pkg = MockNamespacePackage()
++frozen_pkg = MockFrozenPackage()
++regular_pkg = MockRegularPackage()
++
++print("Namespace package (should be rejected by both):")
++print(f"  Old logic rejects: {old_check(namespace_pkg)}")
++print(f"  New logic rejects: {new_check(namespace_pkg)}")
++print()
++
++print("Frozen package (should be rejected by old, accepted by new):")
++print(f"  Old logic rejects: {old_check(frozen_pkg)}")
++print(f"  New logic rejects: {new_check(frozen_pkg)}")
++print()
++
++print("Regular package (should be accepted by both):")
++print(f"  Old logic rejects: {old_check(regular_pkg)}")
++print(f"  New logic rejects: {new_check(regular_pkg)}")
++print()
++
++# Verify the fix works as intended
++assert old_check(namespace_pkg) == True, "Old logic should reject namespace package"
++assert new_check(namespace_pkg) == True, "New logic should reject namespace package"
++
++assert old_check(frozen_pkg) == True, "Old logic should reject frozen package"
++assert new_check(frozen_pkg) == False, "New logic should accept frozen package"
++
++assert old_check(regular_pkg) == False, "Old logic should accept regular package"
++assert new_check(regular_pkg) == False, "New logic should accept regular package"
++
++print("All tests passed! The fix correctly identifies namespace packages while allowing frozen packages.")

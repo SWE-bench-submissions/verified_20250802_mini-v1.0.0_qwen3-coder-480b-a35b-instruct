@@ -1,0 +1,237 @@
+diff --git a/sympy/polys/polytools.py b/sympy/polys/polytools.py
+index d5ac051f63..9c916b38a6 100644
+--- a/sympy/polys/polytools.py
++++ b/sympy/polys/polytools.py
+@@ -103,6 +103,7 @@ class Poly(Expr):
+     """
+ 
+     __slots__ = ['rep', 'gens']
++    _op_priority = 11.0
+ 
+     is_commutative = True
+     is_Poly = True
+@@ -4053,7 +4054,7 @@ def __rmul__(f, g):
+             try:
+                 g = f.__class__(g, *f.gens)
+             except PolynomialError:
+-                return g*f.as_expr()
++                return Mul(g, f.as_expr())
+ 
+         return g.mul(f)
+ 
+diff --git a/test_mul_detailed.py b/test_mul_detailed.py
+new file mode 100644
+index 0000000000..0a8359d415
+--- /dev/null
++++ b/test_mul_detailed.py
+@@ -0,0 +1,33 @@
++import sys
++# Clear any cached modules
++for module in list(sys.modules.keys()):
++    if module.startswith('sympy'):
++        del sys.modules[module]
++
++from sympy import *
++from sympy.abc import x
++from sympy.polys.polyerrors import PolynomialError
++
++# Test the modified __rmul__ method directly
++p = Poly(x)
++
++# Manually test the logic in __rmul__
++g = x
++f = p
++
++print("g.is_Poly:", g.is_Poly)
++try:
++    converted_g = f.__class__(g, *f.gens)
++    print("Converted g:", converted_g)
++    print("Type of converted_g:", type(converted_g))
++    result = converted_g.mul(f)
++    print("converted_g.mul(f):", result)
++    print("Type of result:", type(result))
++except PolynomialError as e:
++    print("PolynomialError:", e)
++    from sympy.core.mul import Mul
++    result = Mul(g, f.as_expr())
++    print("Mul(g, f.as_expr()):", result)
++
++# Test actual multiplication
++print("x*Poly(x):", x*Poly(x))
+diff --git a/test_mul_eval.py b/test_mul_eval.py
+new file mode 100644
+index 0000000000..ff51adede8
+--- /dev/null
++++ b/test_mul_eval.py
+@@ -0,0 +1,14 @@
++import sys
++# Clear any cached modules
++for module in list(sys.modules.keys()):
++    if module.startswith('sympy'):
++        del sys.modules[module]
++
++from sympy import *
++from sympy.abc import x
++
++# Test what Mul does with explicit evaluation
++p = Poly(x)
++print("Mul(x, p.as_expr()) =", Mul(x, p.as_expr()))
++print("Mul(x, p.as_expr(), evaluate=True) =", Mul(x, p.as_expr(), evaluate=True))
++print("Mul(x, p.as_expr(), evaluate=False) =", Mul(x, p.as_expr(), evaluate=False))
+diff --git a/test_poly_mul.py b/test_poly_mul.py
+new file mode 100644
+index 0000000000..c135b68f14
+--- /dev/null
++++ b/test_poly_mul.py
+@@ -0,0 +1,14 @@
++from sympy import *
++from sympy.abc import x
++
++# Test the current behavior
++p = Poly(x)
++print("Poly(x)*x =", Poly(x)*x)
++print("x*Poly(x) =", x*Poly(x))
++print("-2*Poly(x) =", -2*Poly(x))
++print("S(-2)*Poly(x) =", S(-2)*Poly(x))
++print("Poly(x)*S(-2) =", Poly(x)*S(-2))
++
++# Test what Mul does
++print("Mul(x, Poly(x).as_expr()) =", Mul(x, Poly(x).as_expr()))
++print("Mul(x, Poly(x)) =", Mul(x, Poly(x)))
+diff --git a/test_poly_mul2.py b/test_poly_mul2.py
+new file mode 100644
+index 0000000000..4c39456f4b
+--- /dev/null
++++ b/test_poly_mul2.py
+@@ -0,0 +1,16 @@
++import sys
++# Clear any cached modules
++for module in list(sys.modules.keys()):
++    if module.startswith('sympy'):
++        del sys.modules[module]
++
++from sympy import *
++from sympy.abc import x
++
++# Test the current behavior
++p = Poly(x)
++print("Poly(x)*x =", Poly(x)*x)
++print("x*Poly(x) =", x*Poly(x))
++print("-2*Poly(x) =", -2*Poly(x))
++print("S(-2)*Poly(x) =", S(-2)*Poly(x))
++print("Poly(x)*S(-2) =", Poly(x)*S(-2))
+diff --git a/test_priority.py b/test_priority.py
+new file mode 100644
+index 0000000000..dcf1f55259
+--- /dev/null
++++ b/test_priority.py
+@@ -0,0 +1,42 @@
++from sympy import *
++from sympy.abc import x
++
++# Check priorities
++print("x._op_priority:", x._op_priority)
++print("Poly(x)._op_priority:", Poly(x)._op_priority)
++print("Are they equal?", x._op_priority == Poly(x)._op_priority)
++
++# Check if Poly has __rmul__
++p = Poly(x)
++print("hasattr(p, '__rmul__'):", hasattr(p, '__rmul__'))
++
++# Manually test the priority logic
++if hasattr(x, '_op_priority'):
++    if x._op_priority > p._op_priority:
++        print("x has higher priority")
++        try:
++            f = getattr(x, '__rmul__')
++            print("Calling x.__rmul__(p)")
++            result = f(p)
++            print("Result:", result)
++        except AttributeError:
++            print("x doesn't have __rmul__")
++    elif p._op_priority > x._op_priority:
++        print("Poly has higher priority")
++        try:
++            f = getattr(p, '__mul__')
++            print("Calling p.__mul__(x)")
++            result = f(x)
++            print("Result:", result)
++        except AttributeError:
++            print("Poly doesn't have __mul__")
++    else:
++        print("Equal priorities")
++        # When equal, the right operand should handle it
++        try:
++            f = getattr(p, '__rmul__')
++            print("Calling p.__rmul__(x)")
++            result = f(x)
++            print("Result:", result)
++        except AttributeError:
++            print("Poly doesn't have __rmul__")
+diff --git a/test_rmul_called.py b/test_rmul_called.py
+new file mode 100644
+index 0000000000..7db84ddd74
+--- /dev/null
++++ b/test_rmul_called.py
+@@ -0,0 +1,26 @@
++import sys
++# Clear any cached modules
++for module in list(sys.modules.keys()):
++    if module.startswith('sympy'):
++        del sys.modules[module]
++
++# Monkey patch the __rmul__ method to add a print statement
++from sympy.polys.polytools import Poly
++
++original_rmul = Poly.__rmul__
++
++def debug_rmul(f, g):
++    print(f"DEBUG: __rmul__ called with g={g}, f={f}")
++    result = original_rmul(f, g)
++    print(f"DEBUG: __rmul__ returning {result}")
++    return result
++
++Poly.__rmul__ = debug_rmul
++
++from sympy import *
++from sympy.abc import x
++
++# Test actual multiplication
++print("Testing x*Poly(x):")
++result = x*Poly(x)
++print("Result:", result)
+diff --git a/test_rmul_direct.py b/test_rmul_direct.py
+new file mode 100644
+index 0000000000..5272d4d900
+--- /dev/null
++++ b/test_rmul_direct.py
+@@ -0,0 +1,29 @@
++import sys
++# Clear any cached modules
++for module in list(sys.modules.keys()):
++    if module.startswith('sympy'):
++        del sys.modules[module]
++
++from sympy import *
++from sympy.abc import x
++from sympy.polys.polyerrors import PolynomialError
++
++# Test the modified __rmul__ method directly
++p = Poly(x)
++
++# Manually test the logic in __rmul__
++g = x
++f = p
++
++print("g.is_Poly:", g.is_Poly)
++try:
++    converted_g = f.__class__(g, *f.gens)
++    print("Converted g:", converted_g)
++except PolynomialError as e:
++    print("PolynomialError:", e)
++    from sympy.core.mul import Mul
++    result = Mul(g, f.as_expr())
++    print("Mul(g, f.as_expr()):", result)
++
++# Test actual multiplication
++print("x*Poly(x):", x*Poly(x))

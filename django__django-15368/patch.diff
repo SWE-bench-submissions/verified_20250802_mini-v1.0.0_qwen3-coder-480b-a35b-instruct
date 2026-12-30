@@ -1,0 +1,334 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..dacf58ba96
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,87 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import F
++
++# Minimal Django setup
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Define a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    description = models.CharField(max_length=100)
++    count = models.IntegerField(default=0)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++def test_comprehensive():
++    print("Running comprehensive test...")
++    
++    # Test 1: Regular values (should still work)
++    obj1 = TestModel.objects.create(name="test1", description="original1", count=1)
++    obj1.description = "updated_description"
++    count = TestModel.objects.bulk_update([obj1], ['description'])
++    obj1.refresh_from_db()
++    assert obj1.description == "updated_description"
++    print("✓ Regular values test passed")
++    
++    # Test 2: F expression (the fix)
++    obj2 = TestModel.objects.create(name="test2", description="original2", count=2)
++    obj2.description = F('name')
++    count = TestModel.objects.bulk_update([obj2], ['description'])
++    obj2.refresh_from_db()
++    assert obj2.description == "test2"
++    print("✓ F expression test passed")
++    
++    # Test 3: Complex F expression
++    obj3 = TestModel.objects.create(name="test3", description="original3", count=3)
++    obj3.count = F('count') + 10
++    count = TestModel.objects.bulk_update([obj3], ['count'])
++    obj3.refresh_from_db()
++    assert obj3.count == 13
++    print("✓ Complex F expression test passed")
++    
++    # Test 4: Mixed update (some F expressions, some regular values)
++    obj4a = TestModel.objects.create(name="four_a", description="orig_a", count=4)
++    obj4b = TestModel.objects.create(name="four_b", description="orig_b", count=5)
++    
++    obj4a.description = F('name')  # F expression
++    obj4b.description = "static_value"  # Regular value
++    obj4a.count = 100  # Regular value
++    obj4b.count = F('count') * 2  # F expression
++    
++    count = TestModel.objects.bulk_update([obj4a, obj4b], ['description', 'count'])
++    
++    obj4a.refresh_from_db()
++    obj4b.refresh_from_db()
++    
++    assert obj4a.description == "four_a"
++    assert obj4a.count == 100
++    assert obj4b.description == "static_value"
++    assert obj4b.count == 10  # 5 * 2
++    print("✓ Mixed update test passed")
++    
++    print("\nAll tests passed! The fix is working correctly.")
++
++if __name__ == "__main__":
++    test_comprehensive()
+diff --git a/django/db/models/query.py b/django/db/models/query.py
+index f8d848e926..3c234d8241 100644
+--- a/django/db/models/query.py
++++ b/django/db/models/query.py
+@@ -670,7 +670,7 @@ class QuerySet:
+                 when_statements = []
+                 for obj in batch_objs:
+                     attr = getattr(obj, field.attname)
+-                    if not isinstance(attr, Expression):
++                    if not isinstance(attr, (Expression, F)):
+                         attr = Value(attr, output_field=field)
+                     when_statements.append(When(pk=obj.pk, then=attr))
+                 case_statement = Case(*when_statements, output_field=field)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..b985ac735c
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,73 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import F
++from django.db.models.query import QuerySet
++
++# Minimal Django setup
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Define a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    description = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Test the fix
++def test_bulk_update_with_f_expression():
++    # Create a test instance
++    obj = TestModel.objects.create(name="test_value", description="original")
++    
++    # Modify the object using F expression
++    obj.description = F('name')
++    
++    # Clear queries to see only the bulk_update query
++    from django.db import connection
++    connection.queries_log.clear()
++    
++    # Use bulk_update - this should now work correctly
++    updated_count = TestModel.objects.bulk_update([obj], ['description'])
++    
++    # Refresh from database to see the actual value
++    obj.refresh_from_db()
++    
++    print(f"Updated {updated_count} objects")
++    print(f"Object description: {obj.description}")
++    
++    # Check the SQL query that was generated
++    if connection.queries:
++        print("Bulk update query:")
++        for query in connection.queries:
++            if 'UPDATE' in query['sql']:
++                print(query['sql'])
++                break
++    
++    # Verify the fix worked by checking that description now equals name
++    assert obj.description == "test_value", f"Expected 'test_value', got '{obj.description}'"
++    print("Test passed!")
++    
++    return updated_count
++
++if __name__ == "__main__":
++    test_bulk_update_with_f_expression()
+diff --git a/test_fix_advanced.py b/test_fix_advanced.py
+new file mode 100644
+index 0000000000..57f0e677b2
+--- /dev/null
++++ b/test_fix_advanced.py
+@@ -0,0 +1,78 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import F
++from django.db.models.query import QuerySet
++
++# Minimal Django setup
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Define a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    description = models.CharField(max_length=100)
++    count = models.IntegerField(default=0)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Test the fix with multiple objects and different F expressions
++def test_bulk_update_with_multiple_f_expressions():
++    # Create test instances
++    obj1 = TestModel.objects.create(name="first", description="original1", count=5)
++    obj2 = TestModel.objects.create(name="second", description="original2", count=10)
++    
++    # Modify objects using different F expressions
++    obj1.description = F('name')  # Set description to name
++    obj2.count = F('count') + 1   # Increment count by 1
++    
++    # Clear queries to see only the bulk_update query
++    from django.db import connection
++    connection.queries_log.clear()
++    
++    # Use bulk_update with both objects
++    updated_count = TestModel.objects.bulk_update([obj1, obj2], ['description', 'count'])
++    
++    # Refresh from database to see the actual values
++    obj1.refresh_from_db()
++    obj2.refresh_from_db()
++    
++    print(f"Updated {updated_count} objects")
++    print(f"Object 1 description: {obj1.description}")
++    print(f"Object 2 count: {obj2.count}")
++    
++    # Check the SQL queries that were generated
++    if connection.queries:
++        print("Bulk update queries:")
++        for query in connection.queries:
++            if 'UPDATE' in query['sql']:
++                print(query['sql'])
++    
++    # Verify the fix worked
++    assert obj1.description == "first", f"Expected 'first', got '{obj1.description}'"
++    assert obj2.count == 11, f"Expected 11, got {obj2.count}"
++    print("Advanced test passed!")
++    
++    return updated_count
++
++if __name__ == "__main__":
++    test_bulk_update_with_multiple_f_expressions()
+diff --git a/test_regular_values.py b/test_regular_values.py
+new file mode 100644
+index 0000000000..c75d8e55f0
+--- /dev/null
++++ b/test_regular_values.py
+@@ -0,0 +1,59 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Minimal Django setup
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Define a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    description = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Test that regular values still work
++def test_bulk_update_with_regular_values():
++    # Create a test instance
++    obj = TestModel.objects.create(name="test", description="original")
++    
++    # Modify the object with regular values (not F expressions)
++    obj.description = "new_description"
++    
++    # Use bulk_update - this should still work as before
++    updated_count = TestModel.objects.bulk_update([obj], ['description'])
++    
++    # Refresh from database to see the actual value
++    obj.refresh_from_db()
++    
++    print(f"Updated {updated_count} objects")
++    print(f"Object description: {obj.description}")
++    
++    # Verify it worked
++    assert obj.description == "new_description", f"Expected 'new_description', got '{obj.description}'"
++    print("Regular values test passed!")
++    
++    return updated_count
++
++if __name__ == "__main__":
++    test_bulk_update_with_regular_values()

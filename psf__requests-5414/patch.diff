@@ -1,0 +1,328 @@
+diff --git a/check_error_message.py b/check_error_message.py
+new file mode 100644
+index 00000000..7d42c477
+--- /dev/null
++++ b/check_error_message.py
+@@ -0,0 +1,9 @@
++from urllib3.util import parse_url
++from urllib3.exceptions import LocationParseError
++
++try:
++    result = parse_url(".example.com")
++    print(f"parse_url result: {result}")
++except LocationParseError as e:
++    print(f"LocationParseError args: {e.args}")
++    print(f"LocationParseError message: {str(e)}")
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 00000000..5eb436f6
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,30 @@
++from requests.models import PreparedRequest
++from requests.exceptions import InvalidURL
++
++# Test the specific fix for UnicodeError during IDNA encoding
++def test_idna_unicode_error():
++    req = PreparedRequest()
++    
++    # Test cases that should trigger UnicodeError in IDNA encoding
++    test_cases = [
++        ".example.com",  # Empty label at start
++        "..example.com",  # Multiple empty labels
++        "example..com",   # Empty label in middle
++        ".",              # Just a dot
++        ".."              # Just two dots
++    ]
++    
++    for case in test_cases:
++        try:
++            # This should trigger UnicodeError for non-ASCII cases
++            result = req._get_idna_encoded_host(case)
++            print(f"Host '{case}' - IDNA encoding result: {result}")
++        except InvalidURL as e:
++            print(f"Host '{case}' - InvalidURL raised: {e}")
++        except UnicodeError as e:
++            print(f"Host '{case}' - UnicodeError raised: {e}")
++        except Exception as e:
++            print(f"Host '{case}' - Other exception: {type(e).__name__}: {e}")
++
++if __name__ == "__main__":
++    test_idna_unicode_error()
+diff --git a/detailed_test.py b/detailed_test.py
+new file mode 100644
+index 00000000..f1846540
+--- /dev/null
++++ b/detailed_test.py
+@@ -0,0 +1,27 @@
++import requests
++from requests.models import Request
++from urllib3.util import parse_url
++from urllib3.exceptions import LocationParseError
++
++# Test the parse_url function directly
++try:
++    result = parse_url(".example.com")
++    print(f"parse_url result: {result}")
++except LocationParseError as e:
++    print(f"parse_url LocationParseError: {e}")
++except Exception as e:
++    print(f"parse_url other exception: {type(e).__name__}: {e}")
++
++# Test creating a Request object
++try:
++    req = Request('GET', "http://.example.com")
++    print("Request created successfully")
++except Exception as e:
++    print(f"Request creation exception: {type(e).__name__}: {e}")
++
++# Test the full requests.get
++try:
++    response = requests.get("http://.example.com")
++    print("requests.get successful")
++except Exception as e:
++    print(f"requests.get exception: {type(e).__name__}: {e}")
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 00000000..7390b719
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,26 @@
++import requests
++from requests.models import PreparedRequest
++from requests.exceptions import InvalidURL
++
++# Test 1: Direct call to _get_idna_encoded_host
++req = PreparedRequest()
++try:
++    result = req._get_idna_encoded_host(".example.com")
++    print(f"Test 1 - IDNA encoding result: {result}")
++except InvalidURL as e:
++    print(f"Test 1 - InvalidURL raised: {e}")
++except UnicodeError as e:
++    print(f"Test 1 - UnicodeError raised: {e}")
++except Exception as e:
++    print(f"Test 1 - Other exception raised: {type(e).__name__}: {e}")
++
++# Test 2: Normal requests flow (should go through parse_url path)
++try:
++    requests.get("http://.example.com")
++    print("Test 2 - No exception raised")
++except InvalidURL as e:
++    print(f"Test 2 - InvalidURL raised: {e}")
++except UnicodeError as e:
++    print(f"Test 2 - UnicodeError raised: {e}")
++except Exception as e:
++    print(f"Test 2 - Other exception raised: {type(e).__name__}: {e}")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 00000000..d0b9353a
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,6 @@
++import requests
++try:
++    requests.get("http://.example.com")
++except Exception as e:
++    print(f"Exception type: {type(e).__name__}")
++    print(f"Exception message: {str(e)}")
+diff --git a/requests/models.py b/requests/models.py
+index e7d292d5..5f633dba 100644
+--- a/requests/models.py
++++ b/requests/models.py
+@@ -353,8 +353,8 @@ class PreparedRequest(RequestEncodingMixin, RequestHooksMixin):
+ 
+         try:
+             host = idna.encode(host, uts46=True).decode('utf-8')
+-        except idna.IDNAError:
+-            raise UnicodeError
++        except (idna.IDNAError, UnicodeError):
++            raise InvalidURL("URL has an invalid label.")
+         return host
+ 
+     def prepare_url(self, url, params):
+diff --git a/test_direct_idna.py b/test_direct_idna.py
+new file mode 100644
+index 00000000..79bb1a87
+--- /dev/null
++++ b/test_direct_idna.py
+@@ -0,0 +1,17 @@
++from requests.models import PreparedRequest
++from requests.exceptions import InvalidURL
++
++req = PreparedRequest()
++
++# Try to directly call _get_idna_encoded_host with a problematic host
++# Let's try to create a host that might cause the specific UnicodeError mentioned in the PR
++try:
++    # This should trigger the UnicodeError according to the PR
++    result = req._get_idna_encoded_host(".example.com")
++    print(f"IDNA encoding result: {result}")
++except InvalidURL as e:
++    print(f"InvalidURL raised: {e}")
++except UnicodeError as e:
++    print(f"UnicodeError raised: {e}")
++except Exception as e:
++    print(f"Other exception raised: {type(e).__name__}: {e}")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 00000000..8cf59bac
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,13 @@
++import requests
++from requests.exceptions import InvalidURL
++
++# Test the original case from the PR
++try:
++    requests.get("http://.example.com")
++    print("No exception raised")
++except InvalidURL as e:
++    print(f"InvalidURL raised: {e}")
++except UnicodeError as e:
++    print(f"UnicodeError raised: {e}")
++except Exception as e:
++    print(f"Other exception raised: {type(e).__name__}: {e}")
+diff --git a/test_idna.py b/test_idna.py
+new file mode 100644
+index 00000000..a7f2e084
+--- /dev/null
++++ b/test_idna.py
+@@ -0,0 +1,15 @@
++import requests
++
++# Test case 1: ASCII domain that should be caught by parse_url
++try:
++    requests.get("http://.example.com")
++except Exception as e:
++    print(f"Test 1 - Exception type: {type(e).__name__}")
++    print(f"Test 1 - Exception message: {str(e)}")
++
++# Test case 2: Non-ASCII domain that should trigger IDNA encoding
++try:
++    requests.get("http://.exämple.com")
++except Exception as e:
++    print(f"Test 2 - Exception type: {type(e).__name__}")
++    print(f"Test 2 - Exception message: {str(e)}")
+diff --git a/test_location_parse.py b/test_location_parse.py
+new file mode 100644
+index 00000000..c9e6a161
+--- /dev/null
++++ b/test_location_parse.py
+@@ -0,0 +1,12 @@
++import requests
++from requests.exceptions import InvalidURL
++
++# Test that LocationParseError is converted to InvalidURL
++try:
++    requests.get("http://.example.com")
++    print("No exception raised")
++except InvalidURL as e:
++    print(f"InvalidURL raised: {e}")
++    print(f"InvalidURL message: {str(e)}")
++except Exception as e:
++    print(f"Other exception raised: {type(e).__name__}: {e}")
+diff --git a/test_non_ascii.py b/test_non_ascii.py
+new file mode 100644
+index 00000000..bc21d0dc
+--- /dev/null
++++ b/test_non_ascii.py
+@@ -0,0 +1,13 @@
++import requests
++from requests.exceptions import InvalidURL
++
++# Test with a non-ASCII URL that might trigger the IDNA path
++try:
++    requests.get("http://.exämple.com")
++    print("No exception raised")
++except InvalidURL as e:
++    print(f"InvalidURL raised: {e}")
++except UnicodeError as e:
++    print(f"UnicodeError raised: {e}")
++except Exception as e:
++    print(f"Other exception raised: {type(e).__name__}: {e}")
+diff --git a/test_traceback.py b/test_traceback.py
+new file mode 100644
+index 00000000..04391a2b
+--- /dev/null
++++ b/test_traceback.py
+@@ -0,0 +1,10 @@
++import requests
++import traceback
++
++try:
++    requests.get("http://.example.com")
++    print("No exception raised")
++except Exception as e:
++    print(f"Exception: {type(e).__name__}: {e}")
++    print("Traceback:")
++    traceback.print_exc()
+diff --git a/test_unicode_edge.py b/test_unicode_edge.py
+new file mode 100644
+index 00000000..027468cd
+--- /dev/null
++++ b/test_unicode_edge.py
+@@ -0,0 +1,21 @@
++from requests._internal_utils import unicode_is_ascii
++
++# Test various edge cases
++test_cases = [
++    ".example.com",
++    "..example.com",
++    "example..com",
++    ".exämple.com",
++    "exämple.com",
++    "example.com",
++    "",
++    ".",
++    ".."
++]
++
++for case in test_cases:
++    try:
++        result = unicode_is_ascii(case)
++        print(f"unicode_is_ascii('{case}') = {result}")
++    except Exception as e:
++        print(f"unicode_is_ascii('{case}') raised {type(e).__name__}: {e}")
+diff --git a/test_unicode_error.py b/test_unicode_error.py
+new file mode 100644
+index 00000000..d900af0f
+--- /dev/null
++++ b/test_unicode_error.py
+@@ -0,0 +1,19 @@
++import requests
++from requests.models import PreparedRequest
++
++# Test direct IDNA encoding
++req = PreparedRequest()
++
++# Test case with non-ASCII characters that might cause UnicodeError
++try:
++    result = req._get_idna_encoded_host(".exämple.com")
++    print(f"IDNA encoding result: {result}")
++except Exception as e:
++    print(f"IDNA encoding exception: {type(e).__name__}: {e}")
++
++# Test case with ASCII characters that might cause UnicodeError in a different way
++try:
++    result = req._get_idna_encoded_host(".example.com")
++    print(f"IDNA encoding result (ASCII): {result}")
++except Exception as e:
++    print(f"IDNA encoding exception (ASCII): {type(e).__name__}: {e}")
+diff --git a/test_unicode_is_ascii.py b/test_unicode_is_ascii.py
+new file mode 100644
+index 00000000..b91b62b8
+--- /dev/null
++++ b/test_unicode_is_ascii.py
+@@ -0,0 +1,11 @@
++from requests._internal_utils import unicode_is_ascii
++
++# Test what unicode_is_ascii returns for our test case
++host = ".example.com"
++result = unicode_is_ascii(host)
++print(f"unicode_is_ascii('{host}') = {result}")
++
++# Test with non-ASCII
++host2 = ".exämple.com"
++result2 = unicode_is_ascii(host2)
++print(f"unicode_is_ascii('{host2}') = {result2}")

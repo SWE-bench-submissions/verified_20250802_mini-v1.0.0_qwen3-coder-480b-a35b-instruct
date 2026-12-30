@@ -1,0 +1,120 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..8fcd382468
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,45 @@
++#!/usr/bin/env python
++"""
++Test script to verify the fix for PolyElement.as_expr() method.
++This addresses the issue where as_expr() was ignoring custom symbols.
++"""
++
++from sympy import ring, ZZ, symbols
++
++def test_as_expr_fix():
++    # Create a polynomial ring
++    R, x, y, z = ring("x,y,z", ZZ)
++    f = 3*x**2*y - x*y*z + 7*z**3 + 1
++    
++    print("Original polynomial:", f)
++    
++    # Test 1: Default behavior (no symbols provided)
++    expr_default = f.as_expr()
++    print("as_expr() with no args:", expr_default)
++    assert str(expr_default) == "3*x**2*y - x*y*z + 7*z**3 + 1"
++    
++    # Test 2: Custom symbols (this was broken before the fix)
++    U, V, W = symbols("u,v,w")
++    expr_custom = f.as_expr(U, V, W)
++    print("as_expr(U, V, W):", expr_custom)
++    assert str(expr_custom) == "3*u**2*v - u*v*w + 7*w**3 + 1"
++    
++    # Test 3: Error handling with wrong number of symbols
++    try:
++        A, B = symbols("a,b")
++        f.as_expr(A, B)  # Should raise ValueError
++        assert False, "Should have raised ValueError"
++    except ValueError as e:
++        print("Correctly raised ValueError for wrong number of symbols:", e)
++        assert "expected 3 got 2" in str(e)
++    
++    # Test 4: Edge case with constant polynomial
++    const_poly = R(5)
++    assert const_poly.as_expr() == 5
++    a, b, c = symbols("a,b,c")
++    assert const_poly.as_expr(a, b, c) == 5
++    
++    print("All tests passed! The fix is working correctly.")
++
++if __name__ == "__main__":
++    test_as_expr_fix()
+diff --git a/sympy/polys/rings.py b/sympy/polys/rings.py
+index 12bd2fc920..aea5e0beb4 100644
+--- a/sympy/polys/rings.py
++++ b/sympy/polys/rings.py
+@@ -618,11 +618,10 @@ def set_ring(self, new_ring):
+     def as_expr(self, *symbols):
+         if symbols and len(symbols) != self.ring.ngens:
+             raise ValueError("not enough symbols, expected %s got %s" % (self.ring.ngens, len(symbols)))
+-        else:
++        elif not symbols:
+             symbols = self.ring.symbols
+ 
+         return expr_from_dict(self.as_expr_dict(), *symbols)
+-
+     def as_expr_dict(self):
+         to_sympy = self.ring.domain.to_sympy
+         return {monom: to_sympy(coeff) for monom, coeff in self.iterterms()}
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..073df62bae
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,21 @@
++from sympy import ring, ZZ, symbols
++
++# Create a polynomial ring
++R, x, y, z = ring("x,y,z", ZZ)
++f = 3*x**2*y - x*y*z + 7*z**3 + 1
++
++# Test with wrong number of symbols (should raise ValueError)
++try:
++    U, V = symbols("u,v")
++    f.as_expr(U, V)
++    print("ERROR: Should have raised ValueError")
++except ValueError as e:
++    print("Correctly raised ValueError:", e)
++
++# Test with correct number of symbols
++try:
++    U, V, W = symbols("u,v,w")
++    result = f.as_expr(U, V, W)
++    print("Correctly used custom symbols:", result)
++except ValueError as e:
++    print("ERROR: Should not have raised ValueError:", e)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..88c31ed222
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,19 @@
++from sympy import ring, ZZ, symbols
++
++# Create a polynomial ring
++R, x, y, z = ring("x,y,z", ZZ)
++f = 3*x**2*y - x*y*z + 7*z**3 + 1
++
++# Create new symbols
++U, V, W = symbols("u,v,w")
++
++# Test the fixed as_expr method
++result_default = f.as_expr()
++result_custom = f.as_expr(U, V, W)
++
++print("Default symbols result:", result_default)
++print("Custom symbols result:", result_custom)
++
++# Verify that the custom symbols are actually used
++print("Contains u, v, w:", all(sym in str(result_custom) for sym in ['u', 'v', 'w']))
++print("Contains x, y, z:", all(sym in str(result_custom) for sym in ['x', 'y', 'z']))

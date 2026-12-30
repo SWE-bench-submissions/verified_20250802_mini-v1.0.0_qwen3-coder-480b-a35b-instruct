@@ -1,0 +1,222 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..d542ee0615
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,84 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++import asyncio
++from django.conf import settings
++from django.http import HttpResponse
++from django.views import View
++from django.test import RequestFactory
++
++# Configure minimal Django settings
++settings.configure(
++    DEBUG=True,
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    MIDDLEWARE=[],
++)
++
++django.setup()
++
++# Define the async test view from the bug report
++class AsyncDemo(View):
++    """This basic async view supports only POST requests"""
++    async def post(self, request):
++        return HttpResponse("ok")
++
++# Define a sync test view
++class SyncDemo(View):
++    """This basic sync view supports only POST requests"""
++    def post(self, request):
++        return HttpResponse("ok")
++
++def test_views():
++    """Test both async and sync views"""
++    print("Testing async view with unsupported method...")
++    async_view = AsyncDemo.as_view()
++    request = RequestFactory().get('/demo')
++    
++    try:
++        response = async_view(request)
++        # For async views, Django will return a coroutine that needs to be awaited
++        if asyncio.iscoroutine(response):
++            response = asyncio.run(response)
++        print(f"Async response status code: {response.status_code}")
++        print("Async test passed!")
++    except Exception as e:
++        print(f"Async test failed with error: {e}")
++        return False
++    
++    print("\nTesting sync view with unsupported method...")
++    sync_view = SyncDemo.as_view()
++    request = RequestFactory().get('/demo')
++    
++    try:
++        response = sync_view(request)
++        print(f"Sync response status code: {response.status_code}")
++        print("Sync test passed!")
++    except Exception as e:
++        print(f"Sync test failed with error: {e}")
++        return False
++        
++    print("\nTesting async view with supported method...")
++    request = RequestFactory().post('/demo')
++    
++    try:
++        response = async_view(request)
++        # For async views, Django will return a coroutine that needs to be awaited
++        if asyncio.iscoroutine(response):
++            response = asyncio.run(response)
++        print(f"Async POST response status code: {response.status_code}")
++        print(f"Async POST response content: {response.content}")
++        print("Async POST test passed!")
++    except Exception as e:
++        print(f"Async POST test failed with error: {e}")
++        return False
++        
++    return True
++
++if __name__ == "__main__":
++    test_views()
+diff --git a/django/views/generic/base.py b/django/views/generic/base.py
+index db1842e3e5..4096eb5752 100644
+--- a/django/views/generic/base.py
++++ b/django/views/generic/base.py
+@@ -148,7 +148,16 @@ class View:
+             request.path,
+             extra={"status_code": 405, "request": request},
+         )
+-        return HttpResponseNotAllowed(self._allowed_methods())
++        response = HttpResponseNotAllowed(self._allowed_methods())
++        
++        if self.view_is_async:
++            
++            async def func():
++                return response
++            
++            return func()
++        else:
++            return response
+ 
+     def options(self, request, *args, **kwargs):
+         """Handle responding to requests for the OPTIONS HTTP verb."""
+diff --git a/test_async_view.py b/test_async_view.py
+new file mode 100644
+index 0000000000..39e2065f99
+--- /dev/null
++++ b/test_async_view.py
+@@ -0,0 +1,51 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.http import HttpResponse
++from django.views import View
++from django.test import RequestFactory
++
++# Configure minimal Django settings
++settings.configure(
++    DEBUG=True,
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    MIDDLEWARE=[],
++)
++
++django.setup()
++
++# Define the test view from the bug report
++class Demo(View):
++    """This basic view supports only POST requests"""
++    async def post(self, request):
++        return HttpResponse("ok")
++
++# Test the fix
++def test_async_view_method_not_allowed():
++    """Test that async view properly handles method not allowed"""
++    view = Demo.as_view()
++    request = RequestFactory().get('/demo')
++    
++    try:
++        response = view(request)
++        # For async views, Django will return a coroutine that needs to be awaited
++        import asyncio
++        if asyncio.iscoroutine(response):
++            response = asyncio.run(response)
++        print(f"Response status code: {response.status_code}")
++        print(f"Response content: {response.content}")
++        print("Test passed!")
++        return True
++    except Exception as e:
++        print(f"Test failed with error: {e}")
++        return False
++
++if __name__ == "__main__":
++    test_async_view_method_not_allowed()
+diff --git a/test_sync_view.py b/test_sync_view.py
+new file mode 100644
+index 0000000000..c96ad6a66b
+--- /dev/null
++++ b/test_sync_view.py
+@@ -0,0 +1,47 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.http import HttpResponse
++from django.views import View
++from django.test import RequestFactory
++
++# Configure minimal Django settings
++settings.configure(
++    DEBUG=True,
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    MIDDLEWARE=[],
++)
++
++django.setup()
++
++# Define a synchronous test view
++class SyncDemo(View):
++    """This basic view supports only POST requests"""
++    def post(self, request):
++        return HttpResponse("ok")
++
++# Test the sync view still works
++def test_sync_view_method_not_allowed():
++    """Test that sync view properly handles method not allowed"""
++    view = SyncDemo.as_view()
++    request = RequestFactory().get('/demo')
++    
++    try:
++        response = view(request)
++        print(f"Response status code: {response.status_code}")
++        print(f"Response content: {response.content}")
++        print("Sync test passed!")
++        return True
++    except Exception as e:
++        print(f"Sync test failed with error: {e}")
++        return False
++
++if __name__ == "__main__":
++    test_sync_view_method_not_allowed()

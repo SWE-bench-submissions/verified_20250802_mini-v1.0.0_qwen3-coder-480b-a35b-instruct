@@ -1,0 +1,253 @@
+diff --git a/command_parser_fix.py b/command_parser_fix.py
+new file mode 100644
+index 0000000000..006577b2a8
+--- /dev/null
++++ b/command_parser_fix.py
+@@ -0,0 +1,51 @@
++import argparse
++from django.core.management.base import CommandParser
++
++# Create a custom _SubParsersAction that creates CommandParser instances
++class CommandSubparsersAction(argparse._SubParsersAction):
++    def __init__(self, option_strings, parser_class=None, **kwargs):
++        self.parser_class = parser_class or CommandParser
++        super().__init__(option_strings, **kwargs)
++    
++    def add_parser(self, name, **kwargs):
++        # Get the parent parser's attributes to pass to the subparser
++        if hasattr(self._prog_prefix, '_parser_attributes'):
++            parser_attributes = self._prog_prefix._parser_attributes
++            # Pass relevant attributes to the subparser
++            for attr in ['missing_args_message', 'called_from_command_line']:
++                if attr in parser_attributes and attr not in kwargs:
++                    kwargs[attr] = parser_attributes[attr]
++        
++        # Remove custom attributes that argparse doesn't recognize
++        custom_attrs = {}
++        for attr in ['missing_args_message', 'called_from_command_line']:
++            if attr in kwargs:
++                custom_attrs[attr] = kwargs.pop(attr)
++        
++        # Create the parser using the custom parser class
++        parser = self.parser_class(**kwargs)
++        
++        # Set the custom attributes on the parser
++        for attr, value in custom_attrs.items():
++            setattr(parser, attr, value)
++        
++        # Store parser attributes for further subparsers
++        parser._parser_attributes = custom_attrs
++        
++        self._name_parser_map[name] = parser
++        return parser
++
++# Monkey patch CommandParser to use our custom subparsers action
++original_add_subparsers = CommandParser.add_subparsers
++
++def add_subparsers(self, **kwargs):
++    # Set the custom action class
++    kwargs.setdefault('action', CommandSubparsersAction)
++    # Pass the parser class to the action
++    action = original_add_subparsers(self, **kwargs)
++    # Set the parser instance on the action so it can access parser attributes
++    action._prog_prefix = self
++    return action
++
++# Apply the monkey patch
++CommandParser.add_subparsers = add_subparsers
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..8365796275
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,61 @@
++#!/usr/bin/env python
++import os
++import sys
++
++# Add current directory to Python path so we can import django
++sys.path.insert(0, '.')
++
++# Set up Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal settings file
++with open('test_settings.py', 'w') as f:
++    f.write('SECRET_KEY = "test"\n')
++
++try:
++    from django.core.management.base import BaseCommand
++
++    # Create a test command with subparsers
++    class TestCommand(BaseCommand):
++        def add_arguments(self, parser):
++            subparsers = parser.add_subparsers(required=True, dest='subcommand')
++            create = subparsers.add_parser("create")
++            create.add_argument("name")
++            delete = subparsers.add_parser("delete")
++            delete.add_argument("id", type=int)
++        
++        def handle(self, *args, **options):
++            print(f"Handling {options['subcommand']} command")
++
++    # Test 1: Missing subcommand (should show usage)
++    print("=== Test 1: Missing subcommand ===")
++    try:
++        command = TestCommand()
++        command.run_from_argv(['manage.py', 'test_command'])
++    except SystemExit as e:
++        print(f"SystemExit with code: {e.code}")
++    except Exception as e:
++        print(f"Exception: {type(e).__name__}: {e}")
++
++    print("\n=== Test 2: Missing argument to subcommand ===")
++    try:
++        command = TestCommand()
++        command.run_from_argv(['manage.py', 'test_command', 'create'])
++    except SystemExit as e:
++        print(f"SystemExit with code: {e.code}")
++    except Exception as e:
++        print(f"Exception: {type(e).__name__}: {e}")
++        
++    print("\n=== Test 3: Valid command ===")
++    try:
++        command = TestCommand()
++        command.run_from_argv(['manage.py', 'test_command', 'create', 'test_name'])
++    except SystemExit as e:
++        print(f"SystemExit with code: {e.code}")
++    except Exception as e:
++        print(f"Exception: {type(e).__name__}: {e}")
++
++finally:
++    # Clean up
++    if os.path.exists('test_settings.py'):
++        os.remove('test_settings.py')
+diff --git a/django/core/management/base.py b/django/core/management/base.py
+index abc6f79a15..5990c55466 100644
+--- a/django/core/management/base.py
++++ b/django/core/management/base.py
+@@ -71,6 +71,30 @@ class CommandParser(ArgumentParser):
+         else:
+             raise CommandError("Error: %s" % message)
+ 
++    def add_subparsers(self, **kwargs):
++        # Create a custom _SubParsersAction that ensures subparsers are CommandParser instances
++        class CommandSubparsersAction(argparse._SubParsersAction):
++            def add_parser(self, name, **kw):
++                # Inherit key attributes from the parent parser
++                if hasattr(self._parent_parser, "missing_args_message") and "missing_args_message" not in kw:
++                    kw["missing_args_message"] = self._parent_parser.missing_args_message
++                if hasattr(self._parent_parser, "called_from_command_line") and "called_from_command_line" not in kw:
++                    kw["called_from_command_line"] = self._parent_parser.called_from_command_line
++                
++                # Create the parser using the same class as the parent
++                parser = self._parent_parser.__class__(**kw)
++                
++                # Add parser to name mapping
++                self._name_parser_map[name] = parser
++                return parser
++        
++        # Create the subparsers action with our custom class
++        action = super().add_subparsers(**kwargs)
++        action.__class__ = CommandSubparsersAction
++        action._parent_parser = self
++        return action
++
++
+ 
+ def handle_default_options(options):
+     """
+diff --git a/normal_command_test.py b/normal_command_test.py
+new file mode 100644
+index 0000000000..9b6bef333d
+--- /dev/null
++++ b/normal_command_test.py
+@@ -0,0 +1,40 @@
++#!/usr/bin/env python
++import os
++import sys
++
++# Add current directory to Python path
++sys.path.insert(0, '.')
++
++# Set up Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal settings file
++with open('test_settings.py', 'w') as f:
++    f.write('SECRET_KEY = "test"\n')
++
++try:
++    from django.core.management.base import BaseCommand
++
++    # Create a normal command (no subparsers)
++    class NormalCommand(BaseCommand):
++        def add_arguments(self, parser):
++            parser.add_argument("name")
++            parser.add_argument("--verbose", action="store_true")
++        
++        def handle(self, *args, **options):
++            print(f"Handling command with name={options['name']} and verbose={options['verbose']}")
++
++    # Test missing required argument
++    print("=== Test: Missing required argument in normal command ===")
++    try:
++        command = NormalCommand()
++        command.run_from_argv(['manage.py', 'normal_command'])
++    except SystemExit as e:
++        print(f"SystemExit with code: {e.code}")
++    except Exception as e:
++        print(f"Exception: {type(e).__name__}: {e}")
++
++finally:
++    # Clean up
++    if os.path.exists('test_settings.py'):
++        os.remove('test_settings.py')
+diff --git a/test_subparser_issue.py b/test_subparser_issue.py
+new file mode 100644
+index 0000000000..62fa8e5bf8
+--- /dev/null
++++ b/test_subparser_issue.py
+@@ -0,0 +1,42 @@
++#!/usr/bin/env python
++import os
++import sys
++import tempfile
++import shutil
++from django.core.management.base import BaseCommand
++
++# Create a temporary Django command to test the issue
++class TestCommand(BaseCommand):
++    def add_arguments(self, parser):
++        subparsers = parser.add_subparsers(required=True)
++        create = subparsers.add_parser("create")
++        create.add_argument("name")
++    
++    def handle(self, *args, **options):
++        pass
++
++# Test the command with missing argument to subparser
++if __name__ == "__main__":
++    # Add current directory to Python path so we can import django
++    sys.path.insert(0, '.')
++    
++    # Set up Django settings
++    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++    
++    # Create a minimal settings file
++    with open('test_settings.py', 'w') as f:
++        f.write('SECRET_KEY = "test"\n')
++    
++    try:
++        command = TestCommand()
++        # This should show a proper error message, not a stack trace
++        command.run_from_argv(['manage.py', 'test_command', 'create'])
++    except Exception as e:
++        print(f"Exception type: {type(e)}")
++        print(f"Exception message: {e}")
++        import traceback
++        traceback.print_exc()
++    finally:
++        # Clean up
++        if os.path.exists('test_settings.py'):
++            os.remove('test_settings.py')

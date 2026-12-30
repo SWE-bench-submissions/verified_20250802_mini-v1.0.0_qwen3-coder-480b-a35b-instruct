@@ -1,0 +1,408 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..d8d2790cf9
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,97 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.utils.translation import gettext_lazy as _
++
++# Define the test models
++class MyTextChoice(models.TextChoices):
++    FIRST_CHOICE = "first", _("The first choice, it is")
++    SECOND_CHOICE = "second", _("The second choice, it is")
++
++class MyIntChoice(models.IntegerChoices):
++    FIRST_CHOICE = 1, _("The first choice, it is")
++    SECOND_CHOICE = 2, _("The second choice, it is")
++
++class MyObject(models.Model):
++    my_str_value = models.CharField(max_length=10, choices=MyTextChoice.choices)
++    my_int_value = models.IntegerField(choices=MyIntChoice.choices)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the database table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(MyObject)
++
++# Test the fix
++if __name__ == "__main__":
++    # Test 1: Creating an instance with enum values
++    obj = MyObject(
++        my_str_value=MyTextChoice.FIRST_CHOICE,
++        my_int_value=MyIntChoice.SECOND_CHOICE
++    )
++    
++    # Check that the values are converted properly
++    if not isinstance(obj.my_str_value, str):
++        print(f"ERROR: my_str_value should be str, got {type(obj.my_str_value)}")
++        sys.exit(1)
++    
++    if not isinstance(obj.my_int_value, int):
++        print(f"ERROR: my_int_value should be int, got {type(obj.my_int_value)}")
++        sys.exit(1)
++    
++    if obj.my_str_value != "first":
++        print(f"ERROR: my_str_value should be 'first', got '{obj.my_str_value}'")
++        sys.exit(1)
++    
++    if obj.my_int_value != 2:
++        print(f"ERROR: my_int_value should be 2, got {obj.my_int_value}")
++        sys.exit(1)
++    
++    # Save the object
++    obj.save()
++    
++    # Test 2: Retrieving the object from database
++    obj_from_db = MyObject.objects.get(pk=obj.pk)
++    
++    if not isinstance(obj_from_db.my_str_value, str):
++        print(f"ERROR: Retrieved my_str_value should be str, got {type(obj_from_db.my_str_value)}")
++        sys.exit(1)
++    
++    if not isinstance(obj_from_db.my_int_value, int):
++        print(f"ERROR: Retrieved my_int_value should be int, got {type(obj_from_db.my_int_value)}")
++        sys.exit(1)
++    
++    if obj_from_db.my_str_value != "first":
++        print(f"ERROR: Retrieved my_str_value should be 'first', got '{obj_from_db.my_str_value}'")
++        sys.exit(1)
++    
++    if obj_from_db.my_int_value != 2:
++        print(f"ERROR: Retrieved my_int_value should be 2, got {obj_from_db.my_int_value}")
++        sys.exit(1)
++    
++    print("SUCCESS: All tests passed!")
++    sys.exit(0)
+diff --git a/django/db/models/query_utils.py b/django/db/models/query_utils.py
+index 189fb4fa44..cf1bc400ef 100644
+--- a/django/db/models/query_utils.py
++++ b/django/db/models/query_utils.py
+@@ -138,6 +138,13 @@ class DeferredAttribute:
+             data[field_name] = val
+         return data[field_name]
+ 
++    def __set__(self, instance, value):
++        # Convert enum values to their actual values
++        import enum
++        if isinstance(value, enum.Enum):
++            value = value.value
++        instance.__dict__[self.field.attname] = value
++
+     def _check_parent_chain(self, instance):
+         """
+         Check if the field value can be fetched from a parent field already
+diff --git a/edge_case_test.py b/edge_case_test.py
+new file mode 100644
+index 0000000000..6944fc9bab
+--- /dev/null
++++ b/edge_case_test.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.utils.translation import gettext_lazy as _
++
++# Define the test models
++class MyChoice(models.TextChoices):
++    FIRST_CHOICE = "first", _("The first choice, it is")
++    SECOND_CHOICE = "second", _("The second choice, it is")
++
++class MyObject(models.Model):
++    my_str_value = models.CharField(max_length=10, choices=MyChoice.choices)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the database table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(MyObject)
++
++# Test edge cases
++if __name__ == "__main__":
++    # Test 1: Using regular string values (should work as before)
++    obj1 = MyObject(my_str_value="first")
++    if obj1.my_str_value != "first":
++        print(f"ERROR: Regular string value not preserved: {obj1.my_str_value}")
++        sys.exit(1)
++    
++    # Test 2: Using None (should work as before)
++    obj2 = MyObject(my_str_value=None)
++    if obj2.my_str_value is not None:
++        print(f"ERROR: None value not preserved: {obj2.my_str_value}")
++        sys.exit(1)
++    
++    # Test 3: Using empty string (should work as before)
++    obj3 = MyObject(my_str_value="")
++    if obj3.my_str_value != "":
++        print(f"ERROR: Empty string value not preserved: {obj3.my_str_value}")
++        sys.exit(1)
++    
++    print("SUCCESS: All edge case tests passed!")
++    sys.exit(0)
+diff --git a/fix_enum_descriptor.py b/fix_enum_descriptor.py
+new file mode 100644
+index 0000000000..afde739ba6
+--- /dev/null
++++ b/fix_enum_descriptor.py
+@@ -0,0 +1,72 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models.query_utils import DeferredAttribute
++from django.utils.translation import gettext_lazy as _
++import enum
++
++# Create a custom descriptor that converts enum values
++class EnumConvertingDeferredAttribute(DeferredAttribute):
++    def __set__(self, instance, value):
++        # Convert enum values to their actual values
++        if isinstance(value, enum.Enum):
++            value = value.value
++        instance.__dict__[self.field.attname] = value
++
++# Monkey patch the Field class to use our custom descriptor
++from django.db.models.fields import Field
++Field.descriptor_class = EnumConvertingDeferredAttribute
++
++# Define the test models
++class MyChoice(models.TextChoices):
++    FIRST_CHOICE = "first", _("The first choice, it is")
++    SECOND_CHOICE = "second", _("The second choice, it is")
++
++class MyObject(models.Model):
++    my_str_value = models.CharField(max_length=10, choices=MyChoice.choices)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the fix
++if __name__ == "__main__":
++    # Create an instance
++    obj = MyObject(my_str_value=MyChoice.FIRST_CHOICE)
++    
++    # Check the type of the assigned value
++    print(f"Type of obj.my_str_value: {type(obj.my_str_value)}")
++    print(f"Value of obj.my_str_value: {obj.my_str_value}")
++    print(f"String representation: {str(obj.my_str_value)}")
++    
++    # The fix: it should be a string, not an enum instance
++    if isinstance(obj.my_str_value, MyChoice):
++        print("ERROR: Value is still an enum instance!")
++        sys.exit(1)
++    elif isinstance(obj.my_str_value, str) and obj.my_str_value == "first":
++        print("SUCCESS: Value is properly converted to string")
++        sys.exit(0)
++    else:
++        print(f"UNEXPECTED: Value is {type(obj.my_str_value)}: {obj.my_str_value}")
++        sys.exit(1)
+diff --git a/pr_test.py b/pr_test.py
+new file mode 100644
+index 0000000000..d9d0700b68
+--- /dev/null
++++ b/pr_test.py
+@@ -0,0 +1,71 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.test import TestCase
++from django.utils.translation import gettext_lazy as _
++
++# Define the models as described in the PR
++class MyChoice(models.TextChoices):
++    FIRST_CHOICE = "first", _("The first choice, it is")
++    SECOND_CHOICE = "second", _("The second choice, it is")
++
++class MyObject(models.Model):
++    my_str_value = models.CharField(max_length=10, choices=MyChoice.choices)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the database table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(MyObject)
++
++# Test the exact scenario from the PR
++class EnumTest(TestCase):
++    def setUp(self) -> None:
++        self.my_object = MyObject.objects.create(my_str_value=MyChoice.FIRST_CHOICE)
++
++    def test_created_object_is_str(self):
++        my_object = self.my_object
++        self.assertIsInstance(my_object.my_str_value, str)
++        self.assertEqual(str(my_object.my_str_value), "first")
++
++    def test_retrieved_object_is_str(self):
++        my_object = MyObject.objects.last()
++        self.assertIsInstance(my_object.my_str_value, str)
++        self.assertEqual(str(my_object.my_str_value), "first")
++
++# Run the tests
++if __name__ == "__main__":
++    import unittest
++    suite = unittest.TestLoader().loadTestsFromTestCase(EnumTest)
++    runner = unittest.TextTestRunner(verbosity=2)
++    result = runner.run(suite)
++    if result.wasSuccessful():
++        print("SUCCESS: PR issue is resolved!")
++        sys.exit(0)
++    else:
++        print("ERROR: PR issue is not resolved!")
++        sys.exit(1)
+diff --git a/test_enum_issue.py b/test_enum_issue.py
+new file mode 100644
+index 0000000000..e87afc36c1
+--- /dev/null
++++ b/test_enum_issue.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.utils.translation import gettext_lazy as _
++
++# Define the test models
++class MyChoice(models.TextChoices):
++    FIRST_CHOICE = "first", _("The first choice, it is")
++    SECOND_CHOICE = "second", _("The second choice, it is")
++
++class MyObject(models.Model):
++    my_str_value = models.CharField(max_length=10, choices=MyChoice.choices)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the issue
++if __name__ == "__main__":
++    # Create an instance
++    obj = MyObject(my_str_value=MyChoice.FIRST_CHOICE)
++    
++    # Check the type of the assigned value
++    print(f"Type of obj.my_str_value: {type(obj.my_str_value)}")
++    print(f"Value of obj.my_str_value: {obj.my_str_value}")
++    print(f"String representation: {str(obj.my_str_value)}")
++    
++    # The issue: it should be a string, not an enum instance
++    if isinstance(obj.my_str_value, MyChoice):
++        print("ERROR: Value is still an enum instance!")
++        sys.exit(1)
++    else:
++        print("SUCCESS: Value is properly converted to string")
++        sys.exit(0)

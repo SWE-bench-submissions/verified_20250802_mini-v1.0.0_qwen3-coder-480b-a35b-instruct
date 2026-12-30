@@ -1,0 +1,277 @@
+diff --git a/astropy/coordinates/sky_coordinate.py b/astropy/coordinates/sky_coordinate.py
+index ab475f7d0d..376b3c6ff0 100644
+--- a/astropy/coordinates/sky_coordinate.py
++++ b/astropy/coordinates/sky_coordinate.py
+@@ -867,6 +867,11 @@ class SkyCoord(ShapedLikeNDArray):
+         )
+ 
+     def __getattr__(self, attr):
++        # Check if this attribute is a property on the class or its superclasses
++        for cls in self.__class__.__mro__:
++            if attr in cls.__dict__ and isinstance(cls.__dict__[attr], property):
++                # This is a property, try to access it to trigger the original exception
++                getattr(type(self), attr).__get__(self, type(self))
+         """
+         Overrides getattr to return coordinates that this can be transformed
+         to, based on the alias attr in the primary transform graph.
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..ecbaa4c85b
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,49 @@
++import astropy.coordinates as coord
++
++
++class custom_coord(coord.SkyCoord):
++    @property
++    def prop(self):
++        return self.random_attr
++    
++    @property
++    def prop2(self):
++        return self.another_random_attr
++    
++    @property
++    def working_prop(self):
++        return "This works"
++
++
++c = custom_coord('00h42m30s', '+41d12m00s', frame='icrs')
++
++# Test 1: Property that accesses non-existent attribute
++try:
++    c.prop
++except AttributeError as e:
++    print(f"Test 1 - Property access error: {e}")
++
++# Test 2: Another property that accesses non-existent attribute
++try:
++    c.prop2
++except AttributeError as e:
++    print(f"Test 2 - Property access error: {e}")
++
++# Test 3: Property that works correctly
++try:
++    result = c.working_prop
++    print(f"Test 3 - Working property result: {result}")
++except Exception as e:
++    print(f"Test 3 - Unexpected error: {e}")
++
++# Test 4: Direct access to non-existent attribute
++try:
++    c.random_attr
++except AttributeError as e:
++    print(f"Test 4 - Direct access error: {e}")
++
++# Test 5: Access to non-existent attribute that's not a property
++try:
++    c.non_existent_attr
++except AttributeError as e:
++    print(f"Test 5 - Non-property access error: {e}")
+diff --git a/descriptor_test.py b/descriptor_test.py
+new file mode 100644
+index 0000000000..b7b5677eaa
+--- /dev/null
++++ b/descriptor_test.py
+@@ -0,0 +1,31 @@
++import astropy.coordinates as coord
++
++
++class CustomDescriptor:
++    def __init__(self, value):
++        self.value = value
++    
++    def __get__(self, obj, objtype=None):
++        if obj is None:
++            return self
++        return self.value
++
++
++class custom_coord(coord.SkyCoord):
++    custom_desc = CustomDescriptor("test value")
++
++
++c = custom_coord('00h42m30s', '+41d12m00s', frame='icrs')
++
++# Test custom descriptor
++try:
++    result = c.custom_desc
++    print(f"Custom descriptor result: {result}")
++except Exception as e:
++    print(f"Custom descriptor error: {e}")
++
++# Test non-existent descriptor-like attribute
++try:
++    c.non_existent_desc
++except AttributeError as e:
++    print(f"Non-existent descriptor error: {e}")
+diff --git a/edge_case_test.py b/edge_case_test.py
+new file mode 100644
+index 0000000000..18acfaa253
+--- /dev/null
++++ b/edge_case_test.py
+@@ -0,0 +1,30 @@
++import astropy.coordinates as coord
++
++
++class custom_coord(coord.SkyCoord):
++    @property
++    def prop_with_exception(self):
++        raise ValueError("Custom error in property")
++    
++    @property
++    def prop_with_attr_error(self):
++        raise AttributeError("Custom AttributeError in property")
++
++
++c = custom_coord('00h42m30s', '+41d12m00s', frame='icrs')
++
++# Test property that raises a different exception
++try:
++    c.prop_with_exception
++except ValueError as e:
++    print(f"Test 1 - Custom exception: {e}")
++except Exception as e:
++    print(f"Test 1 - Unexpected exception: {e}")
++
++# Test property that raises an AttributeError
++try:
++    c.prop_with_attr_error
++except AttributeError as e:
++    print(f"Test 2 - Custom AttributeError: {e}")
++except Exception as e:
++    print(f"Test 2 - Unexpected exception: {e}")
+diff --git a/inheritance_test.py b/inheritance_test.py
+new file mode 100644
+index 0000000000..ed910e604f
+--- /dev/null
++++ b/inheritance_test.py
+@@ -0,0 +1,28 @@
++import astropy.coordinates as coord
++
++
++class BaseCustomCoord(coord.SkyCoord):
++    @property
++    def base_prop(self):
++        return self.base_random_attr
++
++
++class DerivedCustomCoord(BaseCustomCoord):
++    @property
++    def derived_prop(self):
++        return self.derived_random_attr
++
++
++c = DerivedCustomCoord('00h42m30s', '+41d12m00s', frame='icrs')
++
++# Test property from base class
++try:
++    c.base_prop
++except AttributeError as e:
++    print(f"Base property error: {e}")
++
++# Test property from derived class
++try:
++    c.derived_prop
++except AttributeError as e:
++    print(f"Derived property error: {e}")
+diff --git a/normal_usage_test.py b/normal_usage_test.py
+new file mode 100644
+index 0000000000..f1ffe68897
+--- /dev/null
++++ b/normal_usage_test.py
+@@ -0,0 +1,17 @@
++import astropy.coordinates as coord
++
++# Test normal SkyCoord usage
++c = coord.SkyCoord('00h42m30s', '+41d12m00s', frame='icrs')
++print(f"RA: {c.ra}")
++print(f"Dec: {c.dec}")
++
++# Test transformation
++galactic = c.galactic
++print(f"Galactic l: {galactic.l}")
++print(f"Galactic b: {galactic.b}")
++
++# Test accessing non-existent attribute
++try:
++    c.non_existent_attr
++except AttributeError as e:
++    print(f"Non-existent attribute error: {e}")
+diff --git a/pyproject.toml b/pyproject.toml
+index 486d6b9b3b..1c5f74f3a1 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,5 +1,5 @@
+ [build-system]
+-requires = ["setuptools",
++requires = ["setuptools==68.0.0",
+             "setuptools_scm>=6.2",
+             "wheel",
+             "cython==0.29.30",
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..8a5d0821ca
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,14 @@
++class Base:
++    def __getattr__(self, attr):
++        raise AttributeError(f"'{self.__class__.__name__}' object has no attribute '{attr}'")
++
++class Derived(Base):
++    @property
++    def prop(self):
++        return self.random_attr
++
++d = Derived()
++try:
++    d.prop
++except AttributeError as e:
++    print(f"Error: {e}")
+diff --git a/simple_test2.py b/simple_test2.py
+new file mode 100644
+index 0000000000..4adec7fc69
+--- /dev/null
++++ b/simple_test2.py
+@@ -0,0 +1,19 @@
++class Base:
++    def __getattr__(self, attr):
++        raise AttributeError(f"'{self.__class__.__name__}' object has no attribute '{attr}'")
++
++class Derived(Base):
++    @property
++    def prop(self):
++        return self.random_attr
++
++d = Derived()
++try:
++    d.random_attr
++except AttributeError as e:
++    print(f"Direct access error: {e}")
++
++try:
++    d.prop
++except AttributeError as e:
++    print(f"Property access error: {e}")
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..a2781e5e8d
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,14 @@
++import astropy.coordinates as coord
++
++
++class custom_coord(coord.SkyCoord):
++    @property
++    def prop(self):
++        return self.random_attr
++
++
++c = custom_coord('00h42m30s', '+41d12m00s', frame='icrs')
++try:
++    c.prop
++except AttributeError as e:
++    print(f"Error: {e}")

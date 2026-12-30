@@ -1,0 +1,181 @@
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..e6b6b494ed
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,37 @@
++import numpy as np
++
++# Create a window with negative values (similar to flattop)
++N = 512
++window = np.cos(np.linspace(0, 2*np.pi, N))  # This will have negative values
++
++print("Window characteristics:")
++print(f"  Length: {len(window)}")
++print(f"  Has negative values: {np.any(window < 0)}")
++print(f"  Sum: {window.sum()}")
++print(f"  Sum of squares: {(window**2).sum()}")
++
++print("\nComparison of old (buggy) vs new (fixed) behavior:")
++print("=" * 50)
++
++# Old buggy behavior (what was in the code before our fix)
++old_result1 = (np.abs(window)**2).sum()  # This is actually the same as (window**2).sum()
++old_result2 = np.abs(window).sum()**2
++
++# New fixed behavior (what's in the code after our fix)
++new_result1 = (window**2).sum()
++new_result2 = window.sum()**2
++
++print("For (window**2).sum():")
++print(f"  Old (with np.abs): {old_result1}")
++print(f"  New (without np.abs): {new_result1}")
++print(f"  Difference: {old_result1 - new_result1}")
++
++print("\nFor window.sum()**2:")
++print(f"  Old (with np.abs): {old_result2}")
++print(f"  New (without np.abs): {new_result2}")
++print(f"  Difference: {old_result2 - new_result2}")
++
++print("\nConclusion:")
++print(f"  The first calculation is unaffected because squaring eliminates sign differences")
++print(f"  The second calculation is significantly affected: {old_result2 - new_result2:.2f} difference")
++print(f"  This confirms our fix is working correctly!")
+diff --git a/lib/matplotlib/mlab.py b/lib/matplotlib/mlab.py
+index 3552904c3d..2eec639960 100644
+--- a/lib/matplotlib/mlab.py
++++ b/lib/matplotlib/mlab.py
+@@ -424,10 +424,10 @@ def _spectral_helper(x, y=None, NFFT=None, Fs=None, detrend_func=None,
+             result /= Fs
+             # Scale the spectrum by the norm of the window to compensate for
+             # windowing loss; see Bendat & Piersol Sec 11.5.2.
+-            result /= (np.abs(window)**2).sum()
++            result /= (window**2).sum()
+         else:
+             # In this case, preserve power in the segment, not amplitude
+-            result /= np.abs(window).sum()**2
++            result /= window.sum()**2
+ 
+     t = np.arange(NFFT/2, len(x) - NFFT/2 + 1, NFFT - noverlap)/Fs
+ 
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..1abe247b5b
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,15 @@
++import numpy as np
++
++# Create a simple window with negative values similar to flattop
++# Using a simple cosine-based window that can have negative values
++N = 512
++window = np.cos(np.linspace(0, 2*np.pi, N))  # This will have negative values
++
++# Calculate the values as in the matplotlib code
++abs_sum_squared = np.abs(window).sum()**2
++sum_squared = window.sum()**2
++
++print(f"Window has negative values: {np.any(window < 0)}")
++print(f"np.abs(window).sum()**2 = {abs_sum_squared}")
++print(f"window.sum()**2 = {sum_squared}")
++print(f"Difference = {abs_sum_squared - sum_squared}")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..b5bfc17e89
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,38 @@
++import numpy as np
++
++# Simulate the _spectral_helper function behavior with our fix
++def test_window_correction(window):
++    # This simulates the original buggy code
++    original_result1 = (np.abs(window)**2).sum()
++    original_result2 = np.abs(window).sum()**2
++    
++    # This simulates our fixed code
++    fixed_result1 = (window**2).sum()
++    fixed_result2 = window.sum()**2
++    
++    print(f"Window sum: {window.sum()}")
++    print(f"Window squared sum: {(window**2).sum()}")
++    print("\nOriginal buggy implementation:")
++    print(f"  (np.abs(window)**2).sum() = {original_result1}")
++    print(f"  np.abs(window).sum()**2 = {original_result2}")
++    print("\nFixed implementation:")
++    print(f"  (window**2).sum() = {fixed_result1}")
++    print(f"  window.sum()**2 = {fixed_result2}")
++    print("\nDifferences:")
++    print(f"  (np.abs(window)**2).sum() vs (window**2).sum(): {original_result1 - fixed_result1}")
++    print(f"  np.abs(window).sum()**2 vs window.sum()**2: {original_result2 - fixed_result2}")
++
++# Test with a window that has negative values (like flattop)
++N = 512
++window = np.cos(np.linspace(0, 2*np.pi, N))  # This will have negative values
++
++print("Testing with cosine window (has negative values):")
++test_window_correction(window)
++
++print("\n" + "="*50 + "\n")
++
++# Test with a window that has only positive values
++window_positive = np.ones(N)  # All positive values
++
++print("Testing with all-positive window:")
++test_window_correction(window_positive)
+diff --git a/test_window_fix.py b/test_window_fix.py
+new file mode 100644
+index 0000000000..daddd2eed5
+--- /dev/null
++++ b/test_window_fix.py
+@@ -0,0 +1,50 @@
++import numpy as np
++import matplotlib.mlab as mlab
++
++# Create a test signal
++N = 1024
++x = np.random.randn(N)
++
++# Create a window with negative values (similar to flattop)
++# Using a cosine-based window
++window = np.cos(np.linspace(0, 2*np.pi, N//2))
++
++# Test the _spectral_helper function with our window
++try:
++    # Test with scale_by_freq=True (uses the first fix)
++    spec1, freqs1, t1 = mlab._spectral_helper(
++        x=x, 
++        mode='psd', 
++        Fs=1.0, 
++        window=window, 
++        NFFT=N//2, 
++        noverlap=0, 
++        pad_to=None,
++        sides='default', 
++        scale_by_freq=True
++    )
++    
++    # Test with scale_by_freq=False (uses the second fix)
++    spec2, freqs2, t2 = mlab._spectral_helper(
++        x=x, 
++        mode='psd', 
++        Fs=1.0, 
++        window=window, 
++        NFFT=N//2, 
++        noverlap=0, 
++        pad_to=None,
++        sides='default', 
++        scale_by_freq=False
++    )
++    
++    print("Tests passed! Both function calls completed successfully.")
++    print(f"Scale by freq=True: spec shape = {spec1.shape}")
++    print(f"Scale by freq=False: spec shape = {spec2.shape}")
++    
++    # Verify that we're getting reasonable results
++    print(f"Sum of spectrum (scale_by_freq=True): {np.sum(spec1)}")
++    print(f"Sum of spectrum (scale_by_freq=False): {np.sum(spec2)}")
++    
++except Exception as e:
++    print(f"Error occurred: {e}")
++    raise

@@ -1,0 +1,224 @@
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..e0460c604
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,17 @@
++import logging
++
++def test(caplog) -> None:
++    def verify_consistency() -> None:
++        assert caplog.get_records("call") == caplog.records
++
++    verify_consistency()
++    logging.warning("test")
++    verify_consistency()
++    caplog.clear()
++    verify_consistency()  # fails: assert [<LogRecord: ...y, 8, "test">] == []
++
++if __name__ == "__main__":
++    # This is a simplified version to demonstrate the issue
++    # In a real test, caplog would be provided by pytest
++    print("This script demonstrates the issue described in the PR.")
++    print("In a real test environment, the assertion would fail after caplog.clear().")
+diff --git a/src/_pytest/logging.py b/src/_pytest/logging.py
+index a4f4214b1..b60465cb4 100644
+--- a/src/_pytest/logging.py
++++ b/src/_pytest/logging.py
+@@ -342,7 +342,7 @@ class LogCaptureHandler(logging_StreamHandler):
+         super().emit(record)
+ 
+     def reset(self) -> None:
+-        self.records = []
++        self.records.clear()
+         self.stream = StringIO()
+ 
+     def handleError(self, record: logging.LogRecord) -> None:
+diff --git a/test_before_after.py b/test_before_after.py
+new file mode 100644
+index 000000000..0ba2727db
+--- /dev/null
++++ b/test_before_after.py
+@@ -0,0 +1,112 @@
++#!/usr/bin/env python3
++"""Test script to demonstrate the issue before and after the fix."""
++
++import logging
++from io import StringIO
++from typing import List
++
++# Version of LogCaptureHandler BEFORE the fix
++class LogCaptureHandlerBeforeFix(logging.StreamHandler):
++    def __init__(self):
++        super().__init__(StringIO())
++        self.records: List[logging.LogRecord] = []
++
++    def emit(self, record: logging.LogRecord) -> None:
++        self.records.append(record)
++        super().emit(record)
++
++    def reset(self) -> None:
++        # This is the OLD implementation that causes the issue
++        self.records = []  # Replaces the list with a new one
++        self.stream = StringIO()
++
++# Version of LogCaptureHandler AFTER the fix
++class LogCaptureHandlerAfterFix(logging.StreamHandler):
++    def __init__(self):
++        super().__init__(StringIO())
++        self.records: List[logging.LogRecord] = []
++
++    def emit(self, record: logging.LogRecord) -> None:
++        self.records.append(record)
++        super().emit(record)
++
++    def reset(self) -> None:
++        # This is the NEW implementation that fixes the issue
++        self.records.clear()  # Clears the existing list
++        self.stream = StringIO()
++
++def test_before_fix():
++    """Demonstrate the issue with the old implementation."""
++    print("Testing BEFORE fix:")
++    handler = LogCaptureHandlerBeforeFix()
++    
++    # Simulate the stash reference (like item.stash[caplog_records_key][when])
++    stash_reference = handler.records
++    
++    # Verify they're the same object initially
++    print(f"  Initially - handler.records is stash_reference: {handler.records is stash_reference}")
++    
++    # Add a log record
++    record = logging.LogRecord(
++        name="test",
++        level=logging.WARNING,
++        pathname="",
++        lineno=0,
++        msg="test message",
++        args=(),
++        exc_info=None
++    )
++    handler.emit(record)
++    
++    # Verify both references have the record
++    print(f"  After adding record - lengths match: {len(handler.records) == len(stash_reference)}")
++    
++    # Clear the records (this is what caplog.clear() does)
++    handler.reset()
++    
++    # With the old implementation, the references are no longer the same object
++    print(f"  After clear - handler.records is stash_reference: {handler.records is stash_reference}")
++    print(f"  After clear - handler.records length: {len(handler.records)}")
++    print(f"  After clear - stash_reference length: {len(stash_reference)}")
++    print(f"  ISSUE: stash_reference still has {len(stash_reference)} records!")
++    print()
++
++def test_after_fix():
++    """Demonstrate that the issue is fixed with the new implementation."""
++    print("Testing AFTER fix:")
++    handler = LogCaptureHandlerAfterFix()
++    
++    # Simulate the stash reference (like item.stash[caplog_records_key][when])
++    stash_reference = handler.records
++    
++    # Verify they're the same object initially
++    print(f"  Initially - handler.records is stash_reference: {handler.records is stash_reference}")
++    
++    # Add a log record
++    record = logging.LogRecord(
++        name="test",
++        level=logging.WARNING,
++        pathname="",
++        lineno=0,
++        msg="test message",
++        args=(),
++        exc_info=None
++    )
++    handler.emit(record)
++    
++    # Verify both references have the record
++    print(f"  After adding record - lengths match: {len(handler.records) == len(stash_reference)}")
++    
++    # Clear the records (this is what caplog.clear() does)
++    handler.reset()
++    
++    # With the new implementation, the references are still the same object
++    print(f"  After clear - handler.records is stash_reference: {handler.records is stash_reference}")
++    print(f"  After clear - handler.records length: {len(handler.records)}")
++    print(f"  After clear - stash_reference length: {len(stash_reference)}")
++    print(f"  FIXED: Both have {len(handler.records)} records!")
++    print()
++
++if __name__ == "__main__":
++    test_before_fix()
++    test_after_fix()
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 000000000..c7b11341a
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python3
++"""Test script to verify the fix for caplog.get_records and caplog.clear conflict."""
++
++import logging
++from io import StringIO
++from typing import List, Dict
++from unittest.mock import Mock
++
++# Simplified version of the LogCaptureHandler class with our fix
++class LogCaptureHandler(logging.StreamHandler):
++    def __init__(self):
++        super().__init__(StringIO())
++        self.records: List[logging.LogRecord] = []
++
++    def emit(self, record: logging.LogRecord) -> None:
++        """Keep the log records in a list in addition to the log text."""
++        self.records.append(record)
++        super().emit(record)
++
++    def reset(self) -> None:
++        # This is our fix - clear the existing list instead of replacing it
++        self.records.clear()
++        self.stream = StringIO()
++
++# Test the fix
++def test_fix():
++    handler = LogCaptureHandler()
++    
++    # Simulate the stash reference (like item.stash[caplog_records_key][when])
++    stash_reference = handler.records
++    
++    # Verify they're the same object
++    assert stash_reference is handler.records
++    
++    # Add a log record
++    record = logging.LogRecord(
++        name="test",
++        level=logging.WARNING,
++        pathname="",
++        lineno=0,
++        msg="test message",
++        args=(),
++        exc_info=None
++    )
++    handler.emit(record)
++    
++    # Verify both references have the record
++    assert len(handler.records) == 1
++    assert len(stash_reference) == 1
++    assert handler.records[0].msg == "test message"
++    assert stash_reference[0].msg == "test message"
++    
++    # Clear the records (this is what caplog.clear() does)
++    handler.reset()
++    
++    # Verify both references are now empty
++    assert len(handler.records) == 0
++    assert len(stash_reference) == 0
++    assert handler.records is stash_reference  # Still the same object
++    
++    print("Test passed! The fix works correctly.")
++
++if __name__ == "__main__":
++    test_fix()

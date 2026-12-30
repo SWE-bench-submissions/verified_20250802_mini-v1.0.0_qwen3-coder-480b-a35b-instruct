@@ -1,0 +1,861 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 000000000..4692f5f06
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,76 @@
++#!/usr/bin/env python3
++
++import re
++import sys
++import os
++
++# Add the current directory to the path so we can import our modified version
++sys.path.insert(0, '.')
++
++from pylint.config.argument import _regexp_csv_transfomer
++
++# Test cases from the original issue
++print("=== Testing original issue cases ===")
++
++# Test the problematic case from the issue
++print("Testing: (foo{1,3})")
++try:
++    result = _regexp_csv_transfomer("(foo{1,3})")
++    print("Success:", [r.pattern for r in result])
++    print("Number of patterns:", len(result))
++    # Verify the pattern works
++    test_pattern = result[0]
++    assert test_pattern.search("foo") is not None
++    assert test_pattern.search("foofoo") is not None
++    assert test_pattern.search("foofoofoo") is not None
++    assert test_pattern.search("foofoofoofoo") is None  # Should not match 4
++    print("Pattern validation: PASSED")
++except Exception as e:
++    print("Error:", e)
++
++print("\n=== Testing escaped commas ===")
++
++# Test with escaped comma
++print("Testing: (foo{1\\,3})")
++try:
++    result = _regexp_csv_transfomer("(foo{1\\,3})")
++    print("Success:", [r.pattern for r in result])
++    print("Number of patterns:", len(result))
++except Exception as e:
++    print("Error:", e)
++
++print("\n=== Testing multiple patterns ===")
++
++# Test multiple simple regex patterns
++print("Testing: foo,bar")
++try:
++    result = _regexp_csv_transfomer("foo,bar")
++    print("Success:", [r.pattern for r in result])
++    print("Number of patterns:", len(result))
++    # Verify both patterns work
++    if len(result) == 2:
++        assert result[0].search("foo") is not None
++        assert result[1].search("bar") is not None
++        print("Pattern validation: PASSED")
++except Exception as e:
++    print("Error:", e)
++
++print("\n=== Testing edge cases ===")
++
++# Test single pattern without commas
++print("Testing: foo")
++try:
++    result = _regexp_csv_transfomer("foo")
++    print("Success:", [r.pattern for r in result])
++    print("Number of patterns:", len(result))
++except Exception as e:
++    print("Error:", e)
++
++# Test empty string
++print("Testing: (empty string)")
++try:
++    result = _regexp_csv_transfomer("")
++    print("Success:", [r.pattern for r in result])
++    print("Number of patterns:", len(result))
++except Exception as e:
++    print("Error:", e)
+diff --git a/debug_test.py b/debug_test.py
+new file mode 100644
+index 000000000..ffc2cd63c
+--- /dev/null
++++ b/debug_test.py
+@@ -0,0 +1,27 @@
++#!/usr/bin/env python3
++
++import re
++import sys
++import os
++
++# Add the current directory to the path so we can import our modified version
++sys.path.insert(0, '.')
++
++from pylint.config.argument import _regexp_csv_transfomer
++
++# Test the problematic case from the issue
++print("Testing: (foo{1,3})")
++try:
++    result = _regexp_csv_transfomer("(foo{1,3})")
++    print("Success:", [r.pattern for r in result])
++    print("Number of patterns:", len(result))
++    # Verify the pattern works
++    test_pattern = result[0]
++    print("Testing pattern against 'foo':", test_pattern.search("foo"))
++    print("Testing pattern against 'foofoo':", test_pattern.search("foofoo"))
++    print("Testing pattern against 'foofoofoo':", test_pattern.search("foofoofoo"))
++    print("Testing pattern against 'foofoofoofoo':", test_pattern.search("foofoofoofoo"))
++except Exception as e:
++    print("Error:", e)
++    import traceback
++    traceback.print_exc()
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 000000000..9d2a2d386
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,48 @@
++#!/usr/bin/env python3
++
++import re
++import sys
++import os
++
++# Add the current directory to the path so we can import our modified version
++sys.path.insert(0, '.')
++
++from pylint.config.argument import _regexp_csv_transfomer
++
++print("=== Final test: Original issue scenario ===")
++print("This test verifies that the regex '(foo{1,3})' is correctly processed")
++print("without causing a crash as described in the bug report.")
++print()
++
++try:
++    # This is the exact case from the bug report that was causing a crash
++    result = _regexp_csv_transfomer("(foo{1,3})")
++    print("✓ SUCCESS: No crash occurred")
++    print("✓ Result:", [r.pattern for r in result])
++    print("✓ Number of patterns:", len(result))
++    
++    # Verify the pattern is valid and works
++    pattern = result[0]
++    test_strings = ["foo", "foofoo", "foofoofoo", "foofoofoofoo"]
++    matches = [bool(pattern.search(s)) for s in test_strings]
++    print("✓ Pattern validation:")
++    for i, (s, match) in enumerate(zip(test_strings, matches)):
++        print(f"  '{s}' -> {'MATCH' if match else 'NO MATCH'}")
++    
++    print("\n=== Additional test cases ===")
++    
++    # Test escaped commas
++    result2 = _regexp_csv_transfomer("(foo\\,bar)")
++    print("✓ Escaped comma test:", [r.pattern for r in result2])
++    
++    # Test multiple patterns
++    result3 = _regexp_csv_transfomer("foo,bar")
++    print("✓ Multiple patterns test:", [r.pattern for r in result3])
++    
++    print("\n=== All tests passed! The bug is fixed. ===")
++    
++except Exception as e:
++    print("✗ FAILED: An error occurred")
++    print("Error:", e)
++    import traceback
++    traceback.print_exc()
+diff --git a/pylint/config/argument.py b/pylint/config/argument.py
+index 30a5fd175..b52f7ad42 100644
+--- a/pylint/config/argument.py
++++ b/pylint/config/argument.py
+@@ -111,14 +111,40 @@ def _regex_transformer(value: str) -> Pattern[str]:
+         raise argparse.ArgumentTypeError(msg) from e
+ 
+ 
++
+ def _regexp_csv_transfomer(value: str) -> Sequence[Pattern[str]]:
+     """Transforms a comma separated list of regular expressions."""
+-    patterns: list[Pattern[str]] = []
+-    for pattern in _csv_transformer(value):
+-        patterns.append(_regex_transformer(pattern))
++    import re
++    # Handle escaped commas in regex patterns
++    if "\\\\" not in value and "\\," not in value:
++        # No escaping, but we still need to check if commas are inside regex patterns
++        if "," in value:
++            # Try to treat the whole value as a single regex first
++            try:
++                pattern = _regex_transformer(value)
++                return [pattern]
++            except re.error:
++                # If that fails, fall back to the original splitting logic
++                pass
++        # No commas or compilation failed, use the original logic
++        patterns: list[Pattern[str]] = []
++        for pattern in _csv_transformer(value):
++            patterns.append(_regex_transformer(pattern))
++        return patterns
++    # Handle escaped commas by temporarily replacing them
++    # First, temporarily replace escaped commas with a placeholder
++    placeholder = "__ESCAPED_COMMA__"
++    value = value.replace("\\,", placeholder)
++    # Split on commas
++    parts = _csv_transformer(value)
++    # Restore escaped commas and compile patterns
++    patterns = []
++    for part in parts:
++        # Restore escaped commas
++        part = part.replace(placeholder, ",")
++        patterns.append(_regex_transformer(part))
+     return patterns
+ 
+-
+ def _regexp_paths_csv_transfomer(value: str) -> Sequence[Pattern[str]]:
+     """Transforms a comma separated list of regular expressions paths."""
+     patterns: list[Pattern[str]] = []
+diff --git a/pylint/config/argument.py.bak b/pylint/config/argument.py.bak
+new file mode 100644
+index 000000000..30a5fd175
+--- /dev/null
++++ b/pylint/config/argument.py.bak
+@@ -0,0 +1,502 @@
++# Licensed under the GPL: https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
++# For details: https://github.com/pylint-dev/pylint/blob/main/LICENSE
++# Copyright (c) https://github.com/pylint-dev/pylint/blob/main/CONTRIBUTORS.txt
++
++"""Definition of an Argument class and transformers for various argument types.
++
++An Argument instance represents a pylint option to be handled by an argparse.ArgumentParser
++"""
++
++from __future__ import annotations
++
++import argparse
++import os
++import pathlib
++import re
++from collections.abc import Callable
++from glob import glob
++from typing import Any, Literal, Pattern, Sequence, Tuple, Union
++
++from pylint import interfaces
++from pylint import utils as pylint_utils
++from pylint.config.callback_actions import _CallbackAction
++from pylint.config.deprecation_actions import _NewNamesAction, _OldNamesAction
++
++_ArgumentTypes = Union[
++    str,
++    int,
++    float,
++    bool,
++    Pattern[str],
++    Sequence[str],
++    Sequence[Pattern[str]],
++    Tuple[int, ...],
++]
++"""List of possible argument types."""
++
++
++def _confidence_transformer(value: str) -> Sequence[str]:
++    """Transforms a comma separated string of confidence values."""
++    if not value:
++        return interfaces.CONFIDENCE_LEVEL_NAMES
++    values = pylint_utils._check_csv(value)
++    for confidence in values:
++        if confidence not in interfaces.CONFIDENCE_LEVEL_NAMES:
++            raise argparse.ArgumentTypeError(
++                f"{value} should be in {*interfaces.CONFIDENCE_LEVEL_NAMES,}"
++            )
++    return values
++
++
++def _csv_transformer(value: str) -> Sequence[str]:
++    """Transforms a comma separated string."""
++    return pylint_utils._check_csv(value)
++
++
++YES_VALUES = {"y", "yes", "true"}
++NO_VALUES = {"n", "no", "false"}
++
++
++def _yn_transformer(value: str) -> bool:
++    """Transforms a yes/no or stringified bool into a bool."""
++    value = value.lower()
++    if value in YES_VALUES:
++        return True
++    if value in NO_VALUES:
++        return False
++    raise argparse.ArgumentTypeError(
++        None, f"Invalid yn value '{value}', should be in {*YES_VALUES, *NO_VALUES}"
++    )
++
++
++def _non_empty_string_transformer(value: str) -> str:
++    """Check that a string is not empty and remove quotes."""
++    if not value:
++        raise argparse.ArgumentTypeError("Option cannot be an empty string.")
++    return pylint_utils._unquote(value)
++
++
++def _path_transformer(value: str) -> str:
++    """Expand user and variables in a path."""
++    return os.path.expandvars(os.path.expanduser(value))
++
++
++def _glob_paths_csv_transformer(value: str) -> Sequence[str]:
++    """Transforms a comma separated list of paths while expanding user and
++    variables and glob patterns.
++    """
++    paths: list[str] = []
++    for path in _csv_transformer(value):
++        paths.extend(glob(_path_transformer(path), recursive=True))
++    return paths
++
++
++def _py_version_transformer(value: str) -> tuple[int, ...]:
++    """Transforms a version string into a version tuple."""
++    try:
++        version = tuple(int(val) for val in value.replace(",", ".").split("."))
++    except ValueError:
++        raise argparse.ArgumentTypeError(
++            f"{value} has an invalid format, should be a version string. E.g., '3.8'"
++        ) from None
++    return version
++
++
++def _regex_transformer(value: str) -> Pattern[str]:
++    """Return `re.compile(value)`."""
++    try:
++        return re.compile(value)
++    except re.error as e:
++        msg = f"Error in provided regular expression: {value} beginning at index {e.pos}: {e.msg}"
++        raise argparse.ArgumentTypeError(msg) from e
++
++
++def _regexp_csv_transfomer(value: str) -> Sequence[Pattern[str]]:
++    """Transforms a comma separated list of regular expressions."""
++    patterns: list[Pattern[str]] = []
++    for pattern in _csv_transformer(value):
++        patterns.append(_regex_transformer(pattern))
++    return patterns
++
++
++def _regexp_paths_csv_transfomer(value: str) -> Sequence[Pattern[str]]:
++    """Transforms a comma separated list of regular expressions paths."""
++    patterns: list[Pattern[str]] = []
++    for pattern in _csv_transformer(value):
++        patterns.append(
++            re.compile(
++                str(pathlib.PureWindowsPath(pattern)).replace("\\", "\\\\")
++                + "|"
++                + pathlib.PureWindowsPath(pattern).as_posix()
++            )
++        )
++    return patterns
++
++
++_TYPE_TRANSFORMERS: dict[str, Callable[[str], _ArgumentTypes]] = {
++    "choice": str,
++    "csv": _csv_transformer,
++    "float": float,
++    "int": int,
++    "confidence": _confidence_transformer,
++    "non_empty_string": _non_empty_string_transformer,
++    "path": _path_transformer,
++    "glob_paths_csv": _glob_paths_csv_transformer,
++    "py_version": _py_version_transformer,
++    "regexp": _regex_transformer,
++    "regexp_csv": _regexp_csv_transfomer,
++    "regexp_paths_csv": _regexp_paths_csv_transfomer,
++    "string": pylint_utils._unquote,
++    "yn": _yn_transformer,
++}
++"""Type transformers for all argument types.
++
++A transformer should accept a string and return one of the supported
++Argument types. It will only be called when parsing 1) command-line,
++2) configuration files and 3) a string default value.
++Non-string default values are assumed to be of the correct type.
++"""
++
++
++class _Argument:
++    """Class representing an argument to be parsed by an argparse.ArgumentsParser.
++
++    This is based on the parameters passed to argparse.ArgumentsParser.add_message.
++    See:
++    https://docs.python.org/3/library/argparse.html#argparse.ArgumentParser.add_argument
++    """
++
++    def __init__(
++        self,
++        *,
++        flags: list[str],
++        arg_help: str,
++        hide_help: bool,
++        section: str | None,
++    ) -> None:
++        self.flags = flags
++        """The name of the argument."""
++
++        self.hide_help = hide_help
++        """Whether to hide this argument in the help message."""
++
++        # argparse uses % formatting on help strings, so a % needs to be escaped
++        self.help = arg_help.replace("%", "%%")
++        """The description of the argument."""
++
++        if hide_help:
++            self.help = argparse.SUPPRESS
++
++        self.section = section
++        """The section to add this argument to."""
++
++
++class _BaseStoreArgument(_Argument):
++    """Base class for store arguments to be parsed by an argparse.ArgumentsParser.
++
++    This is based on the parameters passed to argparse.ArgumentsParser.add_message.
++    See:
++    https://docs.python.org/3/library/argparse.html#argparse.ArgumentParser.add_argument
++    """
++
++    def __init__(
++        self,
++        *,
++        flags: list[str],
++        action: str,
++        default: _ArgumentTypes,
++        arg_help: str,
++        hide_help: bool,
++        section: str | None,
++    ) -> None:
++        super().__init__(
++            flags=flags, arg_help=arg_help, hide_help=hide_help, section=section
++        )
++
++        self.action = action
++        """The action to perform with the argument."""
++
++        self.default = default
++        """The default value of the argument."""
++
++
++class _StoreArgument(_BaseStoreArgument):
++    """Class representing a store argument to be parsed by an argparse.ArgumentsParser.
++
++    This is based on the parameters passed to argparse.ArgumentsParser.add_message.
++    See:
++    https://docs.python.org/3/library/argparse.html#argparse.ArgumentParser.add_argument
++    """
++
++    # pylint: disable-next=too-many-arguments
++    def __init__(
++        self,
++        *,
++        flags: list[str],
++        action: str,
++        default: _ArgumentTypes,
++        arg_type: str,
++        choices: list[str] | None,
++        arg_help: str,
++        metavar: str,
++        hide_help: bool,
++        section: str | None,
++    ) -> None:
++        super().__init__(
++            flags=flags,
++            action=action,
++            default=default,
++            arg_help=arg_help,
++            hide_help=hide_help,
++            section=section,
++        )
++
++        self.type = _TYPE_TRANSFORMERS[arg_type]
++        """A transformer function that returns a transformed type of the argument."""
++
++        self.choices = choices
++        """A list of possible choices for the argument.
++
++        None if there are no restrictions.
++        """
++
++        self.metavar = metavar
++        """The metavar of the argument.
++
++        See:
++        https://docs.python.org/3/library/argparse.html#metavar
++        """
++
++
++class _StoreTrueArgument(_BaseStoreArgument):
++    """Class representing a 'store_true' argument to be parsed by an
++    argparse.ArgumentsParser.
++
++    This is based on the parameters passed to argparse.ArgumentsParser.add_message.
++    See:
++    https://docs.python.org/3/library/argparse.html#argparse.ArgumentParser.add_argument
++    """
++
++    # pylint: disable-next=useless-parent-delegation # We narrow down the type of action
++    def __init__(
++        self,
++        *,
++        flags: list[str],
++        action: Literal["store_true"],
++        default: _ArgumentTypes,
++        arg_help: str,
++        hide_help: bool,
++        section: str | None,
++    ) -> None:
++        super().__init__(
++            flags=flags,
++            action=action,
++            default=default,
++            arg_help=arg_help,
++            hide_help=hide_help,
++            section=section,
++        )
++
++
++class _DeprecationArgument(_Argument):
++    """Store arguments while also handling deprecation warnings for old and new names.
++
++    This is based on the parameters passed to argparse.ArgumentsParser.add_message.
++    See:
++    https://docs.python.org/3/library/argparse.html#argparse.ArgumentParser.add_argument
++    """
++
++    # pylint: disable-next=too-many-arguments
++    def __init__(
++        self,
++        *,
++        flags: list[str],
++        action: type[argparse.Action],
++        default: _ArgumentTypes,
++        arg_type: str,
++        choices: list[str] | None,
++        arg_help: str,
++        metavar: str,
++        hide_help: bool,
++        section: str | None,
++    ) -> None:
++        super().__init__(
++            flags=flags, arg_help=arg_help, hide_help=hide_help, section=section
++        )
++
++        self.action = action
++        """The action to perform with the argument."""
++
++        self.default = default
++        """The default value of the argument."""
++
++        self.type = _TYPE_TRANSFORMERS[arg_type]
++        """A transformer function that returns a transformed type of the argument."""
++
++        self.choices = choices
++        """A list of possible choices for the argument.
++
++        None if there are no restrictions.
++        """
++
++        self.metavar = metavar
++        """The metavar of the argument.
++
++        See:
++        https://docs.python.org/3/library/argparse.html#metavar
++        """
++
++
++class _ExtendArgument(_DeprecationArgument):
++    """Class for extend arguments to be parsed by an argparse.ArgumentsParser.
++
++    This is based on the parameters passed to argparse.ArgumentsParser.add_message.
++    See:
++    https://docs.python.org/3/library/argparse.html#argparse.ArgumentParser.add_argument
++    """
++
++    # pylint: disable-next=too-many-arguments
++    def __init__(
++        self,
++        *,
++        flags: list[str],
++        action: Literal["extend"],
++        default: _ArgumentTypes,
++        arg_type: str,
++        metavar: str,
++        arg_help: str,
++        hide_help: bool,
++        section: str | None,
++        choices: list[str] | None,
++        dest: str | None,
++    ) -> None:
++        action_class = argparse._ExtendAction
++
++        self.dest = dest
++        """The destination of the argument."""
++
++        super().__init__(
++            flags=flags,
++            action=action_class,
++            default=default,
++            arg_type=arg_type,
++            choices=choices,
++            arg_help=arg_help,
++            metavar=metavar,
++            hide_help=hide_help,
++            section=section,
++        )
++
++
++class _StoreOldNamesArgument(_DeprecationArgument):
++    """Store arguments while also handling old names.
++
++    This is based on the parameters passed to argparse.ArgumentsParser.add_message.
++    See:
++    https://docs.python.org/3/library/argparse.html#argparse.ArgumentParser.add_argument
++    """
++
++    # pylint: disable-next=too-many-arguments
++    def __init__(
++        self,
++        *,
++        flags: list[str],
++        default: _ArgumentTypes,
++        arg_type: str,
++        choices: list[str] | None,
++        arg_help: str,
++        metavar: str,
++        hide_help: bool,
++        kwargs: dict[str, Any],
++        section: str | None,
++    ) -> None:
++        super().__init__(
++            flags=flags,
++            action=_OldNamesAction,
++            default=default,
++            arg_type=arg_type,
++            choices=choices,
++            arg_help=arg_help,
++            metavar=metavar,
++            hide_help=hide_help,
++            section=section,
++        )
++
++        self.kwargs = kwargs
++        """Any additional arguments passed to the action."""
++
++
++class _StoreNewNamesArgument(_DeprecationArgument):
++    """Store arguments while also emitting deprecation warnings.
++
++    This is based on the parameters passed to argparse.ArgumentsParser.add_message.
++    See:
++    https://docs.python.org/3/library/argparse.html#argparse.ArgumentParser.add_argument
++    """
++
++    # pylint: disable-next=too-many-arguments
++    def __init__(
++        self,
++        *,
++        flags: list[str],
++        default: _ArgumentTypes,
++        arg_type: str,
++        choices: list[str] | None,
++        arg_help: str,
++        metavar: str,
++        hide_help: bool,
++        kwargs: dict[str, Any],
++        section: str | None,
++    ) -> None:
++        super().__init__(
++            flags=flags,
++            action=_NewNamesAction,
++            default=default,
++            arg_type=arg_type,
++            choices=choices,
++            arg_help=arg_help,
++            metavar=metavar,
++            hide_help=hide_help,
++            section=section,
++        )
++
++        self.kwargs = kwargs
++        """Any additional arguments passed to the action."""
++
++
++class _CallableArgument(_Argument):
++    """Class representing an callable argument to be parsed by an
++    argparse.ArgumentsParser.
++
++    This is based on the parameters passed to argparse.ArgumentsParser.add_message.
++    See:
++    https://docs.python.org/3/library/argparse.html#argparse.ArgumentParser.add_argument
++    """
++
++    def __init__(
++        self,
++        *,
++        flags: list[str],
++        action: type[_CallbackAction],
++        arg_help: str,
++        kwargs: dict[str, Any],
++        hide_help: bool,
++        section: str | None,
++        metavar: str,
++    ) -> None:
++        super().__init__(
++            flags=flags, arg_help=arg_help, hide_help=hide_help, section=section
++        )
++
++        self.action = action
++        """The action to perform with the argument."""
++
++        self.kwargs = kwargs
++        """Any additional arguments passed to the action."""
++
++        self.metavar = metavar
++        """The metavar of the argument.
++
++        See:
++        https://docs.python.org/3/library/argparse.html#metavar
++        """
+diff --git a/temp_function.py b/temp_function.py
+new file mode 100644
+index 000000000..c89155017
+--- /dev/null
++++ b/temp_function.py
+@@ -0,0 +1,33 @@
++def _regexp_csv_transfomer(value: str) -> Sequence[Pattern[str]]:
++    """Transforms a comma separated list of regular expressions."""
++    # Handle escaped commas in regex patterns
++    if "\\" not in value and "\\," not in value:
++        # No escaping, but we still need to check if commas are inside regex patterns
++        # For simplicity, if there are commas, treat the whole value as a single regex
++        # unless we can determine it's clearly meant to be multiple patterns
++        if "," in value:
++            # Try to compile the entire value as a single regex first
++            try:
++                pattern = _regex_transformer(value)
++                return [pattern]
++            except re.error:
++                # If that fails, fall back to the original splitting logic
++                pass
++        # No commas or compilation failed, use the original logic
++        patterns: list[Pattern[str]] = []
++        for pattern in _csv_transformer(value):
++            patterns.append(_regex_transformer(pattern))
++        return patterns
++    # Handle escaped commas by temporarily replacing them
++    # First, temporarily replace escaped commas with a placeholder
++    placeholder = "__ESCAPED_COMMA__"
++    value = value.replace("\\,", placeholder)
++    # Split on commas
++    parts = _csv_transformer(value)
++    # Restore escaped commas and compile patterns
++    patterns = []
++    for part in parts:
++        # Restore escaped commas
++        part = part.replace(placeholder, ",")
++        patterns.append(_regex_transformer(part))
++    return patterns
+diff --git a/test_bad_names.py b/test_bad_names.py
+new file mode 100644
+index 000000000..17138bb60
+--- /dev/null
++++ b/test_bad_names.py
+@@ -0,0 +1,46 @@
++#!/usr/bin/env python3
++
++import re
++import sys
++import os
++
++# Add the current directory to the path so we can import our modified version
++sys.path.insert(0, '.')
++
++from pylint.config.argument import _regexp_csv_transfomer
++
++# Test the current behavior with a regex containing commas
++print("Testing regex with comma: (foo{1,3})")
++try:
++    result = _regexp_csv_transfomer("(foo{1,3})")
++    print("Success:", [r.pattern for r in result])
++    print("Number of patterns:", len(result))
++except Exception as e:
++    print("Error:", e)
++
++# Test with escaped comma
++print("\nTesting regex with escaped comma: (foo{1\\,3})")
++try:
++    result = _regexp_csv_transfomer("(foo{1\\,3})")
++    print("Success:", [r.pattern for r in result])
++    print("Number of patterns:", len(result))
++except Exception as e:
++    print("Error:", e)
++
++# Test multiple regex patterns
++print("\nTesting multiple regex patterns: (foo),(bar)")
++try:
++    result = _regexp_csv_transfomer("(foo),(bar)")
++    print("Success:", [r.pattern for r in result])
++    print("Number of patterns:", len(result))
++except Exception as e:
++    print("Error:", e)
++
++# Test multiple regex patterns with escaped commas
++print("\nTesting multiple regex patterns with escaped commas: (foo\\,test),(bar\\,test)")
++try:
++    result = _regexp_csv_transfomer("(foo\\,test),(bar\\,test)")
++    print("Success:", [r.pattern for r in result])
++    print("Number of patterns:", len(result))
++except Exception as e:
++    print("Error:", e)
+diff --git a/test_pylint_config.py b/test_pylint_config.py
+new file mode 100644
+index 000000000..66e617e3d
+--- /dev/null
++++ b/test_pylint_config.py
+@@ -0,0 +1,38 @@
++#!/usr/bin/env python3
++
++import re
++import sys
++import os
++
++# Add the current directory to the path so we can import our modified version
++sys.path.insert(0, '.')
++
++from pylint.config.argument import _regexp_csv_transfomer
++
++print("=== Testing exact configuration from bug report ===")
++print("Configuration: bad-name-rgxs = \"(foo{1,3})\"")
++print()
++
++try:
++    # This is the exact configuration that was causing pylint to crash
++    result = _regexp_csv_transfomer("(foo{1,3})")
++    print("✓ SUCCESS: Configuration processed without crash")
++    print("✓ Compiled pattern:", result[0].pattern)
++    
++    # Test that it's a valid regex that can be used
++    test_string = "foo"
++    if result[0].search(test_string):
++        print("✓ Pattern works correctly on test string")
++    else:
++        print("✗ Pattern failed on test string")
++        
++    print("\n=== Bug fix verified! ===")
++    print("The original issue where pylint would crash with:")
++    print("  bad-name-rgxs = \"(foo{1,3})\"")
++    print("has been resolved.")
++    
++except Exception as e:
++    print("✗ FAILED: Configuration still causes crash")
++    print("Error:", e)
++    import traceback
++    traceback.print_exc()

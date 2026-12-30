@@ -1,0 +1,163 @@
+diff --git a/test_coarsen_fix.py b/test_coarsen_fix.py
+new file mode 100644
+index 00000000..d364992f
+--- /dev/null
++++ b/test_coarsen_fix.py
+@@ -0,0 +1,22 @@
++import numpy as np
++import xarray as xr
++
++# Reproduce the issue from the PR description
++da = xr.DataArray(np.arange(24), dims=["time"])
++da = da.assign_coords(day=365 * da)
++ds = da.to_dataset(name="T")
++
++print("Original dataset:")
++print(ds)
++print()
++
++result = ds.coarsen(time=12).construct(time=("year", "month"))
++print("After coarsen.construct:")
++print(result)
++print()
++
++# Check if 'day' is still a coordinate
++if 'day' in result.coords:
++    print("SUCCESS: 'day' is still a coordinate")
++else:
++    print("FAILURE: 'day' is no longer a coordinate")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 00000000..3056f560
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,40 @@
++import numpy as np
++import xarray as xr
++
++# Test 1: Original issue - non-dimensional coordinate should be preserved
++print("Test 1: Non-dimensional coordinate preservation")
++da = xr.DataArray(np.arange(24), dims=["time"])
++da = da.assign_coords(day=365 * da)
++ds = da.to_dataset(name="T")
++
++result = ds.coarsen(time=12).construct(time=("year", "month"))
++if 'day' in result.coords:
++    print("PASS: Non-dimensional coordinate 'day' preserved")
++else:
++    print("FAIL: Non-dimensional coordinate 'day' not preserved")
++
++# Test 2: Dimensional coordinate should also be preserved
++print("\nTest 2: Dimensional coordinate preservation")
++da = xr.DataArray(np.arange(24), dims=["time"])
++da = da.assign_coords(time=np.arange(24))
++ds = da.to_dataset(name="T")
++
++result = ds.coarsen(time=12).construct(time=("year", "month"))
++if 'time' in result.coords:
++    print("PASS: Dimensional coordinate 'time' preserved")
++else:
++    print("FAIL: Dimensional coordinate 'time' not preserved")
++
++# Test 3: Multiple coordinates (avoiding dimension name conflicts)
++print("\nTest 3: Multiple coordinates")
++da = xr.DataArray(np.arange(24), dims=["time"])
++da = da.assign_coords(day=365 * da, season=da // 6)  # Using // instead of % to avoid naming conflicts
++ds = da.to_dataset(name="T")
++
++result = ds.coarsen(time=12).construct(time=("year", "month"))
++if 'day' in result.coords and 'season' in result.coords:
++    print("PASS: All non-dimensional coordinates preserved")
++else:
++    print("FAIL: Not all non-dimensional coordinates preserved")
++
++print("\nTest completed.")
+diff --git a/test_dataarray.py b/test_dataarray.py
+new file mode 100644
+index 00000000..84eba9b3
+--- /dev/null
++++ b/test_dataarray.py
+@@ -0,0 +1,22 @@
++import numpy as np
++import xarray as xr
++
++# Test with DataArray
++print("Testing with DataArray:")
++da = xr.DataArray(np.arange(24), dims=["time"])
++da = da.assign_coords(day=365 * da)
++
++print("Original DataArray:")
++print(da)
++print()
++
++result = da.coarsen(time=12).construct(time=("year", "month"))
++print("After coarsen.construct:")
++print(result)
++print()
++
++# Check if 'day' is still a coordinate
++if 'day' in result.coords:
++    print("SUCCESS: 'day' is still a coordinate in DataArray")
++else:
++    print("FAILURE: 'day' is no longer a coordinate in DataArray")
+diff --git a/test_non_dimensional_coords.py b/test_non_dimensional_coords.py
+new file mode 100644
+index 00000000..4b9e57f9
+--- /dev/null
++++ b/test_non_dimensional_coords.py
+@@ -0,0 +1,42 @@
++import numpy as np
++import xarray as xr
++from xarray import Dataset, DataArray
++
++def test_coarsen_construct_non_dimensional_coords():
++    """Test that non-dimensional coordinates are preserved in coarsen.construct"""
++    # Create dataset with non-dimensional coordinate
++    da = DataArray(np.arange(24), dims=["time"])
++    da = da.assign_coords(day=365 * da)
++    ds = da.to_dataset(name="T")
++    
++    # Apply coarsen.construct
++    result = ds.coarsen(time=12).construct(time=("year", "month"))
++    
++    # Check that 'day' is still a coordinate
++    assert 'day' in result.coords
++    assert 'day' not in result.data_vars
++    
++    # Check that the data is correct
++    expected_day = ds.day.data.reshape((2, 12))
++    np.testing.assert_array_equal(result.coords['day'].data, expected_day)
++
++def test_coarsen_construct_multiple_non_dimensional_coords():
++    """Test that multiple non-dimensional coordinates are preserved"""
++    # Create dataset with multiple non-dimensional coordinates
++    da = DataArray(np.arange(24), dims=["time"])
++    da = da.assign_coords(day=365 * da, season=da // 6)
++    ds = da.to_dataset(name="T")
++    
++    # Apply coarsen.construct
++    result = ds.coarsen(time=12).construct(time=("year", "month"))
++    
++    # Check that both coordinates are preserved
++    assert 'day' in result.coords
++    assert 'season' in result.coords
++    assert 'day' not in result.data_vars
++    assert 'season' not in result.data_vars
++
++if __name__ == "__main__":
++    test_coarsen_construct_non_dimensional_coords()
++    test_coarsen_construct_multiple_non_dimensional_coords()
++    print("All tests passed!")
+diff --git a/xarray/core/rolling.py b/xarray/core/rolling.py
+index c194ec08..42d81388 100644
+--- a/xarray/core/rolling.py
++++ b/xarray/core/rolling.py
+@@ -973,7 +973,7 @@ class Coarsen(CoarsenArithmetic, Generic[T_Xarray]):
+             else:
+                 reshaped[key] = var
+ 
+-        should_be_coords = set(window_dim) & set(self.obj.coords)
++        should_be_coords = set(self.obj.coords)
+         result = reshaped.set_coords(should_be_coords)
+         if isinstance(self.obj, DataArray):
+             return self.obj._from_temp_dataset(result)

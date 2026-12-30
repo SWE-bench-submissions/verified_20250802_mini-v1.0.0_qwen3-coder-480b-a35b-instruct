@@ -1,0 +1,179 @@
+diff --git a/django/forms/widgets.py b/django/forms/widgets.py
+index 842b73e95c..f4bc74b7cd 100644
+--- a/django/forms/widgets.py
++++ b/django/forms/widgets.py
+@@ -1157,7 +1157,7 @@ class SelectDateWidget(Widget):
+             input_format = formats.sanitize_strftime_format(input_format)
+             try:
+                 date_value = datetime.date(int(y), int(m), int(d))
+-            except ValueError:
++            except (ValueError, OverflowError):
+                 # Return pseudo-ISO dates with zeros for any unselected values,
+                 # e.g. '2017-0-23'.
+                 return "%s-%s-%s" % (y or 0, m or 0, d or 0)
+diff --git a/test_missing_values.py b/test_missing_values.py
+new file mode 100644
+index 0000000000..e4ec745c12
+--- /dev/null
++++ b/test_missing_values.py
+@@ -0,0 +1,49 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Minimal Django settings
++settings.configure(
++    DEBUG=True,
++    USE_TZ=True,
++    SECRET_KEY='test-secret-key',
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++)
++
++django.setup()
++
++# Test the fix
++from django import forms
++from django.forms import SelectDateWidget
++from django.http import QueryDict
++
++class ReproForm(forms.Form):
++    my_date = forms.DateField(widget=SelectDateWidget())
++
++def test_missing_values():
++    # Test with missing values (should return None)
++    data = QueryDict('my_date_day=&my_date_month=&my_date_year=')
++    form = ReproForm(data)
++    
++    # This should return None for empty values
++    try:
++        is_valid = form.is_valid()
++        print("Form validation completed successfully")
++        print(f"Form is valid: {is_valid}")
++        if is_valid:
++            print(f"Cleaned data: {form.cleaned_data}")
++        else:
++            print(f"Form errors: {form.errors}")
++        return True
++    except Exception as e:
++        print(f"Error occurred: {e}")
++        return False
++
++if __name__ == "__main__":
++    success = test_missing_values()
++    sys.exit(0 if success else 1)
+diff --git a/test_normal_date.py b/test_normal_date.py
+new file mode 100644
+index 0000000000..899882ae76
+--- /dev/null
++++ b/test_normal_date.py
+@@ -0,0 +1,49 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Minimal Django settings
++settings.configure(
++    DEBUG=True,
++    USE_TZ=True,
++    SECRET_KEY='test-secret-key',
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++)
++
++django.setup()
++
++# Test the fix
++from django import forms
++from django.forms import SelectDateWidget
++from django.http import QueryDict
++
++class ReproForm(forms.Form):
++    my_date = forms.DateField(widget=SelectDateWidget())
++
++def test_normal_date():
++    # Test with normal valid date
++    data = QueryDict('my_date_day=15&my_date_month=6&my_date_year=2023')
++    form = ReproForm(data)
++    
++    # This should work normally
++    try:
++        is_valid = form.is_valid()
++        print("Form validation completed successfully")
++        print(f"Form is valid: {is_valid}")
++        if is_valid:
++            print(f"Cleaned data: {form.cleaned_data}")
++        else:
++            print(f"Form errors: {form.errors}")
++        return is_valid
++    except Exception as e:
++        print(f"Error occurred: {e}")
++        return False
++
++if __name__ == "__main__":
++    success = test_normal_date()
++    sys.exit(0 if success else 1)
+diff --git a/test_overflow_fix.py b/test_overflow_fix.py
+new file mode 100644
+index 0000000000..9b79ef8665
+--- /dev/null
++++ b/test_overflow_fix.py
+@@ -0,0 +1,50 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Minimal Django settings
++settings.configure(
++    DEBUG=True,
++    USE_TZ=True,
++    SECRET_KEY='test-secret-key',
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++)
++
++django.setup()
++
++# Test the fix
++from django import forms
++from django.forms import SelectDateWidget
++from django.http import QueryDict
++
++class ReproForm(forms.Form):
++    my_date = forms.DateField(widget=SelectDateWidget())
++
++def test_overflow_fix():
++    # Test with the problematic data that caused OverflowError
++    data = QueryDict('my_date_day=1&my_date_month=1&my_date_year=1234567821345678')
++    form = ReproForm(data)
++    
++    # This should not raise an OverflowError
++    try:
++        is_valid = form.is_valid()
++        print("Form validation completed without OverflowError")
++        print(f"Form is valid: {is_valid}")
++        if not is_valid:
++            print(f"Form errors: {form.errors}")
++        return True
++    except OverflowError as e:
++        print(f"OverflowError still occurs: {e}")
++        return False
++    except Exception as e:
++        print(f"Other error occurred: {e}")
++        return False
++
++if __name__ == "__main__":
++    success = test_overflow_fix()
++    sys.exit(0 if success else 1)

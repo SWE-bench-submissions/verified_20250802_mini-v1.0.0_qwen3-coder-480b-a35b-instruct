@@ -1,0 +1,297 @@
+diff --git a/django/db/models/sql/query.py b/django/db/models/sql/query.py
+index 33cc636b22..5036335bec 100644
+--- a/django/db/models/sql/query.py
++++ b/django/db/models/sql/query.py
+@@ -748,7 +748,7 @@ class Query(BaseExpression):
+                     cur_model = source.related_model
+                 else:
+                     cur_model = source.remote_field.model
+-                opts = cur_model._meta
++                opts = cur_model._meta.concrete_model._meta
+                 # Even if we're "just passing through" this model, we must add
+                 # both the current model's pk and the related reference field
+                 # (if it's not a reverse relation) to the things we select.
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..59c0da6f01
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,94 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.core.management import execute_from_command_line
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define models as described in the issue
++from django.db import models
++
++class CustomModel(models.Model):
++    name = models.CharField(max_length=16)
++    description = models.TextField(blank=True)
++    
++    class Meta:
++        app_label = 'test'
++
++class ProxyCustomModel(CustomModel):
++    class Meta:
++        proxy = True
++        app_label = 'test'
++
++class AnotherModel(models.Model):
++    custom = models.ForeignKey(
++        ProxyCustomModel,
++        on_delete=models.SET_NULL,
++        null=True,
++        blank=True,
++    )
++    title = models.CharField(max_length=32)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.core.management.color import no_style
++from django.db import connection
++
++def create_tables():
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(CustomModel)
++        schema_editor.create_model(AnotherModel)
++
++if __name__ == "__main__":
++    create_tables()
++    
++    # Create test data
++    custom_obj1 = CustomModel.objects.create(name="Test Name 1", description="Description 1")
++    custom_obj2 = CustomModel.objects.create(name="Test Name 2", description="Description 2")
++    another_obj1 = AnotherModel.objects.create(custom=custom_obj1, title="Title 1")
++    another_obj2 = AnotherModel.objects.create(custom=custom_obj2, title="Title 2")
++    another_obj3 = AnotherModel.objects.create(custom=None, title="Title 3")
++    
++    # Test various queries that should work after our fix
++    tests = [
++        # Original problematic query
++        lambda: list(AnotherModel.objects.select_related("custom").only("custom__name").all()),
++        
++        # Additional queries to ensure we didn't break anything
++        lambda: list(AnotherModel.objects.select_related("custom").only("title").all()),
++        lambda: list(AnotherModel.objects.select_related("custom").only("custom__name", "title").all()),
++        lambda: list(AnotherModel.objects.select_related("custom").all()),
++        lambda: list(AnotherModel.objects.only("title").all()),
++    ]
++    
++    for i, test in enumerate(tests):
++        try:
++            result = test()
++            print(f"SUCCESS: Test {i+1} executed without error, found {len(result)} objects")
++        except Exception as e:
++            print(f"ERROR: Test {i+1} failed with {type(e).__name__}: {e}")
++            sys.exit(1)
++    
++    print("All tests passed!")
+diff --git a/test_final.py b/test_final.py
+new file mode 100644
+index 0000000000..1cb1f7680a
+--- /dev/null
++++ b/test_final.py
+@@ -0,0 +1,94 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.core.management import execute_from_command_line
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define models as described in the issue
++from django.db import models
++
++class CustomModel(models.Model):
++    name = models.CharField(max_length=16)
++    description = models.TextField(blank=True)
++    
++    class Meta:
++        app_label = 'test'
++
++class ProxyCustomModel(CustomModel):
++    class Meta:
++        proxy = True
++        app_label = 'test'
++
++class AnotherModel(models.Model):
++    custom = models.ForeignKey(
++        ProxyCustomModel,
++        on_delete=models.SET_NULL,
++        null=True,
++        blank=True,
++    )
++    title = models.CharField(max_length=32)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.core.management.color import no_style
++from django.db import connection
++
++def create_tables():
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(CustomModel)
++        schema_editor.create_model(AnotherModel)
++
++if __name__ == "__main__":
++    create_tables()
++    
++    # Create test data
++    custom_obj1 = CustomModel.objects.create(name="Test Name 1", description="Description 1")
++    custom_obj2 = CustomModel.objects.create(name="Test Name 2", description="Description 2")
++    another_obj1 = AnotherModel.objects.create(custom=custom_obj1, title="Title 1")
++    another_obj2 = AnotherModel.objects.create(custom=custom_obj2, title="Title 2")
++    another_obj3 = AnotherModel.objects.create(custom=None, title="Title 3")
++    
++    # Test various queries that should work after our fix
++    tests = [
++        # Original problematic query - this is the main test
++        lambda: list(AnotherModel.objects.select_related("custom").only("custom__name").all()),
++        
++        # Additional queries to ensure we didn't break anything
++        lambda: list(AnotherModel.objects.select_related("custom").only("custom__name", "custom__description").all()),
++        lambda: list(AnotherModel.objects.select_related("custom").defer("title").all()),
++        lambda: list(AnotherModel.objects.select_related("custom").all()),
++        lambda: list(AnotherModel.objects.all()),
++    ]
++    
++    for i, test in enumerate(tests):
++        try:
++            result = test()
++            print(f"SUCCESS: Test {i+1} executed without error, found {len(result)} objects")
++        except Exception as e:
++            print(f"ERROR: Test {i+1} failed with {type(e).__name__}: {e}")
++            sys.exit(1)
++    
++    print("All tests passed!")
+diff --git a/test_proxy_model_fix.py b/test_proxy_model_fix.py
+new file mode 100644
+index 0000000000..bff93e9e97
+--- /dev/null
++++ b/test_proxy_model_fix.py
+@@ -0,0 +1,78 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.core.management import execute_from_command_line
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define models as described in the issue
++from django.db import models
++
++class CustomModel(models.Model):
++    name = models.CharField(max_length=16)
++    
++    class Meta:
++        app_label = 'test'
++
++class ProxyCustomModel(CustomModel):
++    class Meta:
++        proxy = True
++        app_label = 'test'
++
++class AnotherModel(models.Model):
++    custom = models.ForeignKey(
++        ProxyCustomModel,
++        on_delete=models.SET_NULL,
++        null=True,
++        blank=True,
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.core.management.color import no_style
++from django.db import connection
++
++def create_tables():
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(CustomModel)
++        schema_editor.create_model(AnotherModel)
++
++if __name__ == "__main__":
++    create_tables()
++    
++    # Create test data
++    custom_obj = CustomModel.objects.create(name="Test Name")
++    another_obj = AnotherModel.objects.create(custom=custom_obj)
++    
++    # Test the problematic query
++    try:
++        objs = list(AnotherModel.objects.select_related("custom").only("custom__name").all())
++        print("SUCCESS: Query executed without error")
++        print(f"Found {len(objs)} objects")
++        if objs:
++            print(f"First object custom name: {objs[0].custom.name}")
++    except Exception as e:
++        print(f"ERROR: {type(e).__name__}: {e}")
++        sys.exit(1)

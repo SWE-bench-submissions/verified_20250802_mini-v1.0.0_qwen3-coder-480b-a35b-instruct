@@ -1,0 +1,203 @@
+diff --git a/django/utils/http.py b/django/utils/http.py
+index 572cfb4347..283e4f06f7 100644
+--- a/django/utils/http.py
++++ b/django/utils/http.py
+@@ -176,10 +176,11 @@ def parse_http_date(date):
+     try:
+         year = int(m.group('year'))
+         if year < 100:
+-            if year < 70:
+-                year += 2000
+-            else:
+-                year += 1900
++            current_year = datetime.datetime.utcnow().year
++            current_century = current_year // 100 * 100
++            year += current_century
++            if year - current_year > 50:
++                year -= 100
+         month = MONTHS.index(m.group('mon').lower()) + 1
+         day = int(m.group('day'))
+         hour = int(m.group('hour'))
+diff --git a/test_parse_http_date.py b/test_parse_http_date.py
+new file mode 100644
+index 0000000000..dee0ad1c68
+--- /dev/null
++++ b/test_parse_http_date.py
+@@ -0,0 +1,38 @@
++import sys
++import os
++sys.path.insert(0, os.path.abspath('.'))
++
++from django.utils.http import parse_http_date
++import datetime
++
++# Get current year for reference
++current_year = datetime.datetime.utcnow().year
++print(f"Current year: {current_year}")
++
++# Test cases for two-digit years
++test_cases = [
++    # (date_string, description)
++    ("Sunday, 06-Nov-94 08:49:37 GMT", "Should be 1994 (29 years ago)"),
++    ("Sunday, 06-Nov-01 08:49:37 GMT", "Should be 2001 (24 years ago)"),
++    ("Sunday, 06-Nov-70 08:49:37 GMT", "Should be 1970 or 2070 depending on interpretation"),
++    ("Sunday, 06-Nov-69 08:49:37 GMT", "Should be 1969 or 2069 depending on interpretation"),
++    ("Sunday, 06-Nov-20 08:49:37 GMT", "Should be 2020 (5 years ago)"),
++    ("Sunday, 06-Nov-25 08:49:37 GMT", "Should be 2025 (current year)"),
++    ("Sunday, 06-Nov-26 08:49:37 GMT", "Should be 2026 (1 year in future)"),
++]
++
++print("\nTesting parse_http_date with two-digit years:")
++print("=" * 60)
++
++for date_string, description in test_cases:
++    try:
++        result = parse_http_date(date_string)
++        actual_year = datetime.datetime.utcfromtimestamp(result).year
++        future_diff = actual_year - current_year
++        print(f"Input:    {date_string}")
++        print(f"Result:   Year {actual_year} ({'+' if future_diff >= 0 else ''}{future_diff} years from now)")
++        print(f"Expected: {description}")
++        print("-" * 60)
++    except Exception as e:
++        print(f"ERROR: {date_string} -> {e}")
++        print("-" * 60)
+diff --git a/test_parse_http_date_rfc.py b/test_parse_http_date_rfc.py
+new file mode 100644
+index 0000000000..12a51eff47
+--- /dev/null
++++ b/test_parse_http_date_rfc.py
+@@ -0,0 +1,74 @@
++import sys
++import os
++sys.path.insert(0, os.path.abspath('.'))
++
++from django.utils.http import parse_http_date
++import datetime
++
++# Get current year for reference
++current_year = datetime.datetime.utcnow().year
++print(f"Current year: {current_year}")
++
++# Test cases for RFC 7231 compliant two-digit year parsing
++test_cases = [
++    # Cases that should be in the future (but not more than 50 years)
++    ("Sunday, 06-Nov-69 08:49:37 GMT", f"Should be 2069 (less than 50 years in future)"),
++    ("Sunday, 06-Nov-70 08:49:37 GMT", f"Should be 2070 (less than 50 years in future)"),
++    ("Sunday, 06-Nov-99 08:49:37 GMT", f"Should be 2099 (less than 50 years in future)"),
++    
++    # Cases that should be mapped to the past (more than 50 years in future)
++    # For this we need a year that would be more than 50 years in future
++    # In 2025, we'd need a two-digit year that would map to > 2075 (2025+50)
++    # That would be "76" -> 2076 (+51 years) which should become 1976
++]
++
++# Test the cases that should be in the future but not exceed 50 years
++future_cases = [
++    ("Sunday, 06-Nov-69 08:49:37 GMT", 2069),
++    ("Sunday, 06-Nov-70 08:49:37 GMT", 2070),
++    ("Sunday, 06-Nov-25 08:49:37 GMT", 2025),  # Current year
++]
++
++print("\nTesting RFC 7231 compliant two-digit year parsing:")
++print("=" * 70)
++
++for date_string, expected_year in future_cases:
++    try:
++        result = parse_http_date(date_string)
++        actual_year = datetime.datetime.utcfromtimestamp(result).year
++        future_diff = actual_year - current_year
++        status = "PASS" if actual_year == expected_year else "FAIL"
++        print(f"{status}: {date_string}")
++        print(f"      Expected: {expected_year}")
++        print(f"      Actual:   {actual_year} ({'+' if future_diff >= 0 else ''}{future_diff} years from now)")
++        print()
++    except Exception as e:
++        print(f"ERROR: {date_string} -> {e}")
++        print()
++
++# Test case that should be mapped to past (more than 50 years in future)
++# We need to construct a case where the two-digit year would be more than 50 years in future
++# In 2025, that would be a year > 2075, so two-digit years 76-99 would qualify
++# But 76-99 in 2025 would be 2076-2099, which is 51-74 years in future
++# So they should be mapped to 1976-1999
++
++edge_cases = [
++    ("Sunday, 06-Nov-76 08:49:37 GMT", 1976),  # Would be 2076 (+51 years) -> should be 1976
++]
++
++print("Testing edge cases (more than 50 years in future -> map to past):")
++print("=" * 70)
++
++for date_string, expected_year in edge_cases:
++    try:
++        result = parse_http_date(date_string)
++        actual_year = datetime.datetime.utcfromtimestamp(result).year
++        future_diff = actual_year - current_year
++        status = "PASS" if actual_year == expected_year else "FAIL"
++        print(f"{status}: {date_string}")
++        print(f"      Expected: {expected_year}")
++        print(f"      Actual:   {actual_year} ({'+' if future_diff >= 0 else ''}{future_diff} years from now)")
++        print()
++    except Exception as e:
++        print(f"ERROR: {date_string} -> {e}")
++        print()
+diff --git a/test_rfc7231_compliance.py b/test_rfc7231_compliance.py
+new file mode 100644
+index 0000000000..bab9cc6d3f
+--- /dev/null
++++ b/test_rfc7231_compliance.py
+@@ -0,0 +1,53 @@
++import os
++import sys
++sys.path.insert(0, os.path.abspath('.'))
++
++from django.utils.http import parse_http_date
++import datetime
++import unittest
++
++class RFC7231ComplianceTests(unittest.TestCase):
++    def test_two_digit_year_compliance(self):
++        """Test RFC 7231 compliance for two-digit year parsing."""
++        current_year = datetime.datetime.utcnow().year
++        
++        # Test years that should remain in the current century (less than 50 years in future)
++        # Using examples that should work regardless of current year
++        if current_year < 2050:  # Test case valid until 2050
++            # 25 years in the future should stay in current century
++            future_year = (current_year + 25) % 100
++            if future_year < 10:
++                year_str = f"0{future_year}"
++            else:
++                year_str = str(future_year)
++            
++            date_str = f"Sunday, 06-Nov-{year_str} 08:49:37 GMT"
++            result = parse_http_date(date_str)
++            actual_year = datetime.datetime.utcfromtimestamp(result).year
++            # Should be in current century
++            expected_century = current_year // 100 * 100
++            expected_year = expected_century + int(year_str)
++            self.assertEqual(actual_year, expected_year)
++        
++        # Test edge case: year that would be more than 50 years in future
++        # should be mapped to previous century
++        if current_year > 1950:  # Need to be past 1950 for this to work
++            # Calculate a two-digit year that would be > 50 years in future
++            years_ahead = 51  # More than 50
++            future_year = current_year + years_ahead
++            two_digit_year = future_year % 100
++            if two_digit_year < 10:
++                year_str = f"0{two_digit_year}"
++            else:
++                year_str = str(two_digit_year)
++            
++            date_str = f"Sunday, 06-Nov-{year_str} 08:49:37 GMT"
++            result = parse_http_date(date_str)
++            actual_year = datetime.datetime.utcfromtimestamp(result).year
++            
++            # Should be mapped to previous century (most recent past year with same last two digits)
++            expected_year = (current_year // 100 - 1) * 100 + two_digit_year
++            self.assertEqual(actual_year, expected_year)
++
++if __name__ == '__main__':
++    unittest.main()

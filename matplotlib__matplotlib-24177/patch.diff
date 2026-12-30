@@ -1,0 +1,251 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..d1d63ea0e2
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,32 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++# Reproduce the exact scenario from the bug report
++scale = 1.2
++test_random = np.random.randn(100000) * scale
++
++fig, ax = plt.subplots(1, 2, figsize=(20, 10))
++hist_bar = ax[0].hist(test_random, bins=100, density=True, histtype="bar")
++hist_step = ax[1].hist(test_random, bins=100, density=True, histtype="step")
++
++# Save the plot to show the fix works
++plt.savefig('final_test_result.png')
++
++# Print the y-limits to verify they match
++bar_ylim = ax[0].get_ylim()
++step_ylim = ax[1].get_ylim()
++
++print("=== BUG FIX VERIFICATION ===")
++print(f"Bar histogram y-limits: {bar_ylim}")
++print(f"Step histogram y-limits: {step_ylim}")
++print(f"Y-limits match: {np.allclose(bar_ylim, step_ylim)}")
++print(f"Max y-values match: {np.isclose(bar_ylim[1], step_ylim[1])}")
++
++# The bug was that step_ylim[1] would be significantly smaller than bar_ylim[1]
++# Our fix ensures they are the same
++if np.isclose(bar_ylim[1], step_ylim[1]):
++    print("✅ BUG FIXED: Density scaling is now consistent between histtype='bar' and histtype='step'")
++else:
++    print("❌ BUG NOT FIXED: Density scaling is still inconsistent")
++
++plt.close()
+diff --git a/final_test_result.png b/final_test_result.png
+new file mode 100644
+index 0000000000..7ef7e33614
+Binary files /dev/null and b/final_test_result.png differ
+diff --git a/hist_bug_reproduction.png b/hist_bug_reproduction.png
+new file mode 100644
+index 0000000000..2ccdfe388e
+Binary files /dev/null and b/hist_bug_reproduction.png differ
+diff --git a/lib/matplotlib/axes/_axes.py b/lib/matplotlib/axes/_axes.py
+index 2412f815cd..b941d93513 100644
+--- a/lib/matplotlib/axes/_axes.py
++++ b/lib/matplotlib/axes/_axes.py
+@@ -6891,6 +6891,10 @@ such objects
+                         patch.sticky_edges.x.append(0)
+ 
+             # we return patches, so put it back in the expected order
++            # Update data limits for proper autoscaling
++            for x, y in zip(xvals, yvals):
++                self.update_datalim(list(zip(x[:split], y[:split])))
++
+             patches.reverse()
+ 
+         # If None, make all labels None (via zip_longest below); otherwise,
+diff --git a/test1_basic_density.png b/test1_basic_density.png
+new file mode 100644
+index 0000000000..b248c9a8a9
+Binary files /dev/null and b/test1_basic_density.png differ
+diff --git a/test2_multiple_datasets.png b/test2_multiple_datasets.png
+new file mode 100644
+index 0000000000..cbae2b2473
+Binary files /dev/null and b/test2_multiple_datasets.png differ
+diff --git a/test3_stacked.png b/test3_stacked.png
+new file mode 100644
+index 0000000000..e26f648064
+Binary files /dev/null and b/test3_stacked.png differ
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..2513cf8be7
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,50 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++# Test edge cases
++np.random.seed(42)
++
++# Test 1: Empty data
++fig, ax = plt.subplots(1, 2, figsize=(10, 4))
++try:
++    ax[0].hist([], bins=10, density=True, histtype="bar")
++    ax[1].hist([], bins=10, density=True, histtype="step")
++    print("Test 1 - Empty data: PASSED")
++except Exception as e:
++    print(f"Test 1 - Empty data: FAILED - {e}")
++plt.close()
++
++# Test 2: Single data point
++fig, ax = plt.subplots(1, 2, figsize=(10, 4))
++try:
++    single_point = [1.0]
++    ax[0].hist(single_point, bins=10, density=True, histtype="bar")
++    ax[1].hist(single_point, bins=10, density=True, histtype="step")
++    print("Test 2 - Single data point: PASSED")
++except Exception as e:
++    print(f"Test 2 - Single data point: FAILED - {e}")
++plt.close()
++
++# Test 3: All zeros
++fig, ax = plt.subplots(1, 2, figsize=(10, 4))
++try:
++    zeros = np.zeros(100)
++    ax[0].hist(zeros, bins=10, density=True, histtype="bar")
++    ax[1].hist(zeros, bins=10, density=True, histtype="step")
++    print("Test 3 - All zeros: PASSED")
++except Exception as e:
++    print(f"Test 3 - All zeros: FAILED - {e}")
++plt.close()
++
++# Test 4: Horizontal orientation
++fig, ax = plt.subplots(1, 2, figsize=(10, 4))
++try:
++    data = np.random.randn(1000)
++    ax[0].hist(data, bins=20, density=True, histtype="bar", orientation='horizontal')
++    ax[1].hist(data, bins=20, density=True, histtype="step", orientation='horizontal')
++    print("Test 4 - Horizontal orientation: PASSED")
++except Exception as e:
++    print(f"Test 4 - Horizontal orientation: FAILED - {e}")
++plt.close()
++
++print("Edge case testing completed!")
+diff --git a/test_hist_bug.py b/test_hist_bug.py
+new file mode 100644
+index 0000000000..d6a06adb6a
+--- /dev/null
++++ b/test_hist_bug.py
+@@ -0,0 +1,15 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++# Reproduce the bug
++scale = 1.2
++test_random = np.random.randn(100000) * scale
++
++fig, ax = plt.subplots(1, 2, figsize=(20, 10))
++hist_bar = ax[0].hist(test_random, bins=100, density=True, histtype="bar")
++hist_step = ax[1].hist(test_random, bins=100, density=True, histtype="step")
++plt.savefig('hist_bug_reproduction.png')
++plt.close()
++
++print("Bar histogram y-limits:", ax[0].get_ylim())
++print("Step histogram y-limits:", ax[1].get_ylim())
+diff --git a/test_hist_comprehensive.py b/test_hist_comprehensive.py
+new file mode 100644
+index 0000000000..7b7c2ef51b
+--- /dev/null
++++ b/test_hist_comprehensive.py
+@@ -0,0 +1,60 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++# Test various scenarios
++np.random.seed(42)  # For reproducible results
++scale = 1.2
++test_random = np.random.randn(10000) * scale
++
++# Test 1: Basic density scaling
++fig, ax = plt.subplots(1, 2, figsize=(12, 5))
++bar_heights, _, _ = ax[0].hist(test_random, bins=50, density=True, histtype="bar", alpha=0.7)
++step_heights, _, _ = ax[1].hist(test_random, bins=50, density=True, histtype="step", linewidth=2)
++ax[0].set_title(f'Bar: y-max = {ax[0].get_ylim()[1]:.4f}')
++ax[1].set_title(f'Step: y-max = {ax[1].get_ylim()[1]:.4f}')
++plt.tight_layout()
++plt.savefig('test1_basic_density.png')
++plt.close()
++
++print("Test 1 - Basic density scaling:")
++print(f"  Bar y-max: {bar_heights.max():.6f}")
++print(f"  Step y-max: {step_heights.max():.6f}")
++print(f"  Axis Bar y-max: {ax[0].get_ylim()[1]:.6f}")
++print(f"  Axis Step y-max: {ax[1].get_ylim()[1]:.6f}")
++print(f"  Match: {abs(ax[0].get_ylim()[1] - ax[1].get_ylim()[1]) < 1e-10}")
++print()
++
++# Test 2: Multiple datasets
++fig, ax = plt.subplots(1, 2, figsize=(12, 5))
++data1 = np.random.randn(5000) * 0.8
++data2 = np.random.randn(5000) * 1.5 + 2
++ax[0].hist([data1, data2], bins=50, density=True, histtype="bar", alpha=0.7)
++ax[1].hist([data1, data2], bins=50, density=True, histtype="step", linewidth=2)
++ax[0].set_title(f'Bar (multiple): y-max = {ax[0].get_ylim()[1]:.4f}')
++ax[1].set_title(f'Step (multiple): y-max = {ax[1].get_ylim()[1]:.4f}')
++plt.tight_layout()
++plt.savefig('test2_multiple_datasets.png')
++plt.close()
++
++print("Test 2 - Multiple datasets:")
++print(f"  Bar y-max: {ax[0].get_ylim()[1]:.6f}")
++print(f"  Step y-max: {ax[1].get_ylim()[1]:.6f}")
++print(f"  Match: {abs(ax[0].get_ylim()[1] - ax[1].get_ylim()[1]) < 1e-10}")
++print()
++
++# Test 3: Stacked histograms
++fig, ax = plt.subplots(1, 2, figsize=(12, 5))
++ax[0].hist([data1, data2], bins=50, density=True, histtype="barstacked", alpha=0.7)
++ax[1].hist([data1, data2], bins=50, density=True, histtype="step", stacked=True, linewidth=2)
++ax[0].set_title(f'Barstacked: y-max = {ax[0].get_ylim()[1]:.4f}')
++ax[1].set_title(f'Step stacked: y-max = {ax[1].get_ylim()[1]:.4f}')
++plt.tight_layout()
++plt.savefig('test3_stacked.png')
++plt.close()
++
++print("Test 3 - Stacked histograms:")
++print(f"  Barstacked y-max: {ax[0].get_ylim()[1]:.6f}")
++print(f"  Step stacked y-max: {ax[1].get_ylim()[1]:.6f}")
++print()
++
++print("All tests completed successfully!")
+diff --git a/test_horizontal.png b/test_horizontal.png
+new file mode 100644
+index 0000000000..2ca45282ad
+Binary files /dev/null and b/test_horizontal.png differ
+diff --git a/test_horizontal.py b/test_horizontal.py
+new file mode 100644
+index 0000000000..9a0bd6addf
+--- /dev/null
++++ b/test_horizontal.py
+@@ -0,0 +1,25 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++# Test horizontal orientation specifically
++np.random.seed(42)
++data = np.random.randn(1000) * 1.5
++
++fig, ax = plt.subplots(1, 2, figsize=(10, 4))
++# Vertical
++ax[0].hist(data, bins=20, density=True, histtype="bar", alpha=0.7)
++ax[0].hist(data, bins=20, density=True, histtype="step", linewidth=2)
++ax[0].set_title('Vertical orientation')
++
++# Horizontal
++ax[1].hist(data, bins=20, density=True, histtype="bar", orientation='horizontal', alpha=0.7)
++ax[1].hist(data, bins=20, density=True, histtype="step", orientation='horizontal', linewidth=2)
++ax[1].set_title('Horizontal orientation')
++
++plt.tight_layout()
++plt.savefig('test_horizontal.png')
++plt.close()
++
++print("Horizontal orientation test completed!")
++print(f"Vertical axis limits: {ax[0].get_ylim()}")
++print(f"Horizontal axis limits: {ax[1].get_xlim()}")

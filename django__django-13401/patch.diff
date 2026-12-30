@@ -1,0 +1,400 @@
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index 28374272f4..18c679d091 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -516,17 +516,17 @@ class Field(RegisterLookupMixin):
+     def __eq__(self, other):
+         # Needed for @total_ordering
+         if isinstance(other, Field):
+-            return self.creation_counter == other.creation_counter
++            return (self.creation_counter == other.creation_counter and
++                    getattr(self, "model", None) == getattr(other, "model", None))
+         return NotImplemented
+-
+     def __lt__(self, other):
+         # This is needed because bisect does not take a comparison function.
+         if isinstance(other, Field):
+-            return self.creation_counter < other.creation_counter
+-        return NotImplemented
+-
++            if self.creation_counter != other.creation_counter:
++                return self.creation_counter < other.creation_counter
++            return id(getattr(self, "model", None)) < id(getattr(other, "model", None))
+     def __hash__(self):
+-        return hash(self.creation_counter)
++        return hash((self.creation_counter, getattr(self, "model", None)))
+ 
+     def __deepcopy__(self, memodict):
+         # We don't have to deepcopy very much here, since most things are not
+diff --git a/edge_case_test.py b/edge_case_test.py
+new file mode 100644
+index 0000000000..504dca852b
+--- /dev/null
++++ b/edge_case_test.py
+@@ -0,0 +1,90 @@
++#!/usr/bin/env python
++import sys
++import os
++sys.path.insert(0, '.')
++
++# Import the Field class directly
++from django.db.models.fields import Field
++
++# Create a simple test
++class MockModel:
++    def __init__(self, name):
++        self.name = name
++    def __repr__(self):
++        return f"MockModel({self.name})"
++    def __lt__(self, other):
++        return id(self) < id(other)
++
++class MockField(Field):
++    def __init__(self, model=None):
++        super().__init__()
++        self.model = model
++    def __str__(self):
++        return f"MockField(model={self.model})"
++
++# Test edge cases
++if __name__ == "__main__":
++    # Test with None model
++    field1 = MockField(None)
++    field2 = MockField(None)
++    field1.creation_counter = 1
++    field2.creation_counter = 1
++    
++    print("Testing None models:")
++    print("Are they equal?", field1 == field2)
++    print("Hash of field1:", hash(field1))
++    print("Hash of field2:", hash(field2))
++    
++    if field1 == field2:
++        print("SUCCESS: Fields with None models are equal!")
++    else:
++        print("ERROR: Fields with None models are not equal!")
++        sys.exit(1)
++        
++    # Test with one None model and one with model
++    model = MockModel("Test")
++    field3 = MockField(model)
++    field4 = MockField(None)
++    field3.creation_counter = 1
++    field4.creation_counter = 1
++    
++    print("\nTesting one None model and one with model:")
++    print("Are they equal?", field3 == field4)
++    
++    if field3 == field4:
++        print("ERROR: Fields with different model values are equal!")
++        sys.exit(1)
++    else:
++        print("SUCCESS: Fields with different model values are not equal!")
++        
++    # Test ordering
++    print("\nTesting ordering:")
++    field5 = MockField(model)
++    field6 = MockField(model)
++    field5.creation_counter = 1
++    field6.creation_counter = 2
++    
++    print("field5 < field6?", field5 < field6)
++    if field5 < field6:
++        print("SUCCESS: Fields ordered by creation_counter!")
++    else:
++        print("ERROR: Fields not ordered correctly!")
++        sys.exit(1)
++        
++    # Test same creation_counter, different models
++    model1 = MockModel("Model1")
++    model2 = MockModel("Model2")
++    field7 = MockField(model1)
++    field8 = MockField(model2)
++    field7.creation_counter = 1
++    field8.creation_counter = 1
++    
++    print("\nTesting same creation_counter, different models:")
++    print("field7 < field8?", field7 < field8)
++    print("field8 < field7?", field8 < field7)
++    # One should be true and one false
++    if (field7 < field8) != (field8 < field7):
++        print("SUCCESS: Fields with same creation_counter ordered by model!")
++    else:
++        print("ERROR: Fields with same creation_counter not ordered correctly!")
++        sys.exit(1)
+diff --git a/field_equality_test.py b/field_equality_test.py
+new file mode 100644
+index 0000000000..e72a8f4cad
+--- /dev/null
++++ b/field_equality_test.py
+@@ -0,0 +1,69 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.db import models
++from django.conf import settings
++from django.apps import apps
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++        SECRET_KEY='fake-key-for-testing',
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ]
++    )
++
++django.setup()
++
++# Define the test models as described in the PR
++class A(models.Model):
++    class Meta:
++        abstract = True
++    myfield = models.IntegerField()
++
++class B(A):
++    class Meta:
++        app_label = 'test'
++
++class C(A):
++    class Meta:
++        app_label = 'test'
++
++# Test the fix
++if __name__ == "__main__":
++    field_b = B._meta.get_field('myfield')
++    field_c = C._meta.get_field('myfield')
++    
++    print("Field from B:", field_b)
++    print("Field from C:", field_c)
++    print("Are they equal?", field_b == field_c)
++    print("Length of set with both fields:", len({field_b, field_c}))
++    print("Hash of field from B:", hash(field_b))
++    print("Hash of field from C:", hash(field_c))
++    
++    # They should NOT be equal
++    if field_b == field_c:
++        print("ERROR: Fields are still comparing equal!")
++        sys.exit(1)
++    else:
++        print("SUCCESS: Fields from different models are not equal!")
++        
++    # The set should contain both fields
++    if len({field_b, field_c}) == 2:
++        print("SUCCESS: Set contains both fields!")
++    else:
++        print("ERROR: Set deduplicated fields incorrectly!")
++        sys.exit(1)
++        
++    print("All tests passed!")
+diff --git a/same_model_test.py b/same_model_test.py
+new file mode 100644
+index 0000000000..471b2277ac
+--- /dev/null
++++ b/same_model_test.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.db import models
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++        SECRET_KEY='fake-key-for-testing',
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ]
++    )
++
++django.setup()
++
++# Define test models
++class Model1(models.Model):
++    field1 = models.IntegerField()
++    class Meta:
++        app_label = 'test'
++
++class Model2(models.Model):
++    field1 = models.IntegerField()
++    class Meta:
++        app_label = 'test'
++
++# Test the fix
++if __name__ == "__main__":
++    # Get fields
++    field1_m1 = Model1._meta.get_field('field1')
++    field2_m1 = Model1._meta.get_field('field1')  # Same field from same model
++    field1_m2 = Model2._meta.get_field('field1')  # Same field name from different model
++    
++    print("Field1 from Model1:", field1_m1)
++    print("Field2 from Model1:", field2_m1)
++    print("Field1 from Model2:", field1_m2)
++    
++    print("Same field from same model equal?", field1_m1 == field2_m1)
++    print("Same field from different models equal?", field1_m1 == field1_m2)
++    
++    # Fields from the same model should be equal
++    if field1_m1 == field2_m1:
++        print("SUCCESS: Same field from same model are equal!")
++    else:
++        print("ERROR: Same field from same model are not equal!")
++        sys.exit(1)
++        
++    # Fields from different models should not be equal
++    if field1_m1 != field1_m2:
++        print("SUCCESS: Same field from different models are not equal!")
++    else:
++        print("ERROR: Same field from different models are equal!")
++        sys.exit(1)
++        
++    print("All tests passed!")
+diff --git a/simple_field_test.py b/simple_field_test.py
+new file mode 100644
+index 0000000000..48cd603855
+--- /dev/null
++++ b/simple_field_test.py
+@@ -0,0 +1,66 @@
++#!/usr/bin/env python
++import sys
++import os
++sys.path.insert(0, '.')
++
++# Import the Field class directly
++from django.db.models.fields import Field
++
++# Create a simple test
++class MockModel:
++    def __init__(self, name):
++        self.name = name
++    def __repr__(self):
++        return f"MockModel({self.name})"
++    def __lt__(self, other):
++        return id(self) < id(other)
++
++class MockField(Field):
++    def __init__(self, model=None):
++        super().__init__()
++        self.model = model
++    def __str__(self):
++        return f"MockField(model={self.model})"
++
++# Test the fix
++if __name__ == "__main__":
++    model_b = MockModel("B")
++    model_c = MockModel("C")
++    
++    field_b = MockField(model_b)
++    field_c = MockField(model_c)
++    
++    # Set creation counters to be the same to simulate the original issue
++    field_b.creation_counter = 1
++    field_c.creation_counter = 1
++    
++    print("Field from model B:", field_b)
++    print("Field from model C:", field_c)
++    print("Are they equal?", field_b == field_c)
++    print("Length of set with both fields:", len({field_b, field_c}))
++    print("Hash of field from B:", hash(field_b))
++    print("Hash of field from C:", hash(field_c))
++    
++    # They should NOT be equal with our fix
++    if field_b == field_c:
++        print("ERROR: Fields are still comparing equal!")
++        sys.exit(1)
++    else:
++        print("SUCCESS: Fields from different models are not equal!")
++        
++    # The set should contain both fields
++    if len({field_b, field_c}) == 2:
++        print("SUCCESS: Set contains both fields!")
++    else:
++        print("ERROR: Set deduplicated fields incorrectly!")
++        sys.exit(1)
++        
++    # Test with same model
++    field_b2 = MockField(model_b)
++    field_b2.creation_counter = 1
++    
++    if field_b == field_b2:
++        print("SUCCESS: Fields from same model are equal!")
++    else:
++        print("ERROR: Fields from same model are not equal!")
++        sys.exit(1)
+diff --git a/test_field_equality.py b/test_field_equality.py
+new file mode 100644
+index 0000000000..b322dee576
+--- /dev/null
++++ b/test_field_equality.py
+@@ -0,0 +1,50 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.db import models
++
++# Add current directory to Python path
++sys.path.insert(0, '.')
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'django.conf.global_settings')
++django.setup()
++
++# Define the test models as described in the PR
++class A(models.Model):
++    class Meta:
++        abstract = True
++    myfield = models.IntegerField()
++
++class B(A):
++    pass
++
++class C(A):
++    pass
++
++# Test the fix
++if __name__ == "__main__":
++    field_b = B._meta.get_field('myfield')
++    field_c = C._meta.get_field('myfield')
++    
++    print("Field from B:", field_b)
++    print("Field from C:", field_c)
++    print("Are they equal?", field_b == field_c)
++    print("Length of set with both fields:", len({field_b, field_c}))
++    print("Hash of field from B:", hash(field_b))
++    print("Hash of field from C:", hash(field_c))
++    
++    # They should NOT be equal
++    if field_b == field_c:
++        print("ERROR: Fields are still comparing equal!")
++        sys.exit(1)
++    else:
++        print("SUCCESS: Fields from different models are not equal!")
++        
++    # The set should contain both fields
++    if len({field_b, field_c}) == 2:
++        print("SUCCESS: Set contains both fields!")
++    else:
++        print("ERROR: Set deduplicated fields incorrectly!")
++        sys.exit(1)

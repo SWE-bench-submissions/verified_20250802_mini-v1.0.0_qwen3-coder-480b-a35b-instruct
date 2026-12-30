@@ -1,0 +1,252 @@
+diff --git a/django/contrib/auth/backends.py b/django/contrib/auth/backends.py
+index f4b1722757..24fcb7ded8 100644
+--- a/django/contrib/auth/backends.py
++++ b/django/contrib/auth/backends.py
+@@ -37,6 +37,8 @@ class ModelBackend(BaseBackend):
+     """
+ 
+     def authenticate(self, request, username=None, password=None, **kwargs):
++        if username is None or password is None:
++            return
+         if username is None:
+             username = kwargs.get(UserModel.USERNAME_FIELD)
+         try:
+diff --git a/test_auth_fix.py b/test_auth_fix.py
+new file mode 100644
+index 0000000000..6afdd60c70
+--- /dev/null
++++ b/test_auth_fix.py
+@@ -0,0 +1,49 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.contrib.auth.backends import ModelBackend
++from django.contrib.auth.models import User
++
++def test_model_backend_authenticate():
++    backend = ModelBackend()
++    
++    # Test with None username
++    result = backend.authenticate(None, username=None, password='test')
++    print(f"authenticate(None, username=None, password='test') = {result}")
++    assert result is None, "Should return None when username is None"
++    
++    # Test with None password
++    result = backend.authenticate(None, username='test', password=None)
++    print(f"authenticate(None, username='test', password=None) = {result}")
++    assert result is None, "Should return None when password is None"
++    
++    # Test with both None
++    result = backend.authenticate(None, username=None, password=None)
++    print(f"authenticate(None, username=None, password=None) = {result}")
++    assert result is None, "Should return None when both username and password are None"
++    
++    print("All tests passed!")
++
++if __name__ == "__main__":
++    test_model_backend_authenticate()
+diff --git a/test_auth_fix_comprehensive.py b/test_auth_fix_comprehensive.py
+new file mode 100644
+index 0000000000..b3bfec478b
+--- /dev/null
++++ b/test_auth_fix_comprehensive.py
+@@ -0,0 +1,63 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.contrib.auth.backends import ModelBackend
++from django.contrib.auth.models import User
++
++def test_model_backend_authenticate_comprehensive():
++    backend = ModelBackend()
++    
++    # Create a test user
++    user = User.objects.create_user(username='testuser', password='testpass')
++    
++    # Test normal authentication with correct credentials
++    result = backend.authenticate(None, username='testuser', password='testpass')
++    print(f"authenticate with correct credentials = {result}")
++    assert result is not None, "Should return user when credentials are correct"
++    assert result.username == 'testuser', "Should return the correct user"
++    
++    # Test normal authentication with incorrect password
++    result = backend.authenticate(None, username='testuser', password='wrongpass')
++    print(f"authenticate with incorrect password = {result}")
++    assert result is None, "Should return None when password is incorrect"
++    
++    # Test normal authentication with non-existent user
++    result = backend.authenticate(None, username='nonexistent', password='testpass')
++    print(f"authenticate with non-existent user = {result}")
++    assert result is None, "Should return None when user doesn't exist"
++    
++    # Test with None username
++    result = backend.authenticate(None, username=None, password='testpass')
++    print(f"authenticate with None username = {result}")
++    assert result is None, "Should return None when username is None"
++    
++    # Test with None password
++    result = backend.authenticate(None, username='testuser', password=None)
++    print(f"authenticate with None password = {result}")
++    assert result is None, "Should return None when password is None"
++    
++    print("All comprehensive tests passed!")
++
++if __name__ == "__main__":
++    test_model_backend_authenticate_comprehensive()
+diff --git a/test_auth_fix_simple.py b/test_auth_fix_simple.py
+new file mode 100644
+index 0000000000..c1baa7812d
+--- /dev/null
++++ b/test_auth_fix_simple.py
+@@ -0,0 +1,48 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.contrib.auth.backends import ModelBackend
++
++def test_model_backend_authenticate_simple():
++    backend = ModelBackend()
++    
++    # Test with None username - this should not make a database query
++    result = backend.authenticate(None, username=None, password='test')
++    print(f"authenticate(None, username=None, password='test') = {result}")
++    assert result is None, "Should return None when username is None"
++    
++    # Test with None password - this should not make a database query
++    result = backend.authenticate(None, username='test', password=None)
++    print(f"authenticate(None, username='test', password=None) = {result}")
++    assert result is None, "Should return None when password is None"
++    
++    # Test with both None - this should not make a database query
++    result = backend.authenticate(None, username=None, password=None)
++    print(f"authenticate(None, username=None, password=None) = {result}")
++    assert result is None, "Should return None when both username and password are None"
++    
++    print("All simple tests passed!")
++
++if __name__ == "__main__":
++    test_model_backend_authenticate_simple()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..00b80a1a7b
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,55 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.contrib.auth.backends import ModelBackend
++from django.contrib.auth import get_user_model
++
++def test_edge_cases():
++    backend = ModelBackend()
++    UserModel = get_user_model()
++    
++    # Test case 1: username is None, password is not None
++    result = backend.authenticate(None, username=None, password='test')
++    print(f"Test 1 - username=None, password='test': {result}")
++    assert result is None
++    
++    # Test case 2: username is not None, password is None
++    result = backend.authenticate(None, username='test', password=None)
++    print(f"Test 2 - username='test', password=None: {result}")
++    assert result is None
++    
++    # Test case 3: both are None
++    result = backend.authenticate(None, username=None, password=None)
++    print(f"Test 3 - username=None, password=None: {result}")
++    assert result is None
++    
++    # Test case 4: username from kwargs when username param is None
++    result = backend.authenticate(None, username=None, password='test', email='test@example.com')
++    print(f"Test 4 - username=None, password='test', email='test@example.com': {result}")
++    assert result is None  # Should still return None because username resolves to None
++    
++    print("All edge case tests passed!")
++
++if __name__ == "__main__":
++    test_edge_cases()

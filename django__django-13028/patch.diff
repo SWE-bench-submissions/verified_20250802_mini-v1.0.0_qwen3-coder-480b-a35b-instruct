@@ -1,0 +1,115 @@
+diff --git a/django/db/models/sql/query.py b/django/db/models/sql/query.py
+index ce18098fd2..529fdd04ef 100644
+--- a/django/db/models/sql/query.py
++++ b/django/db/models/sql/query.py
+@@ -1124,7 +1124,10 @@ class Query(BaseExpression):
+ 
+     def check_filterable(self, expression):
+         """Raise an error if expression cannot be used in a WHERE clause."""
+-        if not getattr(expression, 'filterable', True):
++                        # Check if filterable is explicitly set as a class attribute to indicate
++        # filterability, rather than being a field value from a model instance
++        filterable_attr = getattr(type(expression), 'filterable', None)
++        if filterable_attr is not None and not filterable_attr:
+             raise NotSupportedError(
+                 expression.__class__.__name__ + ' is disallowed in the filter '
+                 'clause.'
+diff --git a/test_app/models.py b/test_app/models.py
+new file mode 100644
+index 0000000000..220eccfb98
+--- /dev/null
++++ b/test_app/models.py
+@@ -0,0 +1,18 @@
++from django.db import models
++from django.utils import timezone
++
++class ProductMetaDataType(models.Model):
++    label = models.CharField(max_length=255, unique=True, blank=False, null=False)
++    filterable = models.BooleanField(default=False)
++    
++    class Meta:
++        app_label = "test_app"
++
++class ProductMetaData(models.Model):
++    value = models.TextField(null=False, blank=False)
++    metadata_type = models.ForeignKey(
++        ProductMetaDataType, null=False, blank=False, on_delete=models.CASCADE
++    )
++    
++    class Meta:
++        app_label = "test_app"
+diff --git a/test_script.py b/test_script.py
+new file mode 100644
+index 0000000000..d6ef864df3
+--- /dev/null
++++ b/test_script.py
+@@ -0,0 +1,69 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'test_app',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Create tables
++from django.db import connection
++from test_app.models import ProductMetaDataType, ProductMetaData
++from django.db.utils import NotSupportedError
++from django.db.models.sql.query import Query
++from django.db.models import F, Value
++from django.db.models.functions import Upper
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ProductMetaDataType)
++    schema_editor.create_model(ProductMetaData)
++
++print("=== Testing with actual Django expressions ===")
++
++# Create test data
++metadata_type = ProductMetaDataType.objects.create(label="test", filterable=False)
++product_metadata = ProductMetaData.objects.create(value="test_value", metadata_type=metadata_type)
++
++# Test 1: Normal filtering should work
++try:
++    query = ProductMetaData.objects.filter(metadata_type=metadata_type)
++    print("PASS: Normal filtering with model instance")
++except Exception as e:
++    print("FAIL: Normal filtering -", type(e).__name__, str(e))
++
++# Test 2: F expressions should work
++try:
++    query = ProductMetaData.objects.filter(value=F('value'))
++    print("PASS: Filtering with F expression")
++except Exception as e:
++    print("FAIL: Filtering with F expression -", type(e).__name__, str(e))
++
++# Test 3: Value expressions should work
++try:
++    query = ProductMetaData.objects.filter(value=Value("test_value"))
++    print("PASS: Filtering with Value expression")
++except Exception as e:
++    print("FAIL: Filtering with Value expression -", type(e).__name__, str(e))
++
++# Test 4: Function expressions should work
++try:
++    query = ProductMetaData.objects.filter(value__icontains="test")
++    print("PASS: Filtering with function expression")
++except Exception as e:
++    print("FAIL: Filtering with function expression -", type(e).__name__, str(e))
++
++print("\n=== Django expression tests completed ===")

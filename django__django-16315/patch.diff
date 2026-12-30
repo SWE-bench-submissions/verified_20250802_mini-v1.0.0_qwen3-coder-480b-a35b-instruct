@@ -1,0 +1,53 @@
+diff --git a/django/db/backends/postgresql/operations.py b/django/db/backends/postgresql/operations.py
+index 62273fc43c..e62053051a 100644
+--- a/django/db/backends/postgresql/operations.py
++++ b/django/db/backends/postgresql/operations.py
+@@ -357,8 +357,8 @@ class DatabaseOperations(BaseDatabaseOperations):
+                 ", ".join(map(self.quote_name, unique_fields)),
+                 ", ".join(
+                     [
+-                        f"{field} = EXCLUDED.{field}"
+-                        for field in map(self.quote_name, update_fields)
++                        f"{self.quote_name(field)} = EXCLUDED.{self.quote_name(field)}"
++                        for field in update_fields
+                     ]
+                 ),
+             )
+diff --git a/django/db/models/sql/compiler.py b/django/db/models/sql/compiler.py
+index 0562a71dd1..14b942f16e 100644
+--- a/django/db/models/sql/compiler.py
++++ b/django/db/models/sql/compiler.py
+@@ -1722,11 +1722,31 @@ class SQLInsertCompiler(SQLCompiler):
+ 
+         placeholder_rows, param_rows = self.assemble_as_sql(fields, value_rows)
+ 
++        # Convert field names to column names for ON CONFLICT clause
++        opts = self.query.get_meta()
++        unique_columns = []
++        for field_name in self.query.unique_fields:
++            try:
++                field = opts.get_field(field_name)
++                unique_columns.append(field.column)
++            except:
++                # If field not found, use the field name as column name
++                unique_columns.append(field_name)
++        
++        update_columns = []
++        for field_name in self.query.update_fields:
++            try:
++                field = opts.get_field(field_name)
++                update_columns.append(field.column)
++            except:
++                # If field not found, use the field name as column name
++                update_columns.append(field_name)
++        
+         on_conflict_suffix_sql = self.connection.ops.on_conflict_suffix_sql(
+             fields,
+             self.query.on_conflict,
+-            self.query.update_fields,
+-            self.query.unique_fields,
++            update_columns,
++            unique_columns,
+         )
+         if (
+             self.returning_fields

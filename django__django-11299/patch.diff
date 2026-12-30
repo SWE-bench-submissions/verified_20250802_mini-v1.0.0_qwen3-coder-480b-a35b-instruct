@@ -1,0 +1,328 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..301582c3da
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,99 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import Q
++from django.db.models.constraints import CheckConstraint
++from django.db.backends.sqlite3.schema import DatabaseSchemaEditor
++
++def test_constraint_sql_generation():
++    """Test that CheckConstraint generates correct SQL with simple column names"""
++    
++    # Test case 1: Simple constraint (no nesting)
++    constraint1 = CheckConstraint(
++        check=Q(age__gte=0),
++        name='age_positive'
++    )
++    
++    class TestModel1(models.Model):
++        age = models.IntegerField()
++        
++        class Meta:
++            app_label = 'test'
++    
++    with DatabaseSchemaEditor(connection) as schema_editor:
++        sql1 = constraint1._get_check_sql(TestModel1, schema_editor)
++        print("Test 1 - Simple constraint SQL:", sql1)
++        assert 'testmodel1' not in sql1.lower(), "Simple constraint should not contain table name"
++        
++    # Test case 2: OR combination (the original issue)
++    constraint2 = CheckConstraint(
++        check=Q(flag__exact=True, field_1__isnull=False) | Q(flag__exact=False),
++        name='field_1_has_value_if_flag_set'
++    )
++    
++    class TestModel2(models.Model):
++        field_1 = models.IntegerField(blank=True, null=True)
++        flag = models.BooleanField(blank=False, null=False)
++        
++        class Meta:
++            app_label = 'test'
++    
++    with DatabaseSchemaEditor(connection) as schema_editor:
++        sql2 = constraint2._get_check_sql(TestModel2, schema_editor)
++        print("Test 2 - OR combination SQL:", sql2)
++        assert 'testmodel2' not in sql2.lower(), "OR combination should not contain table name"
++        
++    # Test case 3: Complex nested Q objects
++    constraint3 = CheckConstraint(
++        check=(Q(field_c=True, field_a__isnull=False) & Q(field_b__gt=0)) | 
++              (Q(field_d=False) & Q(field_a__isnull=True)),
++        name='complex_constraint'
++    )
++    
++    class TestModel3(models.Model):
++        field_a = models.IntegerField(blank=True, null=True)
++        field_b = models.IntegerField(blank=True, null=True)
++        field_c = models.BooleanField(blank=False, null=False)
++        field_d = models.BooleanField(blank=False, null=False)
++        
++        class Meta:
++            app_label = 'test'
++    
++    with DatabaseSchemaEditor(connection) as schema_editor:
++        sql3 = constraint3._get_check_sql(TestModel3, schema_editor)
++        print("Test 3 - Complex nested SQL:", sql3)
++        assert 'testmodel3' not in sql3.lower(), "Complex nested should not contain table name"
++        
++    print("All tests passed!")
++    return True
++
++if __name__ == '__main__':
++    try:
++        test_constraint_sql_generation()
++        sys.exit(0)
++    except Exception as e:
++        print(f"Test failed with error: {e}")
++        sys.exit(1)
+diff --git a/django/db/models/sql/query.py b/django/db/models/sql/query.py
+index b99f03cd88..ba8fd98be0 100644
+--- a/django/db/models/sql/query.py
++++ b/django/db/models/sql/query.py
+@@ -1338,7 +1338,7 @@ class Query(BaseExpression):
+             if isinstance(child, Node):
+                 child_clause, needed_inner = self._add_q(
+                     child, used_aliases, branch_negated,
+-                    current_negated, allow_joins, split_subq)
++                    current_negated, allow_joins, split_subq, simple_col=simple_col)
+                 joinpromoter.add_votes(needed_inner)
+             else:
+                 child_clause, needed_inner = self.build_filter(
+diff --git a/test_check_constraint.py b/test_check_constraint.py
+new file mode 100644
+index 0000000000..373d5c098f
+--- /dev/null
++++ b/test_check_constraint.py
+@@ -0,0 +1,63 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import Q
++from django.db.models.constraints import CheckConstraint
++from django.db.backends.sqlite3.schema import DatabaseSchemaEditor
++
++# Create a test model with the problematic constraint
++class TestConstraint(models.Model):
++    field_1 = models.IntegerField(blank=True, null=True)
++    flag = models.BooleanField(blank=False, null=False)
++    
++    class Meta:
++        app_label = 'test'
++        constraints = [
++            CheckConstraint(
++                check=Q(flag__exact=True, field_1__isnull=False) | Q(flag__exact=False),
++                name='field_1_has_value_if_flag_set'
++            ),
++        ]
++
++# Create a schema editor to test the SQL generation
++with DatabaseSchemaEditor(connection) as schema_editor:
++    # Create an instance of the constraint
++    constraint = CheckConstraint(
++        check=Q(flag__exact=True, field_1__isnull=False) | Q(flag__exact=False),
++        name='field_1_has_value_if_flag_set'
++    )
++    
++    # Generate the SQL for the constraint
++    check_sql = constraint._get_check_sql(TestConstraint, schema_editor)
++    print("Generated check SQL:", check_sql)
++    
++    # Check if the SQL contains fully qualified column names
++    if 'testconstraint' in check_sql.lower():
++        print("ERROR: SQL contains fully qualified column names")
++        sys.exit(1)
++    else:
++        print("SUCCESS: SQL uses simple column names")
++        sys.exit(0)
+diff --git a/test_complex_constraint.py b/test_complex_constraint.py
+new file mode 100644
+index 0000000000..5dfba6ae56
+--- /dev/null
++++ b/test_complex_constraint.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import Q
++from django.db.models.constraints import CheckConstraint
++from django.db.backends.sqlite3.schema import DatabaseSchemaEditor
++
++# Create a test model with a more complex constraint
++class ComplexConstraint(models.Model):
++    field_a = models.IntegerField(blank=True, null=True)
++    field_b = models.IntegerField(blank=True, null=True)
++    field_c = models.BooleanField(blank=False, null=False)
++    field_d = models.BooleanField(blank=False, null=False)
++    
++    class Meta:
++        app_label = 'test'
++        constraints = [
++            CheckConstraint(
++                check=(Q(field_c=True, field_a__isnull=False) & Q(field_b__gt=0)) | 
++                      (Q(field_d=False) & Q(field_a__isnull=True)),
++                name='complex_constraint'
++            ),
++        ]
++
++# Create a schema editor to test the SQL generation
++with DatabaseSchemaEditor(connection) as schema_editor:
++    # Create an instance of the constraint
++    constraint = CheckConstraint(
++        check=(Q(field_c=True, field_a__isnull=False) & Q(field_b__gt=0)) | 
++              (Q(field_d=False) & Q(field_a__isnull=True)),
++        name='complex_constraint'
++    )
++    
++    # Generate the SQL for the constraint
++    check_sql = constraint._get_check_sql(ComplexConstraint, schema_editor)
++    print("Generated check SQL:", check_sql)
++    
++    # Check if the SQL contains fully qualified column names
++    if 'complexconstraint' in check_sql.lower():
++        print("ERROR: SQL contains fully qualified column names")
++        sys.exit(1)
++    else:
++        print("SUCCESS: SQL uses simple column names")
++        sys.exit(0)
+diff --git a/test_simple_constraint.py b/test_simple_constraint.py
+new file mode 100644
+index 0000000000..25f35c7bc3
+--- /dev/null
++++ b/test_simple_constraint.py
+@@ -0,0 +1,62 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import Q
++from django.db.models.constraints import CheckConstraint
++from django.db.backends.sqlite3.schema import DatabaseSchemaEditor
++
++# Create a test model with a simple constraint
++class SimpleConstraint(models.Model):
++    age = models.IntegerField(blank=False, null=False)
++    
++    class Meta:
++        app_label = 'test'
++        constraints = [
++            CheckConstraint(
++                check=Q(age__gte=0),
++                name='age_positive'
++            ),
++        ]
++
++# Create a schema editor to test the SQL generation
++with DatabaseSchemaEditor(connection) as schema_editor:
++    # Create an instance of the constraint
++    constraint = CheckConstraint(
++        check=Q(age__gte=0),
++        name='age_positive'
++    )
++    
++    # Generate the SQL for the constraint
++    check_sql = constraint._get_check_sql(SimpleConstraint, schema_editor)
++    print("Generated check SQL:", check_sql)
++    
++    # Check if the SQL contains fully qualified column names
++    if 'simpleconstraint' in check_sql.lower():
++        print("ERROR: SQL contains fully qualified column names")
++        sys.exit(1)
++    else:
++        print("SUCCESS: SQL uses simple column names")
++        sys.exit(0)

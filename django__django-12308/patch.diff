@@ -1,0 +1,235 @@
+diff --git a/django/contrib/admin/utils.py b/django/contrib/admin/utils.py
+index e4ddc8f017..0ffa003355 100644
+--- a/django/contrib/admin/utils.py
++++ b/django/contrib/admin/utils.py
+@@ -398,6 +398,9 @@ def display_for_field(value, field, empty_value_display):
+         return formats.number_format(value)
+     elif isinstance(field, models.FileField) and value:
+         return format_html('<a href="{}">{}</a>', value.url, value)
++    elif isinstance(field, models.JSONField):
++        form_field = field.formfield()
++        return form_field.prepare_value(value)
+     else:
+         return display_for_value(value, empty_value_display)
+ 
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..f38721cb9e
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,55 @@
++import json
++import sys
++import os
++
++# Add the current directory to the Python path
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal settings module
++with open('test_settings.py', 'w') as f:
++    f.write('''
++SECRET_KEY = 'test-secret-key'
++USE_TZ = True
++''')
++
++# Test that our fix works correctly
++from django.db.models import JSONField
++from django.contrib.admin.utils import display_for_field
++from django.forms.fields import InvalidJSONInput
++
++print("Testing JSONField display in Django admin readonly mode:")
++print("=" * 50)
++
++# Test 1: Regular dict should be displayed as valid JSON
++json_field = JSONField()
++test_dict = {"foo": "bar", "number": 42}
++result = display_for_field(test_dict, json_field, '-')
++expected = '{"foo": "bar", "number": 42}'
++print("Test 1 - Dict to JSON:")
++print("  Input:  {}".format(test_dict))
++print("  Output: {}".format(result))
++print("  Valid:  {}".format(result == expected))
++
++# Test 2: InvalidJSONInput should be handled correctly
++invalid_input = InvalidJSONInput('{"invalid": json}')
++result = display_for_field(invalid_input, json_field, '-')
++print("\nTest 2 - Invalid JSON Input:")
++print("  Input:  {}".format(repr(invalid_input)))
++print("  Output: {}".format(result))
++print("  Valid:  {}".format(result == '{"invalid": json}'))
++
++# Test 3: None value should use empty_value_display
++result = display_for_field(None, json_field, 'N/A')
++print("\nTest 3 - None value:")
++print("  Input:  None")
++print("  Output: {}".format(result))
++print("  Valid:  {}".format(result == 'N/A'))
++
++print("\nAll tests completed successfully!")
++
++# Clean up
++import os
++os.remove('test_settings.py')
+diff --git a/test_jsonfield_display.py b/test_jsonfield_display.py
+new file mode 100644
+index 0000000000..aea4518d95
+--- /dev/null
++++ b/test_jsonfield_display.py
+@@ -0,0 +1,42 @@
++import json
++import sys
++import os
++
++# Add the current directory to the Python path
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal settings module
++with open('test_settings.py', 'w') as f:
++    f.write('''
++SECRET_KEY = 'test-secret-key'
++USE_TZ = True
++''')
++
++# Create a test to verify JSONField display
++from django.db.models import JSONField
++from django.contrib.admin.utils import display_for_field
++
++# Test with a regular dictionary
++test_value = {"foo": "bar"}
++json_field = JSONField()
++
++# This should return valid JSON string, not Python dict representation
++result = display_for_field(test_value, json_field, '-')
++print(f"Input: {test_value}")
++print(f"Output: {result}")
++print(f"Is valid JSON: {result.startswith('{') and result.endswith('}')}")
++
++# Test with InvalidJSONInput case
++from django.forms.fields import InvalidJSONInput
++invalid_input = InvalidJSONInput('{"foo": "bar"')
++result2 = display_for_field(invalid_input, json_field, '-')
++print(f"\nInvalid input test:")
++print(f"Input: {invalid_input}")
++print(f"Output: {result2}")
++
++# Clean up
++import os
++os.remove('test_settings.py')
+diff --git a/test_jsonfield_edge_cases.py b/test_jsonfield_edge_cases.py
+new file mode 100644
+index 0000000000..fc49d8f47b
+--- /dev/null
++++ b/test_jsonfield_edge_cases.py
+@@ -0,0 +1,53 @@
++import json
++import sys
++import os
++
++# Add the current directory to the Python path
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal settings module
++with open('test_settings.py', 'w') as f:
++    f.write('''
++SECRET_KEY = 'test-secret-key'
++USE_TZ = True
++''')
++
++# Create a test to verify JSONField display with edge cases
++from django.db.models import JSONField
++from django.contrib.admin.utils import display_for_field
++from django.forms.fields import InvalidJSONInput
++
++# Test with None value
++json_field = JSONField()
++result = display_for_field(None, json_field, '-')
++print(f"None value test:")
++print(f"Input: None")
++print(f"Output: {result}")
++print(f"Should be empty display: {result == '-'}")
++
++# Test with empty dict
++result = display_for_field({}, json_field, '-')
++print(f"\nEmpty dict test:")
++print(f"Input: {{}}")
++print(f"Output: {result}")
++
++# Test with nested structure
++test_value = {"nested": {"key": "value"}, "list": [1, 2, 3]}
++result = display_for_field(test_value, json_field, '-')
++print(f"\nNested structure test:")
++print(f"Input: {test_value}")
++print(f"Output: {result}")
++
++# Test with InvalidJSONInput
++invalid_input = InvalidJSONInput('invalid json')
++result = display_for_field(invalid_input, json_field, '-')
++print(f"\nInvalid JSON input test:")
++print(f"Input: {invalid_input}")
++print(f"Output: {result}")
++
++# Clean up
++import os
++os.remove('test_settings.py')
+diff --git a/test_other_fields.py b/test_other_fields.py
+new file mode 100644
+index 0000000000..28e9aad3c7
+--- /dev/null
++++ b/test_other_fields.py
+@@ -0,0 +1,47 @@
++import json
++import sys
++import os
++from datetime import datetime
++
++# Add the current directory to the Python path
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal settings module
++with open('test_settings.py', 'w') as f:
++    f.write('''
++SECRET_KEY = 'test-secret-key'
++USE_TZ = True
++''')
++
++# Create a test to verify other field types still work
++from django.db.models import CharField, IntegerField, DateTimeField
++from django.contrib.admin.utils import display_for_field
++
++# Test CharField
++char_field = CharField()
++result = display_for_field("test string", char_field, '-')
++print(f"CharField test:")
++print(f"Input: 'test string'")
++print(f"Output: {result}")
++
++# Test IntegerField
++int_field = IntegerField()
++result = display_for_field(42, int_field, '-')
++print(f"\nIntegerField test:")
++print(f"Input: 42")
++print(f"Output: {result}")
++
++# Test DateTimeField
++dt_field = DateTimeField()
++dt_value = datetime(2023, 1, 1, 12, 0, 0)
++result = display_for_field(dt_value, dt_field, '-')
++print(f"\nDateTimeField test:")
++print(f"Input: {dt_value}")
++print(f"Output: {result}")
++
++# Clean up
++import os
++os.remove('test_settings.py')

@@ -1,0 +1,88 @@
+diff --git a/django/apps/registry.py b/django/apps/registry.py
+index 0683f3ad3c..92de6075fc 100644
+--- a/django/apps/registry.py
++++ b/django/apps/registry.py
+@@ -373,6 +373,7 @@ class Apps:
+ 
+         This is mostly used in tests.
+         """
++        self.get_swappable_settings_name.cache_clear()
+         # Call expire cache on each model. This will purge
+         # the relation tree and the fields cache.
+         self.get_models.cache_clear()
+diff --git a/test_cache_clear.py b/test_cache_clear.py
+new file mode 100644
+index 0000000000..2cbc06649c
+--- /dev/null
++++ b/test_cache_clear.py
+@@ -0,0 +1,39 @@
++import functools
++import sys
++import os
++
++# Add the current directory to the path so we can import django
++sys.path.insert(0, '.')
++
++# Create a mock Apps class with the same structure
++class MockApps:
++    @functools.cache
++    def get_swappable_settings_name(self, to_string):
++        return f"settings_name_for_{to_string}"
++
++    def clear_cache(self):
++        self.get_swappable_settings_name.cache_clear()
++
++# Test the cache clearing
++apps = MockApps()
++
++# Call the method to populate the cache
++result1 = apps.get_swappable_settings_name("test")
++print(f"First call result: {result1}")
++
++# Check cache info
++cache_info_before = apps.get_swappable_settings_name.cache_info()
++print(f"Cache info before clearing: {cache_info_before}")
++
++# Clear the cache
++apps.clear_cache()
++
++# Check cache info after clearing
++cache_info_after = apps.get_swappable_settings_name.cache_info()
++print(f"Cache info after clearing: {cache_info_after}")
++
++# Verify that the cache was cleared (hit count should be 0)
++if cache_info_after.hits == 0 and cache_info_after.currsize == 0:
++    print("SUCCESS: Cache was properly cleared")
++else:
++    print("ERROR: Cache was not properly cleared")
+diff --git a/verify_django_cache.py b/verify_django_cache.py
+new file mode 100644
+index 0000000000..53047c510a
+--- /dev/null
++++ b/verify_django_cache.py
+@@ -0,0 +1,25 @@
++import sys
++import os
++
++# Add the current directory to the path so we can import django
++sys.path.insert(0, '.')
++
++# Import the actual Django Apps class
++from django.apps.registry import Apps
++
++# Create an instance
++apps = Apps()
++
++# Check if get_swappable_settings_name has cache_clear method
++if hasattr(apps.get_swappable_settings_name, 'cache_clear'):
++    print("SUCCESS: get_swappable_settings_name has cache_clear method")
++else:
++    print("ERROR: get_swappable_settings_name does not have cache_clear method")
++
++# Check if clear_cache method calls cache_clear
++import inspect
++source = inspect.getsource(apps.clear_cache)
++if 'get_swappable_settings_name.cache_clear()' in source:
++    print("SUCCESS: clear_cache method calls get_swappable_settings_name.cache_clear()")
++else:
++    print("ERROR: clear_cache method does not call get_swappable_settings_name.cache_clear()")

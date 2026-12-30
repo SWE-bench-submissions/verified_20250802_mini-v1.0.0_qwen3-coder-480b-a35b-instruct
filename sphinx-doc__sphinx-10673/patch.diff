@@ -1,0 +1,154 @@
+diff --git a/minimal_test.py b/minimal_test.py
+new file mode 100644
+index 000000000..26c16a2c2
+--- /dev/null
++++ b/minimal_test.py
+@@ -0,0 +1,37 @@
++#!/usr/bin/env python3
++
++import tempfile
++import os
++from sphinx.application import Sphinx
++from sphinx.util.docutils import docutils_namespace
++
++# Create a simple test case
++with tempfile.TemporaryDirectory() as tmpdir:
++    srcdir = os.path.join(tmpdir, 'source')
++    builddir = os.path.join(tmpdir, 'build')
++    os.makedirs(srcdir)
++    os.makedirs(builddir)
++    
++    # Create index.rst with toctree containing special documents
++    with open(os.path.join(srcdir, 'index.rst'), 'w') as f:
++        f.write('''Test Documentation
++==================
++
++.. toctree::
++   :maxdepth: 1
++
++   genindex
++   modindex
++   search
++''')
++    
++    # Create conf.py
++    with open(os.path.join(srcdir, 'conf.py'), 'w') as f:
++        f.write('project = "Test"\n')
++    
++    # Build with Sphinx
++    with docutils_namespace():
++        app = Sphinx(srcdir, srcdir, builddir, builddir, 'html')
++        app.build()
++        
++    print("Build completed")
+diff --git a/sphinx/directives/other.py b/sphinx/directives/other.py
+index 35e16e623..eb291b1b0 100644
+--- a/sphinx/directives/other.py
++++ b/sphinx/directives/other.py
+@@ -118,7 +118,7 @@ class TocTree(SphinxDirective):
+                 docname = docname_join(self.env.docname, docname)
+                 if url_re.match(ref) or ref == 'self':
+                     toctree['entries'].append((title, ref))
+-                elif docname not in self.env.found_docs:
++                elif docname not in self.env.found_docs and docname not in ["genindex", "py-modindex", "search", "modindex"]:
+                     if excluded(self.env.doc2path(docname, False)):
+                         message = __('toctree contains reference to excluded document %r')
+                         subtype = 'excluded'
+diff --git a/sphinx/environment/adapters/toctree.py b/sphinx/environment/adapters/toctree.py
+index 9678e3c7c..2a5756d6f 100644
+--- a/sphinx/environment/adapters/toctree.py
++++ b/sphinx/environment/adapters/toctree.py
+@@ -170,9 +170,12 @@ class TocTree:
+                     elif not included(self.env.doc2path(ref, False)):
+                         message = __('toctree contains reference to non-included document %r')
+                     else:
+-                        message = __('toctree contains reference to nonexisting document %r')
+-
+-                    logger.warning(message, ref, location=toctreenode)
++                        if ref in ["genindex", "py-modindex", "search", "modindex"]:
++                            message = None  # No warning for special documents
++                        else:
++                            message = __("toctree contains reference to nonexisting document %r")
++                    if message is not None:
++                        logger.warning(message, ref, location=toctreenode)
+                 else:
+                     # if titles_only is given, only keep the main title and
+                     # sub-toctrees
+diff --git a/test_toctree.py b/test_toctree.py
+new file mode 100644
+index 000000000..19b809272
+--- /dev/null
++++ b/test_toctree.py
+@@ -0,0 +1,59 @@
++#!/usr/bin/env python3
++
++# Test script to reproduce the toctree issue with special documents
++
++import tempfile
++import os
++import shutil
++from sphinx.application import Sphinx
++from sphinx.util.docutils import docutils_namespace
++
++def test_toctree_special_docs():
++    # Create a temporary directory for our test
++    with tempfile.TemporaryDirectory() as tmpdir:
++        # Create source and build directories
++        srcdir = os.path.join(tmpdir, 'source')
++        builddir = os.path.join(tmpdir, 'build')
++        os.makedirs(srcdir)
++        os.makedirs(builddir)
++        
++        # Create a simple index.rst with toctree referencing special documents
++        index_content = '''
++Test Documentation
++==================
++
++.. toctree::
++   :maxdepth: 1
++   :caption: Indices and tables
++
++   genindex
++   modindex
++   search
++
++Content
++-------
++
++Some content here.
++'''
++        
++        with open(os.path.join(srcdir, 'index.rst'), 'w') as f:
++            f.write(index_content)
++        
++        # Create a minimal conf.py
++        conf_content = '''
++project = 'Test'
++extensions = []
++'''
++        
++        with open(os.path.join(srcdir, 'conf.py'), 'w') as f:
++            f.write(conf_content)
++        
++        # Try to build with Sphinx
++        with docutils_namespace():
++            app = Sphinx(srcdir, srcdir, builddir, builddir, 'html')
++            app.build()
++            
++        print("Test completed successfully!")
++
++if __name__ == '__main__':
++    test_toctree_special_docs()
+diff --git a/tox.ini b/tox.ini
+index 7ca990b56..a0708b02c 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -30,7 +30,7 @@ setenv =
+     PYTHONWARNINGS = all
+     PYTEST_ADDOPTS = {env:PYTEST_ADDOPTS:} --color yes
+ commands=
+-    python -X dev -X warn_default_encoding -m pytest --durations 25 {posargs}
++    python -X dev -X warn_default_encoding -m pytest -rA --durations 25 {posargs}
+ 
+ [testenv:du-latest]
+ commands =

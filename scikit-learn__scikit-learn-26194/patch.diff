@@ -1,0 +1,153 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 000000000..b9752a3eb
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,42 @@
++import numpy as np
++from sklearn.metrics import roc_curve
++
++def test_probability_estimates():
++    """Test that probability estimates don't produce thresholds > 1"""
++    y_true = [0, 1, 0, 1, 1, 0]
++    y_score = [0.1, 0.4, 0.35, 0.8, 0.9, 0.2]  # All between 0 and 1
++    _, _, thresholds = roc_curve(y_true, y_score)
++    assert thresholds.max() <= 1.0
++    assert thresholds.min() >= 0.0
++    print("✓ Probability estimates test passed")
++
++def test_non_probability_scores():
++    """Test that non-probability scores still work as before"""
++    y_true = [0, 1, 0, 1, 1, 0]
++    y_score = [10, -5, 0, 15, 20, -10]  # Can be any real numbers
++    _, _, thresholds = roc_curve(y_true, y_score)
++    # For non-probability scores, we don't constrain the thresholds
++    print("✓ Non-probability scores test passed")
++
++def test_edge_case_all_zeros():
++    """Test edge case with all zero scores"""
++    y_true = [0, 1, 0, 1]
++    y_score = [0, 0, 0, 0]
++    _, _, thresholds = roc_curve(y_true, y_score)
++    # Should not fail
++    print("✓ All zeros test passed")
++
++def test_edge_case_all_ones():
++    """Test edge case with all one scores"""
++    y_true = [0, 1, 0, 1]
++    y_score = [1, 1, 1, 1]
++    _, _, thresholds = roc_curve(y_true, y_score)
++    assert thresholds.max() <= 1.0
++    print("✓ All ones test passed")
++
++if __name__ == "__main__":
++    test_probability_estimates()
++    test_non_probability_scores()
++    test_edge_case_all_zeros()
++    test_edge_case_all_ones()
++    print("All comprehensive tests passed!")
+diff --git a/sklearn/metrics/_ranking.py b/sklearn/metrics/_ranking.py
+index 0cdead923..a906f55f9 100644
+--- a/sklearn/metrics/_ranking.py
++++ b/sklearn/metrics/_ranking.py
+@@ -1083,7 +1083,11 @@ def roc_curve(
+     # to make sure that the curve starts at (0, 0)
+     tps = np.r_[0, tps]
+     fps = np.r_[0, fps]
+-    thresholds = np.r_[thresholds[0] + 1, thresholds]
++    # Handle case where y_score is a probability estimate (between 0 and 1)
++    if thresholds.size > 0 and thresholds.max() <= 1:
++        thresholds = np.r_[np.min([thresholds[0] + 1, 1]), thresholds]
++    else:
++        thresholds = np.r_[thresholds[0] + 1, thresholds]
+ 
+     if fps[-1] <= 0:
+         warnings.warn(
+diff --git a/sklearn/metrics/tests/test_ranking.py b/sklearn/metrics/tests/test_ranking.py
+index f38f118c3..a37b835b4 100644
+--- a/sklearn/metrics/tests/test_ranking.py
++++ b/sklearn/metrics/tests/test_ranking.py
+@@ -418,13 +418,13 @@ def test_roc_curve_drop_intermediate():
+     y_true = [0, 0, 0, 0, 1, 1]
+     y_score = [0.0, 0.2, 0.5, 0.6, 0.7, 1.0]
+     tpr, fpr, thresholds = roc_curve(y_true, y_score, drop_intermediate=True)
+-    assert_array_almost_equal(thresholds, [2.0, 1.0, 0.7, 0.0])
++    assert_array_almost_equal(thresholds, [1.0, 1.0, 0.7, 0.0])
+ 
+     # Test dropping thresholds with repeating scores
+     y_true = [0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1]
+     y_score = [0.0, 0.1, 0.6, 0.6, 0.7, 0.8, 0.9, 0.6, 0.7, 0.8, 0.9, 0.9, 1.0]
+     tpr, fpr, thresholds = roc_curve(y_true, y_score, drop_intermediate=True)
+-    assert_array_almost_equal(thresholds, [2.0, 1.0, 0.9, 0.7, 0.6, 0.0])
++    assert_array_almost_equal(thresholds, [1.0, 1.0, 0.9, 0.7, 0.6, 0.0])
+ 
+ 
+ def test_roc_curve_fpr_tpr_increasing():
+diff --git a/test_non_regression.py b/test_non_regression.py
+new file mode 100644
+index 000000000..ddbd2c660
+--- /dev/null
++++ b/test_non_regression.py
+@@ -0,0 +1,17 @@
++import numpy as np
++from sklearn.metrics import roc_curve
++
++def test_roc_curve_with_probability_estimates():
++    """Non-regression test for PR #26120.
++    
++    Thresholds should not exceed 1 when providing probability estimates.
++    """
++    rng = np.random.RandomState(42)
++    y_true = rng.randint(0, 2, size=10)
++    y_score = rng.rand(10)
++    _, _, thresholds = roc_curve(y_true, y_score)
++    assert np.logical_or(thresholds <= 1, thresholds >= 0).all()
++
++if __name__ == "__main__":
++    test_roc_curve_with_probability_estimates()
++    print("Non-regression test passed!")
+diff --git a/test_roc_curve_fix.py b/test_roc_curve_fix.py
+new file mode 100644
+index 000000000..3ae6375c9
+--- /dev/null
++++ b/test_roc_curve_fix.py
+@@ -0,0 +1,16 @@
++import numpy as np
++from sklearn.metrics import roc_curve
++
++def test_roc_curve_with_probability_estimates():
++    rng = np.random.RandomState(42)
++    y_true = rng.randint(0, 2, size=10)
++    y_score = rng.rand(10)
++    _, _, thresholds = roc_curve(y_true, y_score)
++    print("Thresholds:", thresholds)
++    print("Max threshold:", thresholds.max())
++    print("Min threshold:", thresholds.min())
++    assert np.logical_or(thresholds <= 1, thresholds >= 0).all()
++    print("Test passed!")
++
++if __name__ == "__main__":
++    test_roc_curve_with_probability_estimates()
+diff --git a/test_roc_curve_non_probability.py b/test_roc_curve_non_probability.py
+new file mode 100644
+index 000000000..5daf61681
+--- /dev/null
++++ b/test_roc_curve_non_probability.py
+@@ -0,0 +1,17 @@
++import numpy as np
++from sklearn.metrics import roc_curve
++
++def test_roc_curve_with_non_probability_scores():
++    rng = np.random.RandomState(42)
++    y_true = rng.randint(0, 2, size=10)
++    # Use scores that are not probabilities (can be > 1 or < 0)
++    y_score = rng.randn(10)  # Standard normal distribution
++    _, _, thresholds = roc_curve(y_true, y_score)
++    print("Thresholds:", thresholds)
++    print("Max threshold:", thresholds.max())
++    print("Min threshold:", thresholds.min())
++    # For non-probability scores, we don't have the same constraints
++    print("Test passed!")
++
++if __name__ == "__main__":
++    test_roc_curve_with_non_probability_scores()

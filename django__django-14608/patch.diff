@@ -1,0 +1,168 @@
+diff --git a/django/forms/formsets.py b/django/forms/formsets.py
+index a89c35599f..f868a47a21 100644
+--- a/django/forms/formsets.py
++++ b/django/forms/formsets.py
+@@ -290,8 +290,9 @@ class BaseFormSet:
+     def non_form_errors(self):
+         """
+         Return an ErrorList of errors that aren't associated with a particular
+-        form -- i.e., from formset.clean(). Return an empty ErrorList if there
+-        are none.
++        form -- i.e., from formset.clean(). The ErrorList will have the "nonform"
++        CSS class to distinguish it from field and non-field errors. Return an
++        empty ErrorList if there are none.
+         """
+         if self._non_form_errors is None:
+             self.full_clean()
+@@ -333,7 +334,7 @@ class BaseFormSet:
+         self._non_form_errors.
+         """
+         self._errors = []
+-        self._non_form_errors = self.error_class()
++        self._non_form_errors = self.error_class(error_class='nonform')
+         empty_forms_count = 0
+ 
+         if not self.is_bound:  # Stop further processing.
+@@ -380,7 +381,7 @@ class BaseFormSet:
+             # Give self.clean() a chance to do cross-form validation.
+             self.clean()
+         except ValidationError as e:
+-            self._non_form_errors = self.error_class(e.error_list)
++            self._non_form_errors = self.error_class(e.error_list, error_class='nonform')
+ 
+     def clean(self):
+         """
+diff --git a/test_form_errors.py b/test_form_errors.py
+new file mode 100644
+index 0000000000..3ce3847fe8
+--- /dev/null
++++ b/test_form_errors.py
+@@ -0,0 +1,36 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        USE_I18N=True,
++        USE_L10N=True,
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.forms import Form, CharField
++
++class TestForm(Form):
++    name = CharField()
++
++# Create a form with invalid data
++form = TestForm({'name': ''})  # Empty name should trigger validation error
++
++# Trigger validation
++form.is_valid()
++
++# Check errors
++errors = form.errors.get('name')
++
++# Print the error_class attribute
++print(f"errors type: {type(errors)}")
++print(f"errors error_class: {getattr(errors, 'error_class', 'Not set')}")
++
++# Check non-field errors
++non_field_errors = form.non_field_errors()
++print(f"non_field_errors type: {type(non_field_errors)}")
++print(f"non_field_errors error_class: {getattr(non_field_errors, 'error_class', 'Not set')}")
+diff --git a/test_formset_errors.py b/test_formset_errors.py
+new file mode 100644
+index 0000000000..fc07d9652a
+--- /dev/null
++++ b/test_formset_errors.py
+@@ -0,0 +1,37 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        USE_I18N=True,
++        USE_L10N=True,
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.forms import Form, formsets
++
++class TestForm(Form):
++    pass
++
++# Create a formset
++TestFormSet = formsets.formset_factory(TestForm)
++
++# Create an instance with minimal data to trigger management form validation error
++formset = TestFormSet({
++    'form-TOTAL_FORMS': '1',
++    'form-INITIAL_FORMS': '0',
++})
++
++# Trigger validation
++formset.is_valid()
++
++# Check non_form_errors
++non_form_errors = formset.non_form_errors()
++
++# Print the error_class attribute to verify it's set to 'nonform'
++print(f"non_form_errors type: {type(non_form_errors)}")
++print(f"non_form_errors error_class: {getattr(non_form_errors, 'error_class', 'Not set')}")
+diff --git a/test_formset_errors2.py b/test_formset_errors2.py
+new file mode 100644
+index 0000000000..851c9e2516
+--- /dev/null
++++ b/test_formset_errors2.py
+@@ -0,0 +1,43 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.exceptions import ValidationError
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        USE_I18N=True,
++        USE_L10N=True,
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.forms import Form, formsets
++
++class TestForm(Form):
++    pass
++
++class TestFormSet(formsets.BaseFormSet):
++    def clean(self):
++        raise ValidationError("Test non-form error")
++
++# Create a formset
++TestFormSetFactory = formsets.formset_factory(TestForm, formset=TestFormSet)
++
++# Create an instance with valid management form data
++formset = TestFormSetFactory({
++    'form-TOTAL_FORMS': '1',
++    'form-INITIAL_FORMS': '0',
++    'form-0-': '',
++})
++
++# Trigger validation
++formset.is_valid()
++
++# Check non_form_errors
++non_form_errors = formset.non_form_errors()
++
++# Print the error_class attribute to verify it's set to 'nonform'
++print(f"non_form_errors type: {type(non_form_errors)}")
++print(f"non_form_errors error_class: {getattr(non_form_errors, 'error_class', 'Not set')}")

@@ -1,0 +1,827 @@
+diff --git a/cleanup.py b/cleanup.py
+new file mode 100644
+index 0000000000..210e085895
+--- /dev/null
++++ b/cleanup.py
+@@ -0,0 +1,17 @@
++with open('django/db/models/base.py', 'r') as f:
++    lines = f.readlines()
++
++# Remove duplicate comment
++new_lines = []
++i = 0
++while i < len(lines):
++    if i < len(lines) - 1 and lines[i].strip() == '# Check related fields.' and lines[i+1].strip() == '# Check related fields.':
++        # Skip one of the duplicates
++        new_lines.append(lines[i])
++        i += 2
++    else:
++        new_lines.append(lines[i])
++        i += 1
++
++with open('django/db/models/base.py', 'w') as f:
++    f.writelines(new_lines)
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..af484a38e3
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,130 @@
++#!/usr/bin/env python
++import sys
++import os
++
++# Add current directory to path so we can import django
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal settings file
++with open('test_settings.py', 'w') as f:
++    f.write("""
++SECRET_KEY = 'test-key'
++USE_TZ = True
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++""")
++
++try:
++    import django
++    from django.db import models
++    from django.core import checks
++    from django.conf import settings
++    
++    if not settings.configured:
++        django.setup()
++    
++    # Create test models that reproduce various scenarios
++    class Product(models.Model):
++        name = models.CharField(max_length=100)
++        parent = models.ForeignKey('self', models.CASCADE, null=True, blank=True)
++        
++        class Meta:
++            app_label = 'test'
++    
++    class Supply(models.Model):
++        product = models.ForeignKey(Product, models.CASCADE)
++        quantity = models.IntegerField()
++        
++        class Meta:
++            app_label = 'test'
++    
++    class Stock(models.Model):
++        supply = models.ForeignKey(Supply, models.CASCADE)
++        name = models.CharField(max_length=100)
++        
++        class Meta:
++            app_label = 'test'
++    
++    # Test 1: Valid ordering with isnull lookup (the original issue)
++    class StockWithIsNull(models.Model):
++        supply = models.ForeignKey(Supply, models.CASCADE)
++        
++        class Meta:
++            app_label = 'test'
++            ordering = ['supply__product__parent__isnull']
++    
++    # Test 2: Valid ordering with regular field lookups
++    class StockWithRegularOrdering(models.Model):
++        supply = models.ForeignKey(Supply, models.CASCADE)
++        name = models.CharField(max_length=100)
++        
++        class Meta:
++            app_label = 'test'
++            ordering = ['supply__product__name']
++    
++    # Test 3: Valid ordering with multiple lookups
++    class StockWithMultipleOrdering(models.Model):
++        supply = models.ForeignKey(Supply, models.CASCADE)
++        
++        class Meta:
++            app_label = 'test'
++            ordering = ['-supply__product__parent__isnull', 'supply__product__name']
++    
++    # Test 4: Invalid ordering (should still raise E015)
++    class StockWithInvalidOrdering(models.Model):
++        supply = models.ForeignKey(Supply, models.CASCADE)
++        
++        class Meta:
++            app_label = 'test'
++            ordering = ['supply__product__nonexistent_field']
++    
++    # Test 5: Valid ordering with transform (e.g., year on datetime)
++    class StockWithDateTime(models.Model):
++        supply = models.ForeignKey(Supply, models.CASCADE)
++        created_at = models.DateTimeField()
++        
++        class Meta:
++            app_label = 'test'
++            ordering = ['created_at']  # This should work
++    
++    print("Running tests...")
++    
++    # Test valid cases - should not raise E015
++    valid_models = [StockWithIsNull, StockWithRegularOrdering, StockWithMultipleOrdering, StockWithDateTime]
++    for model in valid_models:
++        errors = model.check()
++        e015_errors = [e for e in errors if e.id == 'models.E015']
++        if e015_errors:
++            print(f"FAIL: {model.__name__} should not have E015 errors but has: {e015_errors}")
++            sys.exit(1)
++        else:
++            print(f"PASS: {model.__name__} correctly has no E015 errors")
++    
++    # Test invalid case - should raise E015
++    errors = StockWithInvalidOrdering.check()
++    e015_errors = [e for e in errors if e.id == 'models.E015']
++    if not e015_errors:
++        print(f"FAIL: {StockWithInvalidOrdering.__name__} should have E015 errors but doesn't")
++        sys.exit(1)
++    else:
++        print(f"PASS: {StockWithInvalidOrdering.__name__} correctly has E015 errors")
++    
++    print("All tests passed!")
++    sys.exit(0)
++        
++except Exception as e:
++    print(f"ERROR: {e}")
++    import traceback
++    traceback.print_exc()
++    sys.exit(1)
++finally:
++    # Clean up
++    if os.path.exists('test_settings.py'):
++        os.remove('test_settings.py')
+diff --git a/debug_test.py b/debug_test.py
+new file mode 100644
+index 0000000000..b203c20663
+--- /dev/null
++++ b/debug_test.py
+@@ -0,0 +1,95 @@
++#!/usr/bin/env python
++import sys
++import os
++
++# Add current directory to path so we can import django
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal settings file
++with open('test_settings.py', 'w') as f:
++    f.write("""
++SECRET_KEY = 'test-key'
++USE_TZ = True
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++""")
++
++try:
++    import django
++    from django.db import models
++    from django.core import checks
++    from django.conf import settings
++    
++    if not settings.configured:
++        django.setup()
++    
++    # Create test models that reproduce the issue
++    class Product(models.Model):
++        parent = models.ForeignKey('self', models.CASCADE, null=True)
++        
++        class Meta:
++            app_label = 'test'
++    
++    class Supply(models.Model):
++        product = models.ForeignKey(Product, models.CASCADE)
++        
++        class Meta:
++            app_label = 'test'
++    
++    class Stock(models.Model):
++        supply = models.ForeignKey(Supply, models.CASCADE)
++        
++        class Meta:
++            app_label = 'test'
++            ordering = ['supply__product__parent__isnull']  # This should not raise E015
++    
++    # Let's manually trace through what happens
++    field = 'supply__product__parent__isnull'
++    print(f"Checking field: {field}")
++    
++    from django.db.models.constants import LOOKUP_SEP
++    parts = field.split(LOOKUP_SEP)
++    print(f"Parts: {parts}")
++    
++    _cls = Stock
++    fld = None
++    last_valid_fld = None
++    
++    for part in parts:
++        print(f"Processing part: {part}")
++        try:
++            if part == 'pk':
++                fld = _cls._meta.pk
++            else:
++                fld = _cls._meta.get_field(part)
++            print(f"  Found field: {fld}")
++            if fld.is_relation:
++                _cls = fld.get_path_info()[-1].to_opts.model
++                print(f"  New class: {_cls}")
++            else:
++                _cls = None
++                print(f"  Field is not relation, setting _cls to None")
++            last_valid_fld = fld
++            print(f"  last_valid_fld set to: {last_valid_fld}")
++        except Exception as e:
++            print(f"  Exception: {e}")
++            print(f"  last_valid_fld: {last_valid_fld}")
++            if last_valid_fld:
++                transform = last_valid_fld.get_transform(part)
++                print(f"  Transform for {part}: {transform}")
++            break
++    
++except Exception as e:
++    print(f"ERROR: {e}")
++    import traceback
++    traceback.print_exc()
++finally:
++    if os.path.exists('test_settings.py'):
++        os.remove('test_settings.py')
+diff --git a/debug_test2.py b/debug_test2.py
+new file mode 100644
+index 0000000000..aded9a861b
+--- /dev/null
++++ b/debug_test2.py
+@@ -0,0 +1,83 @@
++#!/usr/bin/env python
++import sys
++import os
++
++# Add current directory to path so we can import django
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal settings file
++with open('test_settings.py', 'w') as f:
++    f.write("""
++SECRET_KEY = 'test-key'
++USE_TZ = True
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++""")
++
++try:
++    import django
++    from django.db import models
++    from django.core import checks
++    from django.conf import settings
++    
++    if not settings.configured:
++        django.setup()
++    
++    # Create test models that reproduce the issue
++    class Product(models.Model):
++        parent = models.ForeignKey('self', models.CASCADE, null=True)
++        
++        class Meta:
++            app_label = 'test'
++    
++    class Supply(models.Model):
++        product = models.ForeignKey(Product, models.CASCADE)
++        
++        class Meta:
++            app_label = 'test'
++    
++    class Stock(models.Model):
++        supply = models.ForeignKey(Supply, models.CASCADE)
++        
++        class Meta:
++            app_label = 'test'
++            ordering = ['supply__product__parent__isnull']  # This should not raise E015
++    
++    # Check what transforms are available on the parent field
++    parent_field = Product._meta.get_field('parent')
++    print(f"Parent field: {parent_field}")
++    print(f"Parent field type: {type(parent_field)}")
++    
++    # Check if it has isnull transform
++    isnull_transform = parent_field.get_transform('isnull')
++    print(f"isnull transform: {isnull_transform}")
++    
++    # Check if it has isnull lookup
++    isnull_lookup = parent_field.get_lookup('isnull')
++    print(f"isnull lookup: {isnull_lookup}")
++    
++    # Check what transforms are registered
++    print("Registered transforms:")
++    for name in dir(parent_field):
++        if 'transform' in name.lower() or 'lookup' in name.lower():
++            print(f"  {name}")
++            
++    # Check the field's registered lookups
++    if hasattr(parent_field, 'get_lookups'):
++        lookups = parent_field.get_lookups()
++        print(f"Registered lookups: {list(lookups.keys())}")
++        
++except Exception as e:
++    print(f"ERROR: {e}")
++    import traceback
++    traceback.print_exc()
++finally:
++    if os.path.exists('test_settings.py'):
++        os.remove('test_settings.py')
+diff --git a/django/db/models/base.py b/django/db/models/base.py
+index 6c9e9d3707..d2dbedb297 100644
+--- a/django/db/models/base.py
++++ b/django/db/models/base.py
+@@ -1730,11 +1730,11 @@ class Model(metaclass=ModelBase):
+             else:
+                 _fields.append(f)
+         fields = _fields
+-
+         # Check related fields.
+         for field in related_fields:
+             _cls = cls
+             fld = None
++            last_valid_fld = None
+             for part in field.split(LOOKUP_SEP):
+                 try:
+                     # pk is an alias that won't be found by opts.get_field.
+@@ -1746,8 +1746,9 @@ class Model(metaclass=ModelBase):
+                         _cls = fld.get_path_info()[-1].to_opts.model
+                     else:
+                         _cls = None
++                    last_valid_fld = fld
+                 except (FieldDoesNotExist, AttributeError):
+-                    if fld is None or fld.get_transform(part) is None:
++                    if last_valid_fld is None or (last_valid_fld.get_transform(part) is None and last_valid_fld.get_lookup(part) is None):
+                         errors.append(
+                             checks.Error(
+                                 "'ordering' refers to the nonexistent field, "
+@@ -1756,7 +1757,7 @@ class Model(metaclass=ModelBase):
+                                 id='models.E015',
+                             )
+                         )
+-
++                        break
+         # Skip ordering on pk. This is always a valid order_by field
+         # but is an alias and therefore won't be found by opts.get_field.
+         fields = {f for f in fields if f != 'pk'}
+diff --git a/edge_case_test.py b/edge_case_test.py
+new file mode 100644
+index 0000000000..1f93b8bc2b
+--- /dev/null
++++ b/edge_case_test.py
+@@ -0,0 +1,107 @@
++#!/usr/bin/env python
++import sys
++import os
++
++# Add current directory to path so we can import django
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal settings file
++with open('test_settings.py', 'w') as f:
++    f.write("""
++SECRET_KEY = 'test-key'
++USE_TZ = True
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++""")
++
++try:
++    import django
++    from django.db import models
++    from django.core import checks
++    from django.conf import settings
++    
++    if not settings.configured:
++        django.setup()
++    
++    # Create test models with various edge cases
++    class Category(models.Model):
++        name = models.CharField(max_length=100)
++        
++        class Meta:
++            app_label = 'test'
++    
++    class Product(models.Model):
++        name = models.CharField(max_length=100)
++        category = models.ForeignKey(Category, models.CASCADE, null=True, blank=True)
++        parent = models.ForeignKey('self', models.CASCADE, null=True, blank=True)
++        price = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
++        created_at = models.DateTimeField(null=True, blank=True)
++        
++        class Meta:
++            app_label = 'test'
++    
++    class Order(models.Model):
++        product = models.ForeignKey(Product, models.CASCADE)
++        quantity = models.IntegerField()
++        
++        class Meta:
++            app_label = 'test'
++    
++    # Test various lookups that should work
++    test_cases = [
++        # Basic isnull
++        (['product__parent__isnull'], True),
++        # Multiple lookups
++        (['-product__parent__isnull', 'product__category__isnull'], True),
++        # Mixed fields and lookups
++        (['product__name', 'product__parent__isnull'], True),
++        # Various field types with isnull
++        (['product__price__isnull'], True),
++        (['product__created_at__isnull'], True),
++        # Should still fail with truly invalid fields
++        (['product__nonexistent__isnull'], False),
++        (['product__parent__nonexistent_lookup'], False),
++    ]
++    
++    print("Running edge case tests...")
++    
++    for i, (ordering, should_pass) in enumerate(test_cases):
++        class TestModel(models.Model):
++            product = models.ForeignKey(Product, models.CASCADE)
++            
++            class Meta:
++                app_label = 'test'
++                ordering = ordering
++        
++        errors = TestModel.check()
++        e015_errors = [e for e in errors if e.id == 'models.E015']
++        
++        if should_pass and e015_errors:
++            print(f"FAIL: Test case {i+1} {ordering} should pass but has E015 errors: {e015_errors}")
++            sys.exit(1)
++        elif not should_pass and not e015_errors:
++            print(f"FAIL: Test case {i+1} {ordering} should fail but doesn't have E015 errors")
++            sys.exit(1)
++        else:
++            status = "PASS" if should_pass else "PASS (correctly fails)"
++            print(f"{status}: Test case {i+1} {ordering}")
++    
++    print("All edge case tests passed!")
++    sys.exit(0)
++        
++except Exception as e:
++    print(f"ERROR: {e}")
++    import traceback
++    traceback.print_exc()
++    sys.exit(1)
++finally:
++    # Clean up
++    if os.path.exists('test_settings.py'):
++        os.remove('test_settings.py')
+diff --git a/fix_ordering.py b/fix_ordering.py
+new file mode 100644
+index 0000000000..cf21ddd101
+--- /dev/null
++++ b/fix_ordering.py
+@@ -0,0 +1,104 @@
++with open('django/db/models/base.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the line where the _check_ordering method starts
++start_line = None
++for i, line in enumerate(lines):
++    if 'def _check_ordering(cls):' in line:
++        start_line = i
++        break
++
++# Find the specific section to modify
++# Look for the part where it checks related fields
++target_start = None
++target_end = None
++for i in range(start_line, len(lines)):
++    if '# Check related fields.' in lines[i]:
++        target_start = i
++        # Find the end of this section
++        for j in range(i, len(lines)):
++            if 'last_valid_fld = fld' in lines[j]:
++                # Already modified
++                break
++            if 'except (FieldDoesNotExist, AttributeError):' in lines[j]:
++                # Find the end of the except block
++                for k in range(j, min(j+20, len(lines))):
++                    if 'errors.append(' in lines[k] and 'models.E015' in lines[k]:
++                        target_end = k + 7  # Approximate end of the error block
++                        break
++                break
++        break
++
++if target_start and target_end:
++    # Modify the section
++    new_lines = []
++    i = target_start
++    while i <= target_end:
++        line = lines[i]
++        if '# Check related fields.' in line:
++            new_lines.append(line)
++            i += 1
++            # Add the modified loop with last_valid_fld tracking
++            new_lines.append("        for field in related_fields:\n")
++            new_lines.append("            _cls = cls\n")
++            new_lines.append("            fld = None\n")
++            new_lines.append("            last_valid_fld = None\n")
++            new_lines.append("            for part in field.split(LOOKUP_SEP):\n")
++            i += 1
++            # Skip the original lines until we get to the except block
++            while i < len(lines) and 'except (FieldDoesNotExist, AttributeError):' not in lines[i]:
++                if 'last_valid_fld = fld' in lines[i]:
++                    # Already has the line, just copy it
++                    new_lines.append(lines[i])
++                i += 1
++            # Now we're at the except block, modify it
++            new_lines.append("                except (FieldDoesNotExist, AttributeError):\n")
++            new_lines.append("                    if last_valid_fld is None or last_valid_fld.get_transform(part) is None:\n")
++            # Skip the original error condition line
++            while i < len(lines) and 'if fld is None or fld.get_transform(part) is None:' not in lines[i]:
++                i += 1
++            i += 1  # Skip the original condition line
++            # Copy the rest of the except block
++            while i < len(lines) and 'errors.append(' not in lines[i]:
++                i += 1
++            # Copy the error append block
++            while i < len(lines) and 'id=\'models.E015\',' not in lines[i]:
++                new_lines.append(lines[i].replace('fld is None or fld.get_transform(part) is None', 
++                                                 'last_valid_fld is None or last_valid_fld.get_transform(part) is None'))
++                i += 1
++            # Add the rest of the error block
++            while i < len(lines) and ')' not in lines[i]:
++                new_lines.append(lines[i])
++                i += 1
++            new_lines.append(lines[i])  # Add the closing parenthesis line
++            i += 1
++            # Add break statement if not already there
++            if 'break' not in new_lines[-1]:
++                new_lines.append("                        break\n")
++            # Skip the original lines we've replaced
++            while i < len(lines) and ('for field in related_fields:' not in lines[i] or i <= target_end):
++                if 'for field in related_fields:' in lines[i]:
++                    break
++                i += 1
++        else:
++            new_lines.append(line)
++            i += 1
++    
++    # Write the modified content back
++    with open('django/db/models/base.py', 'w') as f:
++        f.writelines(new_lines if len(new_lines) > len(lines) * 0.8 else lines)
++    
++    print("Modified successfully")
++else:
++    # Simpler approach - just replace the specific line
++    for i in range(len(lines)):
++        if 'if fld is None or fld.get_transform(part) is None:' in lines[i]:
++            lines[i] = lines[i].replace('fld is None or fld.get_transform(part) is None', 
++                                       'last_valid_fld is None or last_valid_fld.get_transform(part) is None')
++        if '_cls = None' in lines[i] and 'last_valid_fld = fld' not in lines[i-1] and 'last_valid_fld = fld' not in lines[i+1]:
++            lines.insert(i+1, '                    last_valid_fld = fld\n')
++    
++    with open('django/db/models/base.py', 'w') as f:
++        f.writelines(lines)
++    
++    print("Modified with simpler approach")
+diff --git a/fix_ordering2.py b/fix_ordering2.py
+new file mode 100644
+index 0000000000..a04f132b3e
+--- /dev/null
++++ b/fix_ordering2.py
+@@ -0,0 +1,33 @@
++with open('django/db/models/base.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the section to fix
++for i in range(len(lines)):
++    # Fix the main logic
++    if 'if fld is None or fld.get_transform(part) is None:' in lines[i]:
++        lines[i] = lines[i].replace('fld is None or fld.get_transform(part) is None', 
++                                   'last_valid_fld is None or last_valid_fld.get_transform(part) is None')
++    
++    # Add last_valid_fld tracking
++    if '_cls = None' in lines[i] and i+1 < len(lines) and 'last_valid_fld = fld' not in lines[i+1] and 'last_valid_fld = fld' not in lines[i-1]:
++        # Check if we're in the right section
++        j = i
++        while j > 0 and 'for part in field.split(LOOKUP_SEP):' not in lines[j]:
++            j -= 1
++        if j > 0:  # We found the right section
++            lines.insert(i+1, '                    last_valid_fld = fld\n')
++    
++    # Fix the comment that got corrupted
++    if "# pk is an alias that wont" in lines[i]:
++        lines[i] = "                    # pk is an alias that won't be found by opts.get_field.\n"
++        # Also make sure we have the missing lines
++        if "if part == 'pk':" not in lines[i-1] and "if part == 'pk':" not in lines[i+1]:
++            # Insert the missing logic
++            lines.insert(i, "                    if part == 'pk':\n")
++            lines.insert(i+1, "                        fld = _cls._meta.pk\n")
++            lines.insert(i+2, "                    else:\n")
++            lines.insert(i+3, "                        fld = _cls._meta.get_field(part)\n")
++
++# Write back
++with open('django/db/models/base.py', 'w') as f:
++    f.writelines(lines)
+diff --git a/fix_ordering3.py b/fix_ordering3.py
+new file mode 100644
+index 0000000000..8381b3c2d8
+--- /dev/null
++++ b/fix_ordering3.py
+@@ -0,0 +1,69 @@
++with open('django/db/models/base.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the _check_ordering method
++start_idx = None
++for i, line in enumerate(lines):
++    if 'def _check_ordering(cls):' in line:
++        start_idx = i
++        break
++
++if start_idx:
++    # Find the related fields checking section
++    for i in range(start_idx, len(lines)):
++        if '# Check related fields.' in lines[i]:
++            # Found the section, now rewrite it properly
++            j = i
++            # Skip to the for loop
++            while j < len(lines) and 'for field in related_fields:' not in lines[j]:
++                j += 1
++            
++            if j < len(lines):
++                # Mark the start of the section to replace
++                start_section = j
++                # Find the end of this section
++                end_section = j
++                while end_section < len(lines):
++                    if '# Skip ordering on pk' in lines[end_section]:
++                        break
++                    end_section += 1
++                
++                # Create the new section
++                new_section = [
++                    "        # Check related fields.\n",
++                    "        for field in related_fields:\n",
++                    "            _cls = cls\n",
++                    "            fld = None\n",
++                    "            last_valid_fld = None\n",
++                    "            for part in field.split(LOOKUP_SEP):\n",
++                    "                try:\n",
++                    "                    # pk is an alias that won't be found by opts.get_field.\n",
++                    "                    if part == 'pk':\n",
++                    "                        fld = _cls._meta.pk\n",
++                    "                    else:\n",
++                    "                        fld = _cls._meta.get_field(part)\n",
++                    "                    if fld.is_relation:\n",
++                    "                        _cls = fld.get_path_info()[-1].to_opts.model\n",
++                    "                    else:\n",
++                    "                        _cls = None\n",
++                    "                    last_valid_fld = fld\n",
++                    "                except (FieldDoesNotExist, AttributeError):\n",
++                    "                    if last_valid_fld is None or last_valid_fld.get_transform(part) is None:\n",
++                    "                        errors.append(\n",
++                    "                            checks.Error(\n",
++                    "                                \"'ordering' refers to the nonexistent field, \"\n",
++                    "                                \"related field, or lookup '%s'.\" % field,\n",
++                    "                                obj=cls,\n",
++                    "                                id='models.E015',\n",
++                    "                            )\n",
++                    "                        )\n",
++                    "                        break\n"
++                ]
++                
++                # Replace the section
++                lines = lines[:start_section] + new_section + lines[end_section:]
++                break
++
++# Write back
++with open('django/db/models/base.py', 'w') as f:
++    f.writelines(lines)
+diff --git a/fix_ordering_final.py b/fix_ordering_final.py
+new file mode 100644
+index 0000000000..6b81d51db9
+--- /dev/null
++++ b/fix_ordering_final.py
+@@ -0,0 +1,16 @@
++with open('django/db/models/base.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the section to fix - look for the specific error condition
++for i in range(len(lines)):
++    # Fix to check both transforms and lookups
++    if 'if last_valid_fld is None or last_valid_fld.get_transform(part) is None:' in lines[i]:
++        # Replace with check for both transforms and lookups
++        lines[i] = lines[i].replace(
++            'if last_valid_fld is None or last_valid_fld.get_transform(part) is None:',
++            'if last_valid_fld is None or (last_valid_fld.get_transform(part) is None and last_valid_fld.get_lookup(part) is None):'
++        )
++
++# Write back
++with open('django/db/models/base.py', 'w') as f:
++    f.writelines(lines)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..03d37c5561
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,76 @@
++#!/usr/bin/env python
++import sys
++import os
++
++# Add current directory to path so we can import django
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal settings file
++with open('test_settings.py', 'w') as f:
++    f.write("""
++SECRET_KEY = 'test-key'
++USE_TZ = True
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++""")
++
++try:
++    import django
++    from django.db import models
++    from django.core import checks
++    from django.conf import settings
++    
++    if not settings.configured:
++        django.setup()
++    
++    # Create test models that reproduce the issue
++    class Product(models.Model):
++        parent = models.ForeignKey('self', models.CASCADE, null=True)
++        
++        class Meta:
++            app_label = 'test'
++    
++    class Supply(models.Model):
++        product = models.ForeignKey(Product, models.CASCADE)
++        
++        class Meta:
++            app_label = 'test'
++    
++    class Stock(models.Model):
++        supply = models.ForeignKey(Supply, models.CASCADE)
++        
++        class Meta:
++            app_label = 'test'
++            ordering = ['supply__product__parent__isnull']  # This should not raise E015
++    
++    # Run the check
++    errors = Stock.check()
++    
++    # Filter for E015 errors
++    e015_errors = [e for e in errors if e.id == 'models.E015']
++    
++    if e015_errors:
++        print("FAIL: E015 errors found:")
++        for error in e015_errors:
++            print(f"  {error}")
++        sys.exit(1)
++    else:
++        print("SUCCESS: No E015 errors found")
++        sys.exit(0)
++        
++except Exception as e:
++    print(f"ERROR: {e}")
++    import traceback
++    traceback.print_exc()
++    sys.exit(1)
++finally:
++    # Clean up
++    if os.path.exists('test_settings.py'):
++        os.remove('test_settings.py')

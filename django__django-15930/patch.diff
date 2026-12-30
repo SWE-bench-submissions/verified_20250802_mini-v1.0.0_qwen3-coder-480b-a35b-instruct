@@ -1,0 +1,451 @@
+diff --git a/django/db/models/expressions.py b/django/db/models/expressions.py
+index 822968ef56..de7ea68d3d 100644
+--- a/django/db/models/expressions.py
++++ b/django/db/models/expressions.py
+@@ -1299,6 +1299,9 @@ class When(Expression):
+         template_params = extra_context
+         sql_params = []
+         condition_sql, condition_params = compiler.compile(self.condition)
++        if not condition_sql:
++            # Handle empty conditions (e.g., from ~Q(pk__in=[]))
++            condition_sql = "1=1"
+         template_params["condition"] = condition_sql
+         sql_params.extend(condition_params)
+         result_sql, result_params = compiler.compile(self.result)
+@@ -1307,6 +1310,7 @@ class When(Expression):
+         template = template or self.template
+         return template % template_params, sql_params
+ 
++
+     def get_group_by_cols(self, alias=None):
+         # This is not a complete expression and cannot be used in GROUP BY.
+         cols = []
+diff --git a/test_case_fix.py b/test_case_fix.py
+new file mode 100644
+index 0000000000..94953f040d
+--- /dev/null
++++ b/test_case_fix.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python3
++
++# Test script to verify the fix for Case() with ~Q(pk__in=[])
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models import Case, When, Value, BooleanField, Q
++
++# Define a simple model for testing
++class User(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(User)
++
++# Create some test data
++User.objects.create(name="Alice")
++User.objects.create(name="Bob")
++User.objects.create(name="Charlie")
++
++# Test the problematic case
++try:
++    result = User.objects.annotate(
++        _a=Case(
++            When(~Q(pk__in=[]), then=Value(True)),
++            default=Value(False),
++            output_field=BooleanField(),
++        )
++    ).order_by("-_a").values("pk", "_a")
++    
++    print("SUCCESS: Query executed without error")
++    for row in result:
++        print(f"User {row['pk']}: _a={row['_a']}")
++        
++except Exception as e:
++    print(f"ERROR: {e}")
++    sys.exit(1)
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..0aada70d75
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,104 @@
++#!/usr/bin/env python3
++
++# Test edge cases for the Case() fix
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models import Case, When, Value, BooleanField, Q
++
++# Define a simple model for testing
++class User(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(User)
++
++# Create some test data
++User.objects.create(name="Alice")
++User.objects.create(name="Bob")
++
++print("Testing edge cases...")
++
++# Test 1: Normal Q object (should work as before)
++try:
++    result = User.objects.annotate(
++        _a=Case(
++            When(Q(pk__in=[1]), then=Value(True)),
++            default=Value(False),
++            output_field=BooleanField(),
++        )
++    ).values("pk", "_a")
++    print("Test 1 (normal Q) PASSED")
++except Exception as e:
++    print(f"Test 1 (normal Q) FAILED: {e}")
++
++# Test 2: Empty Q object (should raise ValueError as before)
++try:
++    result = User.objects.annotate(
++        _a=Case(
++            When(Q(), then=Value(True)),
++            default=Value(False),
++            output_field=BooleanField(),
++        )
++    ).values("pk", "_a")
++    print("Test 2 (empty Q) FAILED: Should have raised ValueError")
++except ValueError as e:
++    print(f"Test 2 (empty Q) PASSED: {e}")
++except Exception as e:
++    print(f"Test 2 (empty Q) FAILED with unexpected error: {e}")
++
++# Test 3: Negated empty Q object (the fixed case)
++try:
++    result = User.objects.annotate(
++        _a=Case(
++            When(~Q(), then=Value(True)),
++            default=Value(False),
++            output_field=BooleanField(),
++        )
++    ).values("pk", "_a")
++    print("Test 3 (negated empty Q) PASSED")
++except Exception as e:
++    print(f"Test 3 (negated empty Q) FAILED: {e}")
++
++# Test 4: Empty list in Q (the original issue)
++try:
++    result = User.objects.annotate(
++        _a=Case(
++            When(~Q(pk__in=[]), then=Value(True)),
++            default=Value(False),
++            output_field=BooleanField(),
++        )
++    ).values("pk", "_a")
++    print("Test 4 (empty list in Q) PASSED")
++except Exception as e:
++    print(f"Test 4 (empty list in Q) FAILED: {e}")
++
++print("All edge case tests completed.")
+diff --git a/test_specific_cases.py b/test_specific_cases.py
+new file mode 100644
+index 0000000000..463fae221e
+--- /dev/null
++++ b/test_specific_cases.py
+@@ -0,0 +1,91 @@
++#!/usr/bin/env python3
++
++# Test specific cases for the Case() fix
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models import Case, When, Value, BooleanField, Q
++
++# Define a simple model for testing
++class User(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(User)
++
++# Create some test data
++User.objects.create(name="Alice")
++User.objects.create(name="Bob")
++
++print("Testing specific cases...")
++
++# Test 1: The original issue - ~Q(pk__in=[])
++try:
++    result = User.objects.annotate(
++        _a=Case(
++            When(~Q(pk__in=[]), then=Value(True)),
++            default=Value(False),
++            output_field=BooleanField(),
++        )
++    ).values("pk", "_a")
++    all_true = all(row["_a"] for row in result)
++    print(f"Test 1 (~Q(pk__in=[])) PASSED: All results are True = {all_true}")
++except Exception as e:
++    print(f"Test 1 (~Q(pk__in=[])) FAILED: {e}")
++
++# Test 2: Normal case with non-empty list
++try:
++    result = User.objects.annotate(
++        _a=Case(
++            When(~Q(pk__in=[1]), then=Value(True)),
++            default=Value(False),
++            output_field=BooleanField(),
++        )
++    ).values("pk", "_a")
++    print("Test 2 (~Q(pk__in=[1])) PASSED")
++except Exception as e:
++    print(f"Test 2 (~Q(pk__in=[1])) FAILED: {e}")
++
++# Test 3: Q(pk__in=[]) without negation (should match nothing)
++try:
++    result = User.objects.annotate(
++        _a=Case(
++            When(Q(pk__in=[]), then=Value(True)),
++            default=Value(False),
++            output_field=BooleanField(),
++        )
++    ).values("pk", "_a")
++    all_false = all(not row["_a"] for row in result)
++    print(f"Test 3 (Q(pk__in=[])) PASSED: All results are False = {all_false}")
++except Exception as e:
++    print(f"Test 3 (Q(pk__in=[])) FAILED: {e}")
++
++print("All specific case tests completed.")
+diff --git a/tests/expressions_case/tests.py b/tests/expressions_case/tests.py
+index 9bad0b8747..6428d0de73 100644
+--- a/tests/expressions_case/tests.py
++++ b/tests/expressions_case/tests.py
+@@ -1492,6 +1492,38 @@ class CaseExpressionTests(TestCase):
+                 )
+ 
+ 
++    def test_negated_empty_list_q_object(self):
++        """
++        Case should handle negated Q objects with empty lists (e.g., ~Q(pk__in=[])).
++        This tests the fix for the issue where ~Q(pk__in=[]) caused a syntax error.
++        """
++        result = CaseTestModel.objects.annotate(
++            is_all=Case(
++                When(~Q(pk__in=[]), then=Value(True)),
++                default=Value(False),
++                output_field=BooleanField(),
++            )
++        ).order_by("pk").values("pk", "is_all")
++        
++        # All rows should be annotated with True since ~Q(pk__in=[]) matches everything
++        for row in result:
++            self.assertTrue(row["is_all"])
++        
++        # Also test the non-negated case to ensure it still works correctly
++        result = CaseTestModel.objects.annotate(
++            is_none=Case(
++                When(Q(pk__in=[]), then=Value(True)),
++                default=Value(False),
++                output_field=BooleanField(),
++            )
++        ).order_by("pk").values("pk", "is_none")
++        
++        # All rows should be annotated with False since Q(pk__in=[]) matches nothing
++        for row in result:
++            self.assertFalse(row["is_none"])
++
++
++
+ class CaseDocumentationExamples(TestCase):
+     @classmethod
+     def setUpTestData(cls):
+diff --git a/verify_fix.py b/verify_fix.py
+new file mode 100644
+index 0000000000..64668a8e19
+--- /dev/null
++++ b/verify_fix.py
+@@ -0,0 +1,102 @@
++#!/usr/bin/env python3
++
++# Verify the fix for the Case() crash with ~Q(pk__in=[])
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models import Case, When, Value, BooleanField, Q
++
++# Define a simple model for testing
++class User(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(User)
++
++# Create some test data
++User.objects.create(name="Alice")
++User.objects.create(name="Bob")
++User.objects.create(name="Charlie")
++
++print("Testing the exact scenario from the issue...")
++
++# This is the exact code from the issue description that was crashing
++try:
++    result = User.objects.annotate(
++        _a=Case(
++            When(~Q(pk__in=[]), then=Value(True)),
++            default=Value(False),
++            output_field=BooleanField(),
++        )
++    ).order_by("-_a").values("pk", "_a")
++    
++    print("SUCCESS: Query executed without syntax error!")
++    
++    # Verify the results
++    all_true = all(row["_a"] for row in result)
++    if all_true:
++        print("SUCCESS: All rows correctly annotated with True")
++    else:
++        print("ERROR: Not all rows annotated with True")
++        sys.exit(1)
++        
++    # Print results for verification
++    for row in result:
++        print(f"  User {row['pk']}: _a={row['_a']}")
++        
++except Exception as e:
++    print(f"ERROR: {e}")
++    sys.exit(1)
++
++print("\nTesting related cases...")
++
++# Test normal Q with empty list (should be False for all)
++try:
++    result = User.objects.annotate(
++        _a=Case(
++            When(Q(pk__in=[]), then=Value(True)),
++            default=Value(False),
++            output_field=BooleanField(),
++        )
++    ).order_by("pk").values("pk", "_a")
++    
++    all_false = all(not row["_a"] for row in result)
++    if all_false:
++        print("SUCCESS: Q(pk__in=[]) correctly annotated all rows with False")
++    else:
++        print("ERROR: Q(pk__in=[]) did not annotate all rows with False")
++        sys.exit(1)
++        
++except Exception as e:
++    print(f"ERROR: {e}")
++    sys.exit(1)
++
++print("\nAll tests passed! The fix is working correctly.")

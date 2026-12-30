@@ -1,0 +1,137 @@
+diff --git a/astropy/units/quantity.py b/astropy/units/quantity.py
+index ded609cbe9..14a5db32fa 100644
+--- a/astropy/units/quantity.py
++++ b/astropy/units/quantity.py
+@@ -296,8 +296,7 @@ class Quantity(np.ndarray, metaclass=InheritDocstrings):
+                 if not copy:
+                     return value
+ 
+-                if not (np.can_cast(np.float32, value.dtype) or
+-                        value.dtype.fields):
++                if value.dtype.kind not in "fc" and not value.dtype.fields:
+                     dtype = float
+ 
+             return np.array(value, dtype=dtype, copy=copy, order=order,
+@@ -377,8 +376,7 @@ class Quantity(np.ndarray, metaclass=InheritDocstrings):
+                             "Numpy numeric type.")
+ 
+         # by default, cast any integer, boolean, etc., to float
+-        if dtype is None and (not (np.can_cast(np.float32, value.dtype)
+-                                   or value.dtype.fields)
++        if dtype is None and ((value.dtype.kind not in "fc" and not value.dtype.fields)
+                               or value.dtype.kind == 'O'):
+             value = value.astype(float)
+ 
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..a6614cb1dd
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,52 @@
++import numpy as np
++import astropy.units as u
++
++def test_dtype_preservation():
++    """Test that float16 and other dtypes are handled correctly."""
++    
++    # Test the main issue: float16 should be preserved
++    f16 = np.float16(1.0)
++    q16 = f16 * u.km
++    assert q16.dtype == np.float16, f"float16 not preserved: {q16.dtype}"
++    print("✓ float16 preserved correctly")
++    
++    # Test other float types are preserved
++    for dtype in [np.float32, np.float64]:
++        val = dtype(1.0)
++        q = val * u.km
++        assert q.dtype == dtype, f"{dtype} not preserved: {q.dtype}"
++        print(f"✓ {dtype} preserved correctly")
++    
++    # Test longdouble/float128 if available
++    if hasattr(np, 'float128'):
++        val = np.float128(1.0)
++        q = val * u.km
++        assert q.dtype == np.float128, f"float128 not preserved: {q.dtype}"
++        print("✓ float128 preserved correctly")
++    else:
++        print("⚠ float128 not available for testing")
++    
++    # Test complex types are preserved
++    for dtype in [np.complex64, np.complex128]:
++        val = dtype(1.0 + 2.0j)
++        q = val * u.km
++        assert q.dtype == dtype, f"{dtype} not preserved: {q.dtype}"
++        print(f"✓ {dtype} preserved correctly")
++    
++    # Test integer types are converted to float64
++    for dtype in [np.int8, np.int16, np.int32, np.int64, np.uint8, np.uint16, np.uint32, np.uint64]:
++        val = dtype(1)
++        q = val * u.km
++        assert q.dtype == np.float64, f"{dtype} not converted to float64: {q.dtype}"
++        print(f"✓ {dtype} converted to float64 correctly")
++    
++    # Test boolean is converted to float64
++    val = np.bool_(True)
++    q = val * u.km
++    assert q.dtype == np.float64, f"bool not converted to float64: {q.dtype}"
++    print("✓ bool converted to float64 correctly")
++    
++    print("\nAll tests passed! The fix is working correctly.")
++
++if __name__ == "__main__":
++    test_dtype_preservation()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..8856d4ce50
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,22 @@
++import numpy as np
++import astropy.units as u
++
++# Test integer types still get converted to float
++print("Testing integer types:")
++for dtype in [np.int8, np.int16, np.int32, np.int64, np.uint8, np.uint16, np.uint32, np.uint64]:
++    val = dtype(1)
++    q = val * u.km
++    print(f"{dtype.__name__}: input dtype {val.dtype}, quantity dtype {q.dtype}")
++
++# Test boolean gets converted to float
++print("\nTesting boolean type:")
++val = np.bool_(True)
++q = val * u.km
++print(f"bool: input dtype {val.dtype}, quantity dtype {q.dtype}")
++
++# Test complex types are preserved
++print("\nTesting complex types:")
++for dtype in [np.complex64, np.complex128]:
++    val = dtype(1+2j)
++    q = val * u.km
++    print(f"{dtype.__name__}: input dtype {val.dtype}, quantity dtype {q.dtype}")
+diff --git a/test_float16.py b/test_float16.py
+new file mode 100644
+index 0000000000..cb4e3c58fe
+--- /dev/null
++++ b/test_float16.py
+@@ -0,0 +1,21 @@
++import numpy as np
++import astropy.units as u
++
++# Test the issue
++print("Testing float16 behavior:")
++f16_val = np.float16(1)
++print(f"Original value: {f16_val}, dtype: {f16_val.dtype}")
++
++q16 = f16_val * u.km
++print(f"Quantity result: {q16}, dtype: {q16.dtype}")
++
++# Test other float types for comparison
++print("\nTesting other float types:")
++for dtype in [np.float32, np.float64, np.float128]:
++    if hasattr(np, 'float128') or dtype != np.float128:  # Skip float128 if not available
++        try:
++            val = dtype(1)
++            q = val * u.km
++            print(f"{dtype.__name__}: input dtype {val.dtype}, quantity dtype {q.dtype}")
++        except AttributeError:
++            print(f"{dtype.__name__}: not available")

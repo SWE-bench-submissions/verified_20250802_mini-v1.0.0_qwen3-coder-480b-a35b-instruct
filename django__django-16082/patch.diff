@@ -1,0 +1,146 @@
+diff --git a/django/db/models/expressions.py b/django/db/models/expressions.py
+index 5e3c7cab82..cbf4fd8296 100644
+--- a/django/db/models/expressions.py
++++ b/django/db/models/expressions.py
+@@ -533,6 +533,7 @@ _connector_combinations = [
+             Combinable.SUB,
+             Combinable.MUL,
+             Combinable.DIV,
++            Combinable.MOD,
+         )
+     },
+     # Bitwise operators.
+diff --git a/test_mod_comprehensive.py b/test_mod_comprehensive.py
+new file mode 100644
+index 0000000000..ca1e6e252e
+--- /dev/null
++++ b/test_mod_comprehensive.py
+@@ -0,0 +1,72 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import DecimalField, IntegerField, FloatField
++from django.db.models.expressions import CombinedExpression, Value
++
++# Test MOD operator with various numeric type combinations
++def test_mod_operator_comprehensive():
++    tests = [
++        # (left_type, right_type, expected_result_type)
++        (DecimalField, IntegerField, DecimalField),
++        (IntegerField, DecimalField, DecimalField),
++        (FloatField, IntegerField, FloatField),
++        (IntegerField, FloatField, FloatField),
++        (DecimalField, DecimalField, DecimalField),
++        (IntegerField, IntegerField, IntegerField),
++        (FloatField, FloatField, FloatField),
++    ]
++    
++    success = True
++    
++    for left_type, right_type, expected_type in tests:
++        # Create expressions with different numeric types
++        left_value = Value(10.5 if left_type == FloatField else (10 if left_type == IntegerField else 10.5), 
++                          output_field=left_type())
++        right_value = Value(3 if right_type == IntegerField else (3.0 if right_type == FloatField else 3), 
++                           output_field=right_type())
++        
++        # Create a MOD expression
++        mod_expr = left_value % right_value
++        
++        # Check if it's a CombinedExpression
++        if not isinstance(mod_expr, CombinedExpression):
++            print(f"ERROR: Expression is not CombinedExpression for {left_type.__name__} % {right_type.__name__}")
++            success = False
++            continue
++            
++        # Try to resolve the output field
++        try:
++            output_field = mod_expr.output_field
++            if isinstance(output_field, expected_type):
++                print(f"SUCCESS: {left_type.__name__} % {right_type.__name__} -> {expected_type.__name__}")
++            else:
++                print(f"ERROR: {left_type.__name__} % {right_type.__name__} -> {type(output_field).__name__}, expected {expected_type.__name__}")
++                success = False
++        except Exception as e:
++            print(f"ERROR: {left_type.__name__} % {right_type.__name__} failed with {e}")
++            success = False
++    
++    return success
++
++if __name__ == "__main__":
++    success = test_mod_operator_comprehensive()
++    sys.exit(0 if success else 1)
+diff --git a/test_mod_fix.py b/test_mod_fix.py
+new file mode 100644
+index 0000000000..9fb362fa51
+--- /dev/null
++++ b/test_mod_fix.py
+@@ -0,0 +1,50 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import DecimalField, IntegerField
++from django.db.models.expressions import CombinedExpression, Value
++
++# Test MOD operator with different numeric types
++def test_mod_operator():
++    # Create expressions with different numeric types
++    decimal_value = Value(10.5, output_field=DecimalField())
++    integer_value = Value(3, output_field=IntegerField())
++    
++    # Create a MOD expression
++    mod_expr = decimal_value % integer_value
++    
++    # Check if it's a CombinedExpression
++    print(f"Expression type: {type(mod_expr)}")
++    
++    # Try to resolve the output field
++    try:
++        output_field = mod_expr.output_field
++        print(f"Output field type: {type(output_field)}")
++        print("SUCCESS: MOD operator correctly resolves output field for different numeric types")
++        return True
++    except Exception as e:
++        print(f"ERROR: {e}")
++        print("FAILURE: MOD operator does not resolve output field for different numeric types")
++        return False
++
++if __name__ == "__main__":
++    success = test_mod_operator()
++    sys.exit(0 if success else 1)

@@ -1,0 +1,180 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..b9fa17490b
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,74 @@
++from sympy.physics.vector import ReferenceFrame
++from sympy.core.backend import S
++
++N = ReferenceFrame('N')
++
++# Test the original issue
++print("Testing original issue:")
++try:
++    result = sum([N.x, (0 * N.x)])
++    print("sum([N.x, (0 * N.x)]) =", result)
++except Exception as e:
++    print("Error:", e)
++
++# Test adding 0 to vectors
++print("\nTesting adding 0 to vectors:")
++try:
++    result = 0 + N.x
++    print("0 + N.x =", result)
++except Exception as e:
++    print("Error:", e)
++
++try:
++    result = N.x + 0
++    print("N.x + 0 =", result)
++except Exception as e:
++    print("Error:", e)
++
++# Test with float zero
++try:
++    result = 0.0 + N.x
++    print("0.0 + N.x =", result)
++except Exception as e:
++    print("Error:", e)
++
++try:
++    result = N.x + 0.0
++    print("N.x + 0.0 =", result)
++except Exception as e:
++    print("Error:", e)
++
++# Test with symbolic zero
++try:
++    result = S(0) + N.x
++    print("S(0) + N.x =", result)
++except Exception as e:
++    print("Error:", e)
++
++try:
++    result = N.x + S(0)
++    print("N.x + S(0) =", result)
++except Exception as e:
++    print("Error:", e)
++
++# Test normal vector addition still works
++print("\nTesting normal vector addition:")
++try:
++    result = N.x + N.y
++    print("N.x + N.y =", result)
++except Exception as e:
++    print("Error:", e)
++
++# Test that non-zero scalars still raise an error
++print("\nTesting that non-zero scalars still raise an error:")
++try:
++    result = 1 + N.x
++    print("1 + N.x =", result)
++except Exception as e:
++    print("1 + N.x correctly raises error:", type(e).__name__)
++
++try:
++    result = N.x + 1
++    print("N.x + 1 =", result)
++except Exception as e:
++    print("N.x + 1 correctly raises error:", type(e).__name__)
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..60b42e3ea9
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,26 @@
++# Final test to verify the fix
++from sympy.physics.vector import ReferenceFrame
++
++# Test the exact case from the issue
++N = ReferenceFrame('N')
++result = sum([N.x, (0 * N.x)])
++assert result == N.x, f"Expected N.x, got {result}"
++
++# Test that normal vector operations still work
++result = N.x + N.y
++assert str(result) == "N.x + N.y", f"Expected 'N.x + N.y', got {result}"
++
++# Test that non-zero scalars still raise errors
++try:
++    _ = 1 + N.x
++    assert False, "Should have raised TypeError"
++except TypeError:
++    pass  # Expected
++
++try:
++    _ = N.x + 1
++    assert False, "Should have raised TypeError"
++except TypeError:
++    pass  # Expected
++
++print("All tests passed!")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..fe3a041ead
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,12 @@
++from sympy.physics.vector import ReferenceFrame
++N = ReferenceFrame('N')
++print("Type of N.x:", type(N.x))
++print("Value of N.x:", N.x)
++print("Type of 0 * N.x:", type(0 * N.x))
++print("Value of 0 * N.x:", 0 * N.x)
++try:
++    result = sum([N.x, (0 * N.x)])
++    print("Sum result:", result)
++except Exception as e:
++    print("Error:", e)
++    print("Error type:", type(e))
+diff --git a/sympy/physics/vector/vector.py b/sympy/physics/vector/vector.py
+index a048ee57f1..e3b02683f8 100644
+--- a/sympy/physics/vector/vector.py
++++ b/sympy/physics/vector/vector.py
+@@ -717,10 +717,11 @@ class VectorTypeError(TypeError):
+     def __init__(self, other, want):
+         msg = filldedent("Expected an instance of %s, but received object "
+                          "'%s' of %s." % (type(want), other, type(other)))
+-        super(VectorTypeError, self).__init__(msg)
+-
+ 
+ def _check_vector(other):
+     if not isinstance(other, Vector):
+-        raise TypeError('A Vector must be supplied')
++        from sympy.core.backend import S
++        if other == 0 or other == 0.0 or other == S(0):
++            return Vector(0)
++        raise TypeError("A Vector must be supplied")
+     return other
+diff --git a/test_sum_behavior.py b/test_sum_behavior.py
+new file mode 100644
+index 0000000000..efd7013acb
+--- /dev/null
++++ b/test_sum_behavior.py
+@@ -0,0 +1,25 @@
++from sympy.physics.vector import ReferenceFrame
++N = ReferenceFrame('N')
++
++# Test what happens when we add 0 + N.x
++try:
++    result = 0 + N.x
++    print("0 + N.x =", result)
++    print("Type:", type(result))
++except Exception as e:
++    print("Error adding 0 + N.x:", e)
++
++# Test what happens when we add N.x + 0
++try:
++    result = N.x + 0
++    print("N.x + 0 =", result)
++    print("Type:", type(result))
++except Exception as e:
++    print("Error adding N.x + 0:", e)
++
++# Test sum with start parameter
++try:
++    result = sum([N.x, (0 * N.x)], N.x * 0)  # Start with a Vector
++    print("Sum with Vector start:", result)
++except Exception as e:
++    print("Error with sum and Vector start:", e)

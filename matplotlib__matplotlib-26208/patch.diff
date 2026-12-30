@@ -1,0 +1,389 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..c859ef38af
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,55 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++def print_datalim(*ax):
++    for ax_ in ax:
++        print(ax_.dataLim.intervaly, end=' / ')
++    print()
++
++print("=== Test 1: Original issue (string dates with stackplot) ===")
++df1_index = ['16 May', '17 May']
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++ax1.stackplot(df1_index, df1_values)
++ax2 = ax1.twinx()
++ax2.plot(df1_index, df2_values)
++print("Result:", end=' ')
++print_datalim(ax1, ax2)
++plt.close(fig)
++
++print("\n=== Test 2: Numeric values with stackplot ===")
++df1_index = [0, 1]
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++ax1.stackplot(df1_index, df1_values)
++ax2 = ax1.twinx()
++ax2.plot(df1_index, df2_values)
++print("Result:", end=' ')
++print_datalim(ax1, ax2)
++plt.close(fig)
++
++print("\n=== Test 3: Scatter plot with string dates ===")
++fig, ax1 = plt.subplots()
++x = ['A', 'B', 'C', 'D']
++y = [1, 2, 3, 4]
++ax1.scatter(x, y)
++ax2 = ax1.twinx()
++ax2.plot(['A', 'B', 'C', 'D'], [10, 20, 30, 40])
++print("Result:", end=' ')
++print_datalim(ax1, ax2)
++plt.close(fig)
++
++print("\n=== Test 4: Regular line plots (control) ===")
++fig, ax1 = plt.subplots()
++ax1.plot([0, 1, 2], [0, 1, 2])
++ax2 = ax1.twinx()
++ax2.plot([0, 1, 2], [10, 20, 30])
++print("Result:", end=' ')
++print_datalim(ax1, ax2)
++plt.close(fig)
++
++print("\nAll tests completed successfully!")
+diff --git a/detailed_reproduce.py b/detailed_reproduce.py
+new file mode 100644
+index 0000000000..8f32239cbc
+--- /dev/null
++++ b/detailed_reproduce.py
+@@ -0,0 +1,38 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++def print_datalim(*ax):
++    for ax_ in ax:
++        print(ax_.dataLim.intervaly, end=' / ')
++    print()
++
++df1_index = ['16 May', '17 May']  # == df2_index
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++print("Before stackplot:", end=' ')
++print_datalim(ax1)
++
++ax1.stackplot(df1_index, df1_values)
++print("After stackplot:", end=' ')
++print_datalim(ax1)
++
++# Let's check what the dataLim looks like before twinx
++print("DataLim before twinx:", ax1.dataLim.get_points())
++
++ax2 = ax1.twinx()  # instantiate a second axes that shares the same x-axis
++print("After twinx:", end=' ')
++print_datalim(ax1, ax2)
++
++# Let's check what the dataLim looks like after twinx
++print("DataLim after twinx:")
++print("  ax1:", ax1.dataLim.get_points())
++print("  ax2:", ax2.dataLim.get_points())
++
++ax2.plot(df1_index, df2_values)
++print("After plot on ax2:", end=' ')
++print_datalim(ax1, ax2)
++
++plt.close(fig)
+diff --git a/lib/matplotlib/axes/_base.py b/lib/matplotlib/axes/_base.py
+index 5203e3232c..18ad7b3b9e 100644
+--- a/lib/matplotlib/axes/_base.py
++++ b/lib/matplotlib/axes/_base.py
+@@ -2458,8 +2458,7 @@ class _AxesBase(martist.Artist):
+         visible_only : bool, default: False
+             Whether to exclude invisible artists.
+         """
+-        # Collections are deliberately not supported (yet); see
+-        # the TODO note in artists.py.
++        # Handle all artists including Collections.
+         self.dataLim.ignore(True)
+         self.dataLim.set_points(mtransforms.Bbox.null().get_points())
+         self.ignore_existing_data_limits = True
+@@ -2470,6 +2469,14 @@ class _AxesBase(martist.Artist):
+                     self._update_line_limits(artist)
+                 elif isinstance(artist, mpatches.Patch):
+                     self._update_patch_limits(artist)
++                elif isinstance(artist, mcoll.Collection):
++                    # Handle Collections by getting their data limits
++                    datalim = artist.get_datalim(self.transData)
++                    points = datalim.get_points()
++                    if not np.isinf(datalim.minpos).all():
++                        # Include minpos to ensure log scales work correctly
++                        points = np.concatenate([points, [datalim.minpos]])
++                    self.update_datalim(points)
+                 elif isinstance(artist, mimage.AxesImage):
+                     self._update_image_limits(artist)
+ 
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..d59de9e7c1
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,27 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++def print_datalim(*ax):
++    for ax_ in ax:
++        print(ax_.dataLim.intervaly, end=' / ')
++    print()
++
++df1_index = ['16 May', '17 May']  # == df2_index
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++ax1.stackplot(df1_index, df1_values)
++print("After stackplot:", end=' ')
++print_datalim(ax1)
++
++ax2 = ax1.twinx()  # instantiate a second axes that shares the same x-axis
++print("After twinx:", end=' ')
++print_datalim(ax1, ax2)
++
++ax2.plot(df1_index, df2_values)
++print("After plot on ax2:", end=' ')
++print_datalim(ax1, ax2)
++
++plt.close(fig)
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..5912f7746e
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,38 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++def print_datalim(*ax):
++    for ax_ in ax:
++        print(ax_.dataLim.intervaly, end=' / ')
++    print()
++
++# Use numeric x values to avoid conversion issues
++df1_index = [0, 1]  # == df2_index
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++print("Before stackplot:", end=' ')
++print_datalim(ax1)
++
++ax1.stackplot(df1_index, df1_values)
++print("After stackplot:", end=' ')
++print_datalim(ax1)
++
++# Check dataLim before twinx
++print("DataLim before twinx:", ax1.dataLim.get_points())
++
++ax2 = ax1.twinx()
++print("After twinx:", end=' ')
++print_datalim(ax1, ax2)
++
++# Check dataLim after twinx but before plotting on ax2
++print("DataLim after twinx but before ax2.plot:", ax1.dataLim.get_points())
++
++# Now plot on ax2
++ax2.plot(df1_index, df2_values)
++print("After plotting on ax2:", end=' ')
++print_datalim(ax1, ax2)
++
++plt.close(fig)
+diff --git a/string_dates_test.py b/string_dates_test.py
+new file mode 100644
+index 0000000000..4a94c57adb
+--- /dev/null
++++ b/string_dates_test.py
+@@ -0,0 +1,37 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++def print_datalim(*ax):
++    for ax_ in ax:
++        print(ax_.dataLim.intervaly, end=' / ')
++    print()
++
++df1_index = ['16 May', '17 May']  # == df2_index
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++print("Before stackplot:", end=' ')
++print_datalim(ax1)
++
++ax1.stackplot(df1_index, df1_values)
++print("After stackplot:", end=' ')
++print_datalim(ax1)
++
++# Check dataLim before twinx
++print("DataLim before twinx:", ax1.dataLim.get_points())
++
++ax2 = ax1.twinx()
++print("After twinx:", end=' ')
++print_datalim(ax1, ax2)
++
++# Check dataLim after twinx but before plotting on ax2
++print("DataLim after twinx but before ax2.plot:", ax1.dataLim.get_points())
++
++# Now plot on ax2
++ax2.plot(df1_index, df2_values)
++print("After plotting on ax2:", end=' ')
++print_datalim(ax1, ax2)
++
++plt.close(fig)
+diff --git a/targeted_test.py b/targeted_test.py
+new file mode 100644
+index 0000000000..1a41b9ef43
+--- /dev/null
++++ b/targeted_test.py
+@@ -0,0 +1,39 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++def print_datalim(*ax):
++    for ax_ in ax:
++        print(ax_.dataLim.intervaly, end=' / ')
++    print()
++
++df1_index = ['16 May', '17 May']  # == df2_index
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++print("Before stackplot:", end=' ')
++print_datalim(ax1)
++
++ax1.stackplot(df1_index, df1_values)
++print("After stackplot:", end=' ')
++print_datalim(ax1)
++
++# Check dataLim before twinx
++print("DataLim before twinx:", ax1.dataLim.get_points())
++
++ax2 = ax1.twinx()
++print("After twinx:", end=' ')
++print_datalim(ax1, ax2)
++
++# Check dataLim after twinx but before plotting on ax2
++print("DataLim after twinx but before ax2.plot:", ax1.dataLim.get_points())
++
++# Now let's manually check what happens when we add the line to ax2
++line = plt.Line2D(df1_index, df2_values)
++print("About to add line to ax2...")
++ax2.add_line(line)
++print("After adding line to ax2:", end=' ')
++print_datalim(ax1, ax2)
++
++plt.close(fig)
+diff --git a/test_other_collections.py b/test_other_collections.py
+new file mode 100644
+index 0000000000..d91ee370e5
+--- /dev/null
++++ b/test_other_collections.py
+@@ -0,0 +1,39 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++# Monkey patch relim to see when it's called
++original_relim = plt.Axes.relim
++
++def patched_relim(self, visible_only=False):
++    print(f"relim called on {self}")
++    return original_relim(self, visible_only)
++
++plt.Axes.relim = patched_relim
++
++def print_datalim(*ax):
++    for ax_ in ax:
++        print(ax_.dataLim.intervaly, end=' / ')
++    print()
++
++# Test with scatter plot (PathCollection)
++fig, ax1 = plt.subplots()
++
++print("Before scatter:", end=' ')
++print_datalim(ax1)
++
++x = np.random.randn(100)
++y = np.random.randn(100)
++ax1.scatter(x, y)
++print("After scatter:", end=' ')
++print_datalim(ax1)
++
++ax2 = ax1.twinx()
++print("After twinx:", end=' ')
++print_datalim(ax1, ax2)
++
++# Plot on ax2 to trigger unit change
++ax2.plot([0, 1], [0, 1])
++print("After plotting on ax2:", end=' ')
++print_datalim(ax1, ax2)
++
++plt.close(fig)
+diff --git a/test_relim.py b/test_relim.py
+new file mode 100644
+index 0000000000..2c189951d4
+--- /dev/null
++++ b/test_relim.py
+@@ -0,0 +1,39 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++# Monkey patch relim to see when it's called
++original_relim = plt.Axes.relim
++
++def patched_relim(self, visible_only=False):
++    print(f"relim called on {self}")
++    return original_relim(self, visible_only)
++
++plt.Axes.relim = patched_relim
++
++def print_datalim(*ax):
++    for ax_ in ax:
++        print(ax_.dataLim.intervaly, end=' / ')
++    print()
++
++df1_index = ['16 May', '17 May']  # == df2_index
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++print("Before stackplot:", end=' ')
++print_datalim(ax1)
++
++ax1.stackplot(df1_index, df1_values)
++print("After stackplot:", end=' ')
++print_datalim(ax1)
++
++ax2 = ax1.twinx()
++print("After twinx:", end=' ')
++print_datalim(ax1, ax2)
++
++ax2.plot(df1_index, df2_values)
++print("After plotting on ax2:", end=' ')
++print_datalim(ax1, ax2)
++
++plt.close(fig)

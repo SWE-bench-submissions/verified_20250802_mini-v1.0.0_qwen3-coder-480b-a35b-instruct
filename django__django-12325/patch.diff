@@ -1,0 +1,307 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..bd5a5c3219
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,120 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Add current directory to path
++sys.path.insert(0, '.')
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django.core.exceptions import ImproperlyConfigured
++
++print("Running comprehensive tests...")
++
++# Test 1: Original issue - document_ptr first
++try:
++    class Document(models.Model):
++        class Meta:
++            app_label = 'contenttypes'
++
++    class Picking(Document):
++        document_ptr = models.OneToOneField(Document, on_delete=models.CASCADE, parent_link=True, related_name='+')
++        origin = models.OneToOneField(Document, related_name='picking', on_delete=models.PROTECT)
++        
++        class Meta:
++            app_label = 'contenttypes'
++
++    print("Test 1 (document_ptr first): PASSED")
++except Exception as e:
++    print(f"Test 1 (document_ptr first): FAILED - {e}")
++
++# Test 2: Original issue - origin first (should still work)
++try:
++    class Document2(models.Model):
++        class Meta:
++            app_label = 'contenttypes'
++
++    class Picking2(Document2):
++        origin = models.OneToOneField(Document2, related_name='picking2', on_delete=models.PROTECT)
++        document_ptr = models.OneToOneField(Document2, on_delete=models.CASCADE, parent_link=True, related_name='+')
++        
++        class Meta:
++            app_label = 'contenttypes'
++
++    print("Test 2 (origin first): PASSED")
++except Exception as e:
++    print(f"Test 2 (origin first): FAILED - {e}")
++
++# Test 3: Multiple non-parent OneToOneFields
++try:
++    class Document3(models.Model):
++        class Meta:
++            app_label = 'contenttypes'
++
++    class Picking3(Document3):
++        document_ptr = models.OneToOneField(Document3, on_delete=models.CASCADE, parent_link=True, related_name='+')
++        origin = models.OneToOneField(Document3, related_name='picking_origin', on_delete=models.PROTECT)
++        destination = models.OneToOneField(Document3, related_name='picking_destination', on_delete=models.PROTECT)
++        
++        class Meta:
++            app_label = 'contenttypes'
++
++    print("Test 3 (multiple non-parent OneToOneFields): PASSED")
++except Exception as e:
++    print(f"Test 3 (multiple non-parent OneToOneFields): FAILED - {e}")
++
++# Test 4: No explicit parent_link (should auto-create)
++try:
++    class Document4(models.Model):
++        class Meta:
++            app_label = 'contenttypes'
++
++    class Picking4(Document4):
++        origin = models.OneToOneField(Document4, related_name='picking4', on_delete=models.PROTECT)
++        
++        class Meta:
++            app_label = 'contenttypes'
++
++    print("Test 4 (auto-created parent link): PASSED")
++except Exception as e:
++    print(f"Test 4 (auto-created parent link): FAILED - {e}")
++
++# Test 5: Explicit parent_link=False (should not be treated as parent link)
++try:
++    class Document5(models.Model):
++        class Meta:
++            app_label = 'contenttypes'
++
++    class Picking5(Document5):
++        document_ptr = models.OneToOneField(Document5, on_delete=models.CASCADE, parent_link=True, related_name='+')
++        other_link = models.OneToOneField(Document5, related_name='picking5', on_delete=models.PROTECT, parent_link=False)
++        
++        class Meta:
++            app_label = 'contenttypes'
++
++    print("Test 5 (explicit parent_link=False): PASSED")
++except Exception as e:
++    print(f"Test 5 (explicit parent_link=False): FAILED - {e}")
++
++print("All tests completed!")
+diff --git a/django/db/models/base.py b/django/db/models/base.py
+index 8ea6c05ef9..24453e218a 100644
+--- a/django/db/models/base.py
++++ b/django/db/models/base.py
+@@ -202,7 +202,7 @@ class ModelBase(type):
+                 continue
+             # Locate OneToOneField instances.
+             for field in base._meta.local_fields:
+-                if isinstance(field, OneToOneField):
++                if isinstance(field, OneToOneField) and field.remote_field.parent_link:
+                     related = resolve_relation(new_class, field.remote_field.model)
+                     parent_links[make_model_tuple(related)] = field
+ 
+diff --git a/parent_link_test.py b/parent_link_test.py
+new file mode 100644
+index 0000000000..ce727092e4
+--- /dev/null
++++ b/parent_link_test.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Add current directory to path
++sys.path.insert(0, '.')
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django.core.exceptions import ImproperlyConfigured
++
++print("Testing parent link functionality...")
++
++# Test basic multi-table inheritance (should work)
++try:
++    class Place(models.Model):
++        name = models.CharField(max_length=100)
++        class Meta:
++            app_label = 'contenttypes'
++
++    class Restaurant(Place):
++        serves_hot_dogs = models.BooleanField(default=False)
++        class Meta:
++            app_label = 'contenttypes'
++
++    print("Basic inheritance test: PASSED")
++except Exception as e:
++    print(f"Basic inheritance test: FAILED - {e}")
++
++# Test explicit parent link
++try:
++    class Place2(models.Model):
++        name = models.CharField(max_length=100)
++        class Meta:
++            app_label = 'contenttypes'
++
++    class Restaurant2(Place2):
++        place_ptr = models.OneToOneField(Place2, on_delete=models.CASCADE, parent_link=True)
++        serves_hot_dogs = models.BooleanField(default=False)
++        class Meta:
++            app_label = 'contenttypes'
++
++    print("Explicit parent link test: PASSED")
++except Exception as e:
++    print(f"Explicit parent link test: FAILED - {e}")
++
++# Test the fix: parent link with other OneToOneFields
++try:
++    class Place3(models.Model):
++        name = models.CharField(max_length=100)
++        class Meta:
++            app_label = 'contenttypes'
++
++    class Restaurant3(Place3):
++        place_ptr = models.OneToOneField(Place3, on_delete=models.CASCADE, parent_link=True)
++        manager = models.OneToOneField(Place3, related_name='managed_restaurant', on_delete=models.PROTECT)
++        serves_hot_dogs = models.BooleanField(default=False)
++        class Meta:
++            app_label = 'contenttypes'
++
++    print("Parent link with other OneToOneFields test: PASSED")
++except Exception as e:
++    print(f"Parent link with other OneToOneFields test: FAILED - {e}")
++
++print("Parent link tests completed!")
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..4014ca083a
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Add current directory to path
++sys.path.insert(0, '.')
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django.core.exceptions import ImproperlyConfigured
++
++# Test case from the issue
++try:
++    class Document(models.Model):
++        class Meta:
++            app_label = 'contenttypes'
++
++    class Picking(Document):
++        document_ptr = models.OneToOneField(Document, on_delete=models.CASCADE, parent_link=True, related_name='+')
++        origin = models.OneToOneField(Document, related_name='picking', on_delete=models.PROTECT)
++        
++        class Meta:
++            app_label = 'contenttypes'
++
++    print("Test 1 (document_ptr first): PASSED")
++except ImproperlyConfigured as e:
++    print(f"Test 1 (document_ptr first): FAILED - {e}")
++except Exception as e:
++    print(f"Test 1 (document_ptr first): ERROR - {e}")
++
++# Test case that works according to the issue
++try:
++    class Document2(models.Model):
++        class Meta:
++            app_label = 'contenttypes'
++
++    class Picking2(Document2):
++        origin = models.OneToOneField(Document2, related_name='picking2', on_delete=models.PROTECT)
++        document_ptr = models.OneToOneField(Document2, on_delete=models.CASCADE, parent_link=True, related_name='+')
++        
++        class Meta:
++            app_label = 'contenttypes'
++
++    print("Test 2 (origin first): PASSED")
++except ImproperlyConfigured as e:
++    print(f"Test 2 (origin first): FAILED - {e}")
++except Exception as e:
++    print(f"Test 2 (origin first): ERROR - {e}")
++

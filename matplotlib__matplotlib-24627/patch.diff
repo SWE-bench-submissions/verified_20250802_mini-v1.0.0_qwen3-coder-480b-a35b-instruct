@@ -1,0 +1,177 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..6e2418cc40
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,54 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++print("=== Final Comprehensive Test ===")
++
++# Test 1: Basic cla() functionality
++print("\n1. Testing cla() with single artist:")
++f, a = plt.subplots()
++l, = a.plot([1, 2])
++print(f"   Before: l.axes = {l.axes}, l.figure = {l.figure}")
++a.cla()
++print(f"   After:  l.axes = {l.axes}, l.figure = {l.figure}")
++assert l.axes is None, "l.axes should be None after cla()"
++assert l.figure is None, "l.figure should be None after cla()"
++
++# Test 2: cla() with multiple artists
++print("\n2. Testing cla() with multiple artists:")
++f, a = plt.subplots()
++l1, = a.plot([1, 2])
++l2, = a.plot([2, 3])
++s = a.scatter([1, 2], [1, 2])
++print(f"   Before: l1.axes = {l1.axes}, l2.axes = {l2.axes}, s.axes = {s.axes}")
++a.cla()
++print(f"   After:  l1.axes = {l1.axes}, l2.axes = {l2.axes}, s.axes = {s.axes}")
++assert all(x.axes is None for x in [l1, l2, s]), "All artists' axes should be None after cla()"
++assert all(x.figure is None for x in [l1, l2, s]), "All artists' figures should be None after cla()"
++
++# Test 3: clf() functionality
++print("\n3. Testing clf() functionality:")
++f, a = plt.subplots()
++l, = a.plot([1, 2])
++print(f"   Before: l.axes = {l.axes}, l.figure = {l.figure}")
++plt.clf()
++print(f"   After:  l.axes = {l.axes}, l.figure = {l.figure}")
++assert l.axes is None, "l.axes should be None after clf()"
++assert l.figure is None, "l.figure should be None after clf()"
++
++# Test 4: Comparison with remove()
++print("\n4. Comparing cla() with remove():")
++f1, a1 = plt.subplots()
++l1, = a1.plot([1, 2])
++l1.remove()
++print(f"   remove(): l1.axes = {l1.axes}, l1.figure = {l1.figure}")
++
++f2, a2 = plt.subplots()
++l2, = a2.plot([1, 2])
++a2.cla()
++print(f"   cla():    l2.axes = {l2.axes}, l2.figure = {l2.figure}")
++
++assert l1.axes == l2.axes == None, "Both remove() and cla() should unset axes"
++assert l1.figure == l2.figure == None, "Both remove() and cla() should unset figure"
++
++print("\n=== All tests passed! ===")
++plt.close('all')
+diff --git a/lib/matplotlib/axes/_base.py b/lib/matplotlib/axes/_base.py
+index 90b0bf117e..c34f14c1dc 100644
+--- a/lib/matplotlib/axes/_base.py
++++ b/lib/matplotlib/axes/_base.py
+@@ -1308,7 +1308,12 @@ class _AxesBase(martist.Artist):
+         self._get_patches_for_fill = _process_plot_var_args(self, 'fill')
+ 
+         self._gridOn = mpl.rcParams['axes.grid']
+-        self._children = []
++        # Unset the .axes and .figure attributes of all deparented artists
++        for child in self._children:
++            if hasattr(child, "axes") and child.axes is self:
++                child.axes = None
++            if hasattr(child, "figure") and child.figure is self.figure:
++                child.figure = None
+         self._mouseover_set = _OrderedSet()
+         self.child_axes = []
+         self._current_image = None  # strictly for pyplot via _sci, _gci
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..5e36bade65
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,18 @@
++import matplotlib.pyplot as plt
++
++# Test the issue described in the PR
++print("Testing the issue...")
++
++# Case 1: l.remove() properly unsets .axes
++f, a = plt.subplots()
++l, = a.plot([1, 2])
++l.remove()
++print(f"l.remove(): l.axes = {l.axes}")
++
++# Case 2: a.cla() does not properly unset .axes
++f, a = plt.subplots()
++l, = a.plot([1, 2])
++a.cla()
++print(f"a.cla(): l.axes = {l.axes}")
++
++plt.close('all')
+diff --git a/test_clf.py b/test_clf.py
+new file mode 100644
+index 0000000000..e53b220318
+--- /dev/null
++++ b/test_clf.py
+@@ -0,0 +1,14 @@
++import matplotlib.pyplot as plt
++
++print("Testing clf() function...")
++
++# Test clf() function
++f, a = plt.subplots()
++l, = a.plot([1, 2])
++print(f"Before clf(): l.axes = {l.axes}")
++print(f"Before clf(): l.figure = {l.figure}")
++plt.clf()  # Clear the figure
++print(f"After clf(): l.axes = {l.axes}")
++print(f"After clf(): l.figure = {l.figure}")
++
++plt.close('all')
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..80cae221f8
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,31 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++print("Testing edge cases...")
++
++# Test 1: Multiple artists
++f, a = plt.subplots()
++l1, = a.plot([1, 2])
++l2, = a.plot([2, 3])
++s = a.scatter([1, 2], [1, 2])
++a.cla()
++print(f"Multiple artists - l1.axes = {l1.axes}")
++print(f"Multiple artists - l2.axes = {l2.axes}")
++print(f"Multiple artists - s.axes = {s.axes}")
++
++# Test 2: Nested clear operations
++f, a = plt.subplots()
++l, = a.plot([1, 2])
++a.cla()
++a.cla()  # Second clear should not cause issues
++print(f"Nested clear - l.axes = {l.axes}")
++
++# Test 3: Clear after remove
++f, a = plt.subplots()
++l, = a.plot([1, 2])
++l.remove()
++a.cla()  # Clear after remove should not cause issues
++print(f"Clear after remove - l.axes = {l.axes}")
++
++plt.close('all')
++print("All tests completed successfully!")
+diff --git a/test_figure_attribute.py b/test_figure_attribute.py
+new file mode 100644
+index 0000000000..38dc18c883
+--- /dev/null
++++ b/test_figure_attribute.py
+@@ -0,0 +1,12 @@
++import matplotlib.pyplot as plt
++
++print("Testing .figure attribute...")
++
++# Test that .figure attribute is also unset
++f, a = plt.subplots()
++l, = a.plot([1, 2])
++print(f"Before cla(): l.figure = {l.figure}")
++a.cla()
++print(f"After cla(): l.figure = {l.figure}")
++
++plt.close('all')

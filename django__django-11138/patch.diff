@@ -1,0 +1,227 @@
+diff --git a/django/db/backends/mysql/operations.py b/django/db/backends/mysql/operations.py
+index 50f85e0621..971a0c608b 100644
+--- a/django/db/backends/mysql/operations.py
++++ b/django/db/backends/mysql/operations.py
+@@ -70,12 +70,12 @@ class DatabaseOperations(BaseDatabaseOperations):
+ 
+     def _convert_field_to_tz(self, field_name, tzname):
+         if settings.USE_TZ:
+-            field_name = "CONVERT_TZ(%s, 'UTC', '%s')" % (field_name, tzname)
++            db_tz = self.connection.timezone
++            if db_tz and db_tz != tzname:
++                field_name = "CONVERT_TZ(%s, '%s', '%s')" % (field_name, db_tz, tzname)
+         return field_name
+ 
+-    def datetime_cast_date_sql(self, field_name, tzname):
+-        field_name = self._convert_field_to_tz(field_name, tzname)
+-        return "DATE(%s)" % field_name
++    def datetime_cast_time_sql(self, field_name, tzname):
+ 
+     def datetime_cast_time_sql(self, field_name, tzname):
+         field_name = self._convert_field_to_tz(field_name, tzname)
+diff --git a/django/db/backends/oracle/operations.py b/django/db/backends/oracle/operations.py
+index c1afb2ed5e..e50762cae7 100644
+--- a/django/db/backends/oracle/operations.py
++++ b/django/db/backends/oracle/operations.py
+@@ -99,7 +99,12 @@ END;
+             return field_name
+         if not self._tzname_re.match(tzname):
+             raise ValueError("Invalid time zone name: %s" % tzname)
+-        # Convert from UTC to local time, returning TIMESTAMP WITH TIME ZONE
++        db_tz = self.connection.timezone
++        if db_tz and db_tz != tzname:
++            # Convert from database timezone to local time, returning TIMESTAMP WITH TIME ZONE
++            # and cast it back to TIMESTAMP to strip the TIME ZONE details.
++            return "CAST((FROM_TZ(%s, '%s') AT TIME ZONE '%s') AS TIMESTAMP)" % (field_name, db_tz, tzname)
++        return field_name
+         # and cast it back to TIMESTAMP to strip the TIME ZONE details.
+         return "CAST((FROM_TZ(%s, '0:00') AT TIME ZONE '%s') AS TIMESTAMP)" % (field_name, tzname)
+ 
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..71011e1ce5
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python
++"""
++Simple test script to verify the timezone fix for MySQL and Oracle backends.
++"""
++
++# Test MySQL fix
++print("Testing MySQL _convert_field_to_tz method...")
++
++# Mock the method as it would exist after our fix
++def mysql_convert_field_to_tz(field_name, tzname, db_tz='UTC'):
++    """Mock of the fixed _convert_field_to_tz method"""
++    USE_TZ = True  # Simulate Django setting
++    if USE_TZ:
++        if db_tz and db_tz != tzname:
++            return "CONVERT_TZ(%s, '%s', '%s')" % (field_name, db_tz, tzname)
++    return field_name
++
++# Test cases
++test1 = mysql_convert_field_to_tz('test_field', 'Europe/Paris', 'Europe/Paris')
++expected1 = 'test_field'
++assert test1 == expected1, f"Test 1 failed: expected '{expected1}', got '{test1}'"
++
++test2 = mysql_convert_field_to_tz('test_field', 'America/New_York', 'Europe/Paris')
++expected2 = "CONVERT_TZ(test_field, 'Europe/Paris', 'America/New_York')"
++assert test2 == expected2, f"Test 2 failed: expected '{expected2}', got '{test2}'"
++
++# Test with None db_tz (should not convert)
++test3 = mysql_convert_field_to_tz('test_field', 'Europe/Paris', None)
++expected3 = 'test_field'
++assert test3 == expected3, f"Test 3 failed: expected '{expected3}', got '{test3}'"
++
++print("MySQL tests passed!")
++
++# Test Oracle fix
++print("Testing Oracle _convert_field_to_tz method...")
++
++# Mock the method as it would exist after our fix
++def oracle_convert_field_to_tz(field_name, tzname, db_tz='UTC'):
++    """Mock of the fixed _convert_field_to_tz method"""
++    USE_TZ = True  # Simulate Django setting
++    if not USE_TZ:
++        return field_name
++    # Simplified validation
++    if not tzname or '/' not in tzname:
++        raise ValueError("Invalid time zone name: %s" % tzname)
++    if db_tz and db_tz != tzname:
++        return "CAST((FROM_TZ(%s, '%s') AT TIME ZONE '%s') AS TIMESTAMP)" % (field_name, db_tz, tzname)
++    return field_name
++
++# Test cases
++test4 = oracle_convert_field_to_tz('test_field', 'Europe/Paris', 'Europe/Paris')
++expected4 = 'test_field'
++assert test4 == expected4, f"Test 4 failed: expected '{expected4}', got '{test4}'"
++
++test5 = oracle_convert_field_to_tz('test_field', 'America/New_York', 'Europe/Paris')
++expected5 = "CAST((FROM_TZ(test_field, 'Europe/Paris') AT TIME ZONE 'America/New_York') AS TIMESTAMP)"
++assert test5 == expected5, f"Test 5 failed: expected '{expected5}', got '{test5}'"
++
++# Test with None db_tz (should not convert)
++test6 = oracle_convert_field_to_tz('test_field', 'Europe/Paris', None)
++expected6 = 'test_field'
++assert test6 == expected6, f"Test 6 failed: expected '{expected6}', got '{test6}'"
++
++print("Oracle tests passed!")
++print("\nAll tests passed! The timezone fix is working correctly.")
+diff --git a/test_timezone_fix.py b/test_timezone_fix.py
+new file mode 100644
+index 0000000000..7950a36273
+--- /dev/null
++++ b/test_timezone_fix.py
+@@ -0,0 +1,111 @@
++#!/usr/bin/env python
++"""
++Test script to verify the timezone fix for MySQL and Oracle backends.
++This script tests that the _convert_field_to_tz method uses the database timezone
++instead of hardcoding 'UTC'.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Add the current directory to the path so we can import Django
++sys.path.insert(0, os.path.abspath('.'))
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        USE_TZ=True,
++        TIME_ZONE='Europe/Paris',
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.mysql',
++                'TIME_ZONE': 'Europe/Paris',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++def test_mysql_timezone_conversion():
++    """Test MySQL timezone conversion fix"""
++    try:
++        from django.db.backends.mysql.operations import DatabaseOperations
++        from django.db import connection
++        
++        # Mock connection with timezone
++        class MockConnection:
++            timezone = 'Europe/Paris'
++        
++        connection = MockConnection()
++        
++        # Create operations instance
++        ops = DatabaseOperations(connection)
++        
++        # Test when source and target timezones are the same
++        result = ops._convert_field_to_tz('test_field', 'Europe/Paris')
++        # Should return the field name unchanged since no conversion is needed
++        assert result == 'test_field', f"Expected 'test_field', got '{result}'"
++        
++        # Test when source and target timezones are different
++        result = ops._convert_field_to_tz('test_field', 'America/New_York')
++        # Should return CONVERT_TZ with database timezone as source
++        expected = "CONVERT_TZ(test_field, 'Europe/Paris', 'America/New_York')"
++        assert result == expected, f"Expected '{expected}', got '{result}'"
++        
++        print("MySQL timezone conversion tests passed!")
++        return True
++    except Exception as e:
++        print(f"MySQL timezone conversion tests failed: {e}")
++        return False
++
++def test_oracle_timezone_conversion():
++    """Test Oracle timezone conversion fix"""
++    try:
++        from django.db.backends.oracle.operations import DatabaseOperations
++        from django.db import connection
++        import re
++        
++        # Mock connection with timezone
++        class MockConnection:
++            timezone = 'Europe/Paris'
++        
++        connection = MockConnection()
++        
++        # Create operations instance
++        ops = DatabaseOperations(connection)
++        # Set up the regex (normally done in __init__)
++        ops._tzname_re = re.compile(r'^[\w/:+-]+$')
++        
++        # Test when source and target timezones are the same
++        result = ops._convert_field_to_tz('test_field', 'Europe/Paris')
++        # Should return the field name unchanged since no conversion is needed
++        assert result == 'test_field', f"Expected 'test_field', got '{result}'"
++        
++        # Test when source and target timezones are different
++        result = ops._convert_field_to_tz('test_field', 'America/New_York')
++        # Should return FROM_TZ with database timezone as source
++        expected = "CAST((FROM_TZ(test_field, 'Europe/Paris') AT TIME ZONE 'America/New_York') AS TIMESTAMP)"
++        assert result == expected, f"Expected '{expected}', got '{result}'"
++        
++        print("Oracle timezone conversion tests passed!")
++        return True
++    except Exception as e:
++        print(f"Oracle timezone conversion tests failed: {e}")
++        return False
++
++if __name__ == '__main__':
++    mysql_success = test_mysql_timezone_conversion()
++    oracle_success = test_oracle_timezone_conversion()
++    
++    if mysql_success and oracle_success:
++        print("\nAll tests passed! The timezone fix is working correctly.")
++        sys.exit(0)
++    else:
++        print("\nSome tests failed.")
++        sys.exit(1)

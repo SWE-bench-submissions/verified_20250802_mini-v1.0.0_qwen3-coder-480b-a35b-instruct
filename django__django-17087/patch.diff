@@ -1,0 +1,107 @@
+diff --git a/django/db/migrations/serializer.py b/django/db/migrations/serializer.py
+index d88cda6e20..06657ebaab 100644
+--- a/django/db/migrations/serializer.py
++++ b/django/db/migrations/serializer.py
+@@ -168,7 +168,7 @@ class FunctionTypeSerializer(BaseSerializer):
+         ):
+             klass = self.value.__self__
+             module = klass.__module__
+-            return "%s.%s.%s" % (module, klass.__name__, self.value.__name__), {
++            return "%s.%s.%s" % (module, klass.__qualname__, self.value.__name__), {
+                 "import %s" % module
+             }
+         # Further error checking
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..5f8a097fbc
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,51 @@
++import sys
++import os
++
++# Add the django directory to the path
++sys.path.insert(0, '.')
++
++from django.db.migrations.serializer import serializer_factory
++
++# Test 1: Regular function
++def regular_function():
++    return "test"
++
++serializer = serializer_factory(regular_function)
++serialized, imports = serializer.serialize()
++print("Regular function:", serialized)
++
++# Test 2: Class method from top-level class
++class TopLevelClass:
++    @classmethod
++    def class_method(cls):
++        return "test"
++
++serializer = serializer_factory(TopLevelClass.class_method)
++serialized, imports = serializer.serialize()
++print("Top-level class method:", serialized)
++
++# Test 3: Nested class method (the main issue)
++class OuterClass:
++    class InnerClass:
++        @classmethod
++        def nested_method(cls):
++            return "test"
++
++serializer = serializer_factory(OuterClass.InnerClass.nested_method)
++serialized, imports = serializer.serialize()
++print("Nested class method:", serialized)
++
++# Test 4: Method from regular instance (not a class method)
++class RegularClass:
++    def instance_method(self):
++        return "test"
++
++instance = RegularClass()
++serializer = serializer_factory(instance.instance_method)
++try:
++    serialized, imports = serializer.serialize()
++    print("Instance method:", serialized)
++except Exception as e:
++    print("Instance method serialization failed as expected:", str(e))
++
++print("All tests completed.")
+diff --git a/test_nested_class_method.py b/test_nested_class_method.py
+new file mode 100644
+index 0000000000..1af39876d0
+--- /dev/null
++++ b/test_nested_class_method.py
+@@ -0,0 +1,31 @@
++import sys
++import os
++
++# Add the django directory to the path
++sys.path.insert(0, '.')
++
++from django.db.migrations.serializer import serializer_factory
++
++# Simulate the nested class structure from the issue
++class Profile:
++    class Capability:
++        BASIC = ("BASIC", "Basic")
++        PROFESSIONAL = ("PROFESSIONAL", "Professional")
++        
++        @classmethod
++        def default(cls):
++            return [cls.BASIC]
++
++# Test serialization of the nested class method
++serializer = serializer_factory(Profile.Capability.default)
++serialized, imports = serializer.serialize()
++
++print("Serialized:", serialized)
++print("Imports:", imports)
++
++# Check if the serialized string contains the qualified name
++if "Profile.Capability.default" in serialized:
++    print("SUCCESS: Fix works correctly!")
++else:
++    print("FAILURE: Fix did not work as expected.")
++    print("Expected to find 'Profile.Capability.default' in serialized string")

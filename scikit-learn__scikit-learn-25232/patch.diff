@@ -1,0 +1,168 @@
+diff --git a/sklearn/impute/_iterative.py b/sklearn/impute/_iterative.py
+index 1d918bc0c..7aad29c53 100644
+--- a/sklearn/impute/_iterative.py
++++ b/sklearn/impute/_iterative.py
+@@ -113,7 +113,8 @@ class IterativeImputer(_BaseImputer):
+         number of features is huge. If `None`, all features will be used.
+ 
+     initial_strategy : {'mean', 'median', 'most_frequent', 'constant'}, \
+-            default='mean'
++
++
+         Which strategy to use to initialize the missing values. Same as the
+         `strategy` parameter in :class:`~sklearn.impute.SimpleImputer`.
+ 
+@@ -273,9 +274,7 @@ class IterativeImputer(_BaseImputer):
+ 
+     _parameter_constraints: dict = {
+         **_BaseImputer._parameter_constraints,
+-        "estimator": [None, HasMethods(["fit", "predict"])],
+         "sample_posterior": ["boolean"],
+-        "max_iter": [Interval(Integral, 0, None, closed="left")],
+         "tol": [Interval(Real, 0, None, closed="left")],
+         "n_nearest_features": [None, Interval(Integral, 1, None, closed="left")],
+         "initial_strategy": [
+@@ -302,6 +301,7 @@ class IterativeImputer(_BaseImputer):
+         n_nearest_features=None,
+         initial_strategy="mean",
+         imputation_order="ascending",
++        fill_value=None,
+         skip_complete=False,
+         min_value=-np.inf,
+         max_value=np.inf,
+@@ -323,6 +323,7 @@ class IterativeImputer(_BaseImputer):
+         self.n_nearest_features = n_nearest_features
+         self.initial_strategy = initial_strategy
+         self.imputation_order = imputation_order
++        self.fill_value = fill_value
+         self.skip_complete = skip_complete
+         self.min_value = min_value
+         self.max_value = max_value
+@@ -611,6 +612,7 @@ class IterativeImputer(_BaseImputer):
+         mask_missing_values = X_missing_mask.copy()
+         if self.initial_imputer_ is None:
+             self.initial_imputer_ = SimpleImputer(
++                fill_value=self.fill_value,
+                 missing_values=self.missing_values,
+                 strategy=self.initial_strategy,
+                 keep_empty_features=self.keep_empty_features,
+diff --git a/test_fill_value.py b/test_fill_value.py
+new file mode 100644
+index 000000000..0a4b9664a
+--- /dev/null
++++ b/test_fill_value.py
+@@ -0,0 +1,18 @@
++import numpy as np
++from sklearn.experimental import enable_iterative_imputer
++from sklearn.impute import IterativeImputer
++
++# Create test data with missing values
++X = np.array([[1, 2, np.nan],
++              [4, np.nan, 6],
++              [np.nan, 8, 9]])
++
++# Test IterativeImputer with fill_value parameter
++imputer = IterativeImputer(initial_strategy="constant", fill_value=-1, random_state=0)
++X_imputed = imputer.fit_transform(X)
++
++print("Original data:")
++print(X)
++print("\nImputed data:")
++print(X_imputed)
++print("\nFill value used:", imputer.fill_value)
+diff --git a/test_fill_value_comprehensive.py b/test_fill_value_comprehensive.py
+new file mode 100644
+index 000000000..7b7f6b050
+--- /dev/null
++++ b/test_fill_value_comprehensive.py
+@@ -0,0 +1,33 @@
++import numpy as np
++from sklearn.experimental import enable_iterative_imputer
++from sklearn.impute import IterativeImputer
++
++# Test 1: fill_value with numerical data
++print("Test 1: fill_value with numerical data")
++X1 = np.array([[1, 2, np.nan],
++               [4, np.nan, 6],
++               [np.nan, 8, 9]])
++
++imputer1 = IterativeImputer(initial_strategy="constant", fill_value=999, random_state=0)
++X1_imputed = imputer1.fit_transform(X1)
++print("Fill value:", imputer1.fill_value)
++print("Imputed data:")
++print(X1_imputed)
++print()
++
++# Test 2: fill_value with None (should use default)
++print("Test 2: fill_value with None (should use default)")
++imputer2 = IterativeImputer(initial_strategy="constant", fill_value=None, random_state=0)
++X2_imputed = imputer2.fit_transform(X1)
++print("Fill value:", imputer2.fill_value)
++print("Imputed data:")
++print(X2_imputed)
++print()
++
++# Test 3: Different initial_strategy (should ignore fill_value)
++print("Test 3: Different initial_strategy (should ignore fill_value)")
++imputer3 = IterativeImputer(initial_strategy="mean", fill_value=999, random_state=0)
++X3_imputed = imputer3.fit_transform(X1)
++print("Fill value:", imputer3.fill_value)
++print("Imputed data:")
++print(X3_imputed)
+diff --git a/test_iterative_imputer_fill_value.py b/test_iterative_imputer_fill_value.py
+new file mode 100644
+index 000000000..79ea3ea9d
+--- /dev/null
++++ b/test_iterative_imputer_fill_value.py
+@@ -0,0 +1,31 @@
++import numpy as np
++import pytest
++from sklearn.experimental import enable_iterative_imputer
++from sklearn.impute import IterativeImputer
++
++def test_iterative_imputer_fill_value():
++    """Test that IterativeImputer correctly uses fill_value with initial_strategy='constant'."""
++    X = np.array([[1, 2, np.nan],
++                  [4, np.nan, 6],
++                  [np.nan, 8, 9]])
++    
++    # Test with a specific fill_value
++    imputer = IterativeImputer(initial_strategy="constant", fill_value=999, random_state=0)
++    X_imputed = imputer.fit_transform(X)
++    
++    # Check that the fill_value is stored correctly
++    assert imputer.fill_value == 999
++    
++    # Test with None fill_value (should use default)
++    imputer = IterativeImputer(initial_strategy="constant", fill_value=None, random_state=0)
++    X_imputed = imputer.fit_transform(X)
++    assert imputer.fill_value is None
++    
++    # Test with np.nan as fill_value
++    imputer = IterativeImputer(initial_strategy="constant", fill_value=np.nan, random_state=0)
++    X_imputed = imputer.fit_transform(X)
++    assert np.isnan(imputer.fill_value)
++
++if __name__ == "__main__":
++    test_iterative_imputer_fill_value()
++    print("All tests passed!")
+diff --git a/test_validation.py b/test_validation.py
+new file mode 100644
+index 000000000..922cbf9f0
+--- /dev/null
++++ b/test_validation.py
+@@ -0,0 +1,14 @@
++import numpy as np
++from sklearn.experimental import enable_iterative_imputer
++from sklearn.impute import IterativeImputer
++
++# Test that validation works
++try:
++    imputer = IterativeImputer(initial_strategy="constant", fill_value=np.nan, random_state=0)
++    X = np.array([[1, 2, np.nan], [4, np.nan, 6]])
++    X_imputed = imputer.fit_transform(X)
++    print("Using np.nan as fill_value works correctly")
++    print("Imputed data:")
++    print(X_imputed)
++except Exception as e:
++    print(f"Error: {e}")

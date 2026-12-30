@@ -1,0 +1,339 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..f1503d592a
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,43 @@
++import sys
++sys.path.insert(0, '.')
++
++from sympy.core.symbol import Symbol
++from sympy.core.singleton import S
++from sympy.sets.contains import Contains
++from sympy.functions.elementary.piecewise import Piecewise
++
++def final_test():
++    print("=== Testing the fix for the original issue ===")
++    
++    x = Symbol('x')
++    
++    # Original issue: Contains.as_set() returned Contains instead of a set
++    print("\n1. Testing Contains.as_set() behavior:")
++    result = Contains(x, S.Reals).as_set()
++    print(f"   Contains(x, S.Reals).as_set() = {result}")
++    print(f"   Type: {type(result)}")
++    assert hasattr(result, 'as_relational'), "Result should be a set with as_relational method"
++    
++    # Original failing case: Piecewise with Contains
++    print("\n2. Testing Piecewise with Contains (original failing case):")
++    try:
++        piecewise = Piecewise((6, Contains(x, S.Reals)), (7, True))
++        print(f"   Success: {piecewise}")
++    except Exception as e:
++        print(f"   Failed with error: {e}")
++        raise
++    
++    # Additional tests to ensure robustness
++    print("\n3. Testing other Contains.as_set() cases:")
++    result = Contains(2, S.Reals).as_set()
++    print(f"   Contains(2, S.Reals).as_set() = {result}")
++    assert result == S.UniversalSet
++    
++    result = Contains(-2, S.Naturals).as_set()
++    print(f"   Contains(-2, S.Naturals).as_set() = {result}")
++    assert result == S.EmptySet
++    
++    print("\n=== All tests passed! The issue has been fixed. ===")
++
++if __name__ == "__main__":
++    final_test()
+diff --git a/sympy/sets/contains.py b/sympy/sets/contains.py
+index b2d4268d12..9deca49029 100644
+--- a/sympy/sets/contains.py
++++ b/sympy/sets/contains.py
+@@ -45,4 +45,26 @@ def binary_symbols(self):
+             isinstance(i, (Eq, Ne))])
+ 
+     def as_set(self):
+-        raise NotImplementedError()
++        """
++        Rewrite Contains expression in terms of real sets.
++
++        Examples
++        ========
++
++        >>> from sympy import Symbol, S
++        >>> x = Symbol('x')
++        >>> from sympy.sets.contains import Contains
++        >>> Contains(x, S.Reals).as_set()
++        Reals
++        >>> Contains(2, S.Reals).as_set()
++        UniversalSet
++        >>> Contains(-2, S.Naturals).as_set()
++        EmptySet
++        """
++        if self is S.true:
++            return S.UniversalSet
++        elif self is S.false:
++            return S.EmptySet
++        else:
++            # For Contains(x, S), return S
++            return self.args[1]
+diff --git a/sympy/sets/tests/test_contains.py b/sympy/sets/tests/test_contains.py
+index 1973fed19c..6caad7156b 100644
+--- a/sympy/sets/tests/test_contains.py
++++ b/sympy/sets/tests/test_contains.py
+@@ -41,11 +41,10 @@ def test_binary_symbols():
+ def test_as_set():
+     x = Symbol('x')
+     y = Symbol('y')
+-    # Contains is a BooleanFunction whose value depends on an arg's
+-    # containment in a Set -- rewriting as a Set is not yet implemented
+-    raises(NotImplementedError, lambda:
+-           Contains(x, FiniteSet(y)).as_set())
+-
++    # Test as_set() method for Contains
++    assert Contains(x, FiniteSet(y)).as_set() == FiniteSet(y)
++    assert Contains(2, S.Reals).as_set() == S.UniversalSet
++    assert Contains(-2, S.Naturals).as_set() == S.EmptySet
+ def test_type_error():
+     # Pass in a parameter not of type "set"
+     raises(TypeError, lambda: Contains(2, None))
+diff --git a/test_as_set_fix.py b/test_as_set_fix.py
+new file mode 100644
+index 0000000000..c75d009505
+--- /dev/null
++++ b/test_as_set_fix.py
+@@ -0,0 +1,29 @@
++import sys
++sys.path.insert(0, '.')
++
++from sympy.core.symbol import Symbol
++from sympy.core.singleton import S
++from sympy.sets.contains import Contains
++from sympy.sets.sets import FiniteSet
++
++def test_as_set():
++    x = Symbol('x')
++    y = Symbol('y')
++    
++    # Test as_set() method for Contains
++    result1 = Contains(x, FiniteSet(y)).as_set()
++    expected1 = FiniteSet(y)
++    assert result1 == expected1, f"Expected {expected1}, got {result1}"
++    
++    result2 = Contains(2, S.Reals).as_set()
++    expected2 = S.UniversalSet
++    assert result2 == expected2, f"Expected {expected2}, got {result2}"
++    
++    result3 = Contains(-2, S.Naturals).as_set()
++    expected3 = S.EmptySet
++    assert result3 == expected3, f"Expected {expected3}, got {result3}"
++    
++    print("All tests passed!")
++
++if __name__ == "__main__":
++    test_as_set()
+diff --git a/test_basic_functionality.py b/test_basic_functionality.py
+new file mode 100644
+index 0000000000..5efe55806d
+--- /dev/null
++++ b/test_basic_functionality.py
+@@ -0,0 +1,28 @@
++import sys
++sys.path.insert(0, '.')
++
++from sympy.core.symbol import Symbol
++from sympy.core.singleton import S
++from sympy.sets.contains import Contains
++from sympy.core.numbers import Integer
++
++def test_basic_functionality():
++    # Test basic Contains functionality (should still work)
++    result = Contains(Integer(2), S.Integers)
++    print(f"Contains(Integer(2), S.Integers) = {result}")
++    assert result is S.true
++    
++    result = Contains(Integer(-2), S.Naturals)
++    print(f"Contains(Integer(-2), S.Naturals) = {result}")
++    assert result is S.false
++    
++    x = Symbol('x')
++    i = Symbol('i', integer=True)
++    result = Contains(i, S.Naturals)
++    print(f"Contains(i, S.Naturals) = {result}")
++    # Should remain unevaluated
++    
++    print("Basic functionality tests passed!")
++
++if __name__ == "__main__":
++    test_basic_functionality()
+diff --git a/test_broad.py b/test_broad.py
+new file mode 100644
+index 0000000000..fe326f5586
+--- /dev/null
++++ b/test_broad.py
+@@ -0,0 +1,34 @@
++import sys
++sys.path.insert(0, '.')
++
++from sympy.core.symbol import Symbol
++from sympy.core.singleton import S
++from sympy.sets.contains import Contains
++from sympy.sets.sets import FiniteSet
++from sympy.functions.elementary.piecewise import Piecewise
++
++def test_broad():
++    x = Symbol('x')
++    
++    # Test the original issue from the PR
++    result = Contains(x, S.Reals).as_set()
++    print(f"Contains(x, S.Reals).as_set() = {result}")
++    assert result == S.Reals
++    
++    # Test Piecewise with Contains (the original failing case)
++    piecewise = Piecewise((6, Contains(x, S.Reals)), (7, True))
++    print(f"Piecewise with Contains: {piecewise}")
++    
++    # Test other cases
++    result = Contains(2, S.Reals).as_set()
++    print(f"Contains(2, S.Reals).as_set() = {result}")
++    assert result == S.UniversalSet
++    
++    result = Contains(-2, S.Naturals).as_set()
++    print(f"Contains(-2, S.Naturals).as_set() = {result}")
++    assert result == S.EmptySet
++    
++    print("All broad tests passed!")
++
++if __name__ == "__main__":
++    test_broad()
+diff --git a/test_contains_eval.py b/test_contains_eval.py
+new file mode 100644
+index 0000000000..b15710ac28
+--- /dev/null
++++ b/test_contains_eval.py
+@@ -0,0 +1,17 @@
++from sympy import Symbol, Reals, Contains, S, Integer
++
++x = Symbol('x')
++print("Contains with symbolic element:")
++result = Contains(x, Reals)
++print(f"Contains(x, Reals) = {result}")
++print(f"Type: {type(result)}")
++
++print("\nContains with concrete element that's in the set:")
++result = Contains(Integer(2), Reals)
++print(f"Contains(2, Reals) = {result}")
++print(f"Type: {type(result)}")
++
++print("\nContains with concrete element that's not in the set:")
++result = Contains(Integer(-2), S.Naturals)
++print(f"Contains(-2, Naturals) = {result}")
++print(f"Type: {type(result)}")
+diff --git a/test_docstring_examples.py b/test_docstring_examples.py
+new file mode 100644
+index 0000000000..13ae48bcff
+--- /dev/null
++++ b/test_docstring_examples.py
+@@ -0,0 +1,27 @@
++import sys
++sys.path.insert(0, '.')
++
++from sympy.core.symbol import Symbol
++from sympy.core.singleton import S
++from sympy.sets.contains import Contains
++
++def test_docstring_examples():
++    x = Symbol('x')
++    
++    # Test examples from the docstring
++    result1 = Contains(x, S.Reals).as_set()
++    print(f"Contains(x, S.Reals).as_set() = {result1}")
++    # Should be Reals, but we're just checking it doesn't raise an error
++    
++    result2 = Contains(2, S.Reals).as_set()
++    print(f"Contains(2, S.Reals).as_set() = {result2}")
++    assert result2 == S.UniversalSet
++    
++    result3 = Contains(-2, S.Naturals).as_set()
++    print(f"Contains(-2, S.Naturals).as_set() = {result3}")
++    assert result3 == S.EmptySet
++    
++    print("Docstring examples test passed!")
++
++if __name__ == "__main__":
++    test_docstring_examples()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..bd7b160a4f
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,35 @@
++import sys
++sys.path.insert(0, '.')
++
++from sympy.core.symbol import Symbol
++from sympy.core.singleton import S
++from sympy.sets.contains import Contains
++from sympy.sets.sets import FiniteSet, Interval
++
++def test_edge_cases():
++    x = Symbol('x')
++    
++    # Test with different types of sets
++    result = Contains(x, FiniteSet(1, 2, 3)).as_set()
++    expected = FiniteSet(1, 2, 3)
++    print(f"Contains(x, FiniteSet(1, 2, 3)).as_set() = {result}")
++    assert result == expected
++    
++    result = Contains(x, Interval(0, 5)).as_set()
++    expected = Interval(0, 5)
++    print(f"Contains(x, Interval(0, 5)).as_set() = {result}")
++    assert result == expected
++    
++    # Test that we didn't break the eval method
++    result = Contains(0, Interval(0, 5))
++    print(f"Contains(0, Interval(0, 5)) = {result}")
++    assert result is S.true
++    
++    result = Contains(6, Interval(0, 5))
++    print(f"Contains(6, Interval(0, 5)) = {result}")
++    assert result is S.false
++    
++    print("Edge case tests passed!")
++
++if __name__ == "__main__":
++    test_edge_cases()
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..076f622794
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,15 @@
++from sympy import Symbol, Reals, Contains, Piecewise
++
++x = Symbol('x')
++print("Testing Contains.as_set():")
++result = Contains(x, Reals).as_set()
++print(f"Contains(x, Reals).as_set() = {result}")
++print(f"Type: {type(result)}")
++
++print("\nTesting Piecewise with Contains:")
++try:
++    piecewise = Piecewise((6, Contains(x, Reals)), (7, True))
++    print(f"Success: {piecewise}")
++except Exception as e:
++    print(f"Error: {e}")
++    print(f"Error type: {type(e)}")
+diff --git a/test_relational.py b/test_relational.py
+new file mode 100644
+index 0000000000..d12d7af5d8
+--- /dev/null
++++ b/test_relational.py
+@@ -0,0 +1,5 @@
++from sympy import Symbol, Eq, Lt, Gt
++x = Symbol('x')
++print("Eq(x, 0).as_set():", Eq(x, 0).as_set())
++print("Lt(x, 0).as_set():", Lt(x, 0).as_set())
++print("Gt(x, 0).as_set():", Gt(x, 0).as_set())

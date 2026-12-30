@@ -1,0 +1,83 @@
+diff --git a/pylint/lint/run.py b/pylint/lint/run.py
+index a7e5d5574..157980fec 100644
+--- a/pylint/lint/run.py
++++ b/pylint/lint/run.py
+@@ -52,13 +52,13 @@ def _query_cpu() -> int | None:
+         with open("/sys/fs/cgroup/cpu/cpu.cfs_period_us", encoding="utf-8") as file:
+             cpu_period = int(file.read().rstrip())
+         # Divide quota by period and you should get num of allotted CPU to the container, rounded down if fractional.
+-        avail_cpu = int(cpu_quota / cpu_period)
++        avail_cpu = max(1, int(cpu_quota / cpu_period))
+     elif Path("/sys/fs/cgroup/cpu/cpu.shares").is_file():
+         with open("/sys/fs/cgroup/cpu/cpu.shares", encoding="utf-8") as file:
+             cpu_shares = int(file.read().rstrip())
+         # For AWS, gives correct value * 1024.
+-        avail_cpu = int(cpu_shares / 1024)
+-    return avail_cpu
++        avail_cpu = max(1, int(cpu_shares / 1024))
++    return max(1, avail_cpu) if avail_cpu is not None else None
+ 
+ 
+ def _cpu_count() -> int:
+diff --git a/test_cpu_fix.py b/test_cpu_fix.py
+new file mode 100644
+index 000000000..d7a9a6aa2
+--- /dev/null
++++ b/test_cpu_fix.py
+@@ -0,0 +1,45 @@
++#!/usr/bin/env python3
++
++# Simple test to verify the fix works
++# We'll manually test the logic that was fixed
++
++def test_max_function():
++    # Test that max(1, x) works correctly
++    assert max(1, 0) == 1, "max(1, 0) should be 1"
++    assert max(1, 1) == 1, "max(1, 1) should be 1"
++    assert max(1, 2) == 2, "max(1, 2) should be 2"
++    assert max(1, -1) == 1, "max(1, -1) should be 1"
++    print("max function tests passed")
++
++# Test the specific calculations that were problematic
++def test_calculations():
++    # Test case from the bug report: cpu_shares = 2
++    cpu_shares = 2
++    avail_cpu = int(cpu_shares / 1024)  # This would be 0
++    fixed_avail_cpu = max(1, avail_cpu)  # This should be 1
++    assert avail_cpu == 0, "Original calculation should result in 0"
++    assert fixed_avail_cpu == 1, "Fixed calculation should result in 1"
++    
++    # Test case: cpu_quota = 50000, cpu_period = 100000
++    cpu_quota = 50000
++    cpu_period = 100000
++    avail_cpu = int(cpu_quota / cpu_period)  # This would be 0
++    fixed_avail_cpu = max(1, avail_cpu)  # This should be 1
++    assert avail_cpu == 0, "Original calculation should result in 0"
++    assert fixed_avail_cpu == 1, "Fixed calculation should result in 1"
++    
++    # Test normal case: cpu_quota = 200000, cpu_period = 100000
++    cpu_quota = 200000
++    cpu_period = 100000
++    avail_cpu = int(cpu_quota / cpu_period)  # This should be 2
++    fixed_avail_cpu = max(1, avail_cpu)  # This should still be 2
++    assert avail_cpu == 2, "Original calculation should result in 2"
++    assert fixed_avail_cpu == 2, "Fixed calculation should still be 2"
++    
++    print("Calculation tests passed")
++
++if __name__ == "__main__":
++    print("Testing the fix for pylint CPU calculation issue:")
++    test_max_function()
++    test_calculations()
++    print("All tests passed! The fix should work correctly.")
+diff --git a/test_file.py b/test_file.py
+new file mode 100644
+index 000000000..9e0e39ba5
+--- /dev/null
++++ b/test_file.py
+@@ -0,0 +1,5 @@
++def hello_world():
++    print("Hello, world!")
++    
++if __name__ == "__main__":
++    hello_world()

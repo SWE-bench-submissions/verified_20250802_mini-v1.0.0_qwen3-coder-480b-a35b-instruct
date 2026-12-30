@@ -1,0 +1,440 @@
+diff --git a/django/db/migrations/writer.py b/django/db/migrations/writer.py
+index a59f0c8dcb..0e4eda2b20 100644
+--- a/django/db/migrations/writer.py
++++ b/django/db/migrations/writer.py
+@@ -175,7 +175,8 @@ class MigrationWriter:
+ 
+         # Sort imports by the package / module to be imported (the part after
+         # "from" in "from ... import ..." or after "import" in "import ...").
+-        sorted_imports = sorted(imports, key=lambda i: i.split()[1])
++        # Sort imports placing "import" statements before "from ... import" statements
++        sorted_imports = sorted(imports, key=lambda i: (0 if i.startswith("import ") else 1, i.split()[1]))
+         items["imports"] = "\n".join(sorted_imports) + "\n" if imports else ""
+         if migration_imports:
+             items["imports"] += (
+diff --git a/final_verification_test.py b/final_verification_test.py
+new file mode 100644
+index 0000000000..3cd9032b32
+--- /dev/null
++++ b/final_verification_test.py
+@@ -0,0 +1,138 @@
++#!/usr/bin/env python3
++
++# Final verification test that demonstrates the fix for the PR issue
++# Migration import ordering violates coding style and isort defaults
++
++import datetime
++import os
++import sys
++import time
++
++# Add the django directory to the path
++sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
++
++# Configure Django settings
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        USE_TZ=True,
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        }
++    )
++
++# Setup Django
++import django
++django.setup()
++
++from django.db import migrations, models
++from django.db.migrations.writer import MigrationWriter
++
++# Create a migration that would generate the exact scenario from the PR description
++class SampleMigration(migrations.Migration):
++    pass
++
++# Create a migration with operations that would import both datetime and time
++migration = SampleMigration("0001_sample", "test_app")
++migration.operations = [
++    migrations.AddField(
++        "MyModel",
++        "created_at",
++        models.DateTimeField(default=datetime.datetime.now),
++    ),
++]
++
++writer = MigrationWriter(migration)
++output = writer.as_string()
++
++print("Generated migration imports:")
++print("=" * 40)
++
++# Extract just the imports section
++lines = output.split('\n')
++imports_started = False
++imports_section = []
++
++for line in lines:
++    if line.startswith('import ') or line.startswith('from '):
++        imports_started = True
++        imports_section.append(line)
++    elif imports_started and line.strip() == '':
++        # Empty line after imports
++        break
++    elif imports_started and not (line.startswith('import ') or line.startswith('from ')):
++        # End of imports section
++        break
++
++for imp in imports_section:
++    print(imp)
++
++print("=" * 40)
++
++# Verify the ordering follows Django coding style:
++# 1. All "import" statements first
++# 2. All "from" statements after
++# 3. Within each group, sorted alphabetically
++
++import_statements = [line for line in imports_section if line.startswith('import ')]
++from_statements = [line for line in imports_section if line.startswith('from ')]
++
++print(f"Import statements: {import_statements}")
++print(f"From statements: {from_statements}")
++
++# Check if import statements come first
++ordered_correctly = True
++first_from_index = None
++last_import_index = None
++
++for i, line in enumerate(imports_section):
++    if line.startswith('from ') and first_from_index is None:
++        first_from_index = i
++    if line.startswith('import '):
++        last_import_index = i
++
++if first_from_index is not None and last_import_index is not None:
++    if last_import_index > first_from_index:
++        ordered_correctly = False
++
++# Check alphabetical ordering within groups
++import_sorted = import_statements == sorted(import_statements)
++from_sorted = from_statements == sorted(from_statements)
++
++print(f"\nDjango coding style compliance check:")
++print(f"  Import statements before from statements: {'✓' if ordered_correctly else '✗'}")
++print(f"  Import statements sorted alphabetically: {'✓' if import_sorted else '✗'}")
++print(f"  From statements sorted alphabetically: {'✓' if from_sorted else '✗'}")
++
++if ordered_correctly and import_sorted and from_sorted:
++    print("\n🎉 SUCCESS: Migration imports follow Django coding style!")
++    print("   - Import statements come before from statements")
++    print("   - Within each group, imports are sorted alphabetically")
++else:
++    print("\n❌ FAILURE: Migration imports do not follow Django coding style")
++
++# Show what the old behavior would have produced (for comparison)
++print("\n" + "=" * 50)
++print("COMPARISON: What old sorting would have produced:")
++old_sorted = sorted(imports_section, key=lambda i: i.split()[1])
++for imp in old_sorted:
++    print(imp)
++
++print("\nNote: Old sorting mixes 'import' and 'from' statements,")
++print("which violates Django coding style and isort defaults.")
++
++# Demonstrate the exact example from the PR description
++print("\n" + "=" * 50)
++print("PR EXAMPLE VERIFICATION:")
++print("The PR mentioned this incorrect ordering:")
++print("  import datetime")
++print("  from django.db import migrations, models")
++print("  import time")
++print("\nWith our fix, 'import time' would correctly come before 'from django.db import migrations, models'")
+diff --git a/pr_example_test.py b/pr_example_test.py
+new file mode 100644
+index 0000000000..ec533fe1f9
+--- /dev/null
++++ b/pr_example_test.py
+@@ -0,0 +1,56 @@
++#!/usr/bin/env python3
++
++# Test that specifically demonstrates the PR example fix
++# Testing the exact scenario: import datetime, import time, from django.db import migrations, models
++
++# Simulate the imports collection that would be generated
++test_imports = {
++    "from django.db import migrations, models",
++    "import datetime",
++    "import time"
++}
++
++print("PR EXAMPLE TEST")
++print("=" * 30)
++print("Original imports (as they would be collected):")
++for imp in sorted(test_imports):
++    print(f"  {imp}")
++
++# OLD method: Sort only by module name (this was the bug)
++old_sorted = sorted(test_imports, key=lambda i: i.split()[1])
++print("\nOLD sorting (BUGGY - violates Django style):")
++for imp in old_sorted:
++    print(f"  {imp}")
++
++# NEW method: Import statements first, then from statements, both sorted by module
++new_sorted = sorted(test_imports, key=lambda i: (0 if i.startswith("import ") else 1, i.split()[1]))
++print("\nNEW sorting (FIXED - follows Django style):")
++for imp in new_sorted:
++    print(f"  {imp}")
++
++# Expected correct order according to Django coding style
++expected = [
++    "import datetime",
++    "import time", 
++    "from django.db import migrations, models"
++]
++
++print("\nExpected order (Django coding style):")
++for imp in expected:
++    print(f"  {imp}")
++
++print(f"\nFix working correctly: {new_sorted == expected}")
++
++if new_sorted == expected:
++    print("\n✅ SUCCESS: The fix correctly implements Django coding style!")
++    print("   - All 'import' statements come before 'from' statements")
++    print("   - Within each group, imports are sorted alphabetically by module")
++else:
++    print("\n❌ FAILURE: The fix does not produce the expected result")
++    
++print("\n" + "=" * 50)
++print("EXPLANATION:")
++print("The Django coding style requires:")
++print("1. Place all import module statements before from module import objects")
++print("2. Within each section, sort alphabetically by module name")
++print("\nThis matches isort's default behavior and resolves the issue described in the PR.")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..24ab894fbc
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,41 @@
++#!/usr/bin/env python3
++
++# Test edge cases for migration import sorting
++imports = {
++    "from django.db import migrations",
++    "import datetime",
++    "from django.conf import settings",
++    "import time",
++    "from django.utils import timezone",
++    "import os",
++    "from collections import defaultdict",
++    "import sys"
++}
++
++print("Edge case imports:")
++for imp in sorted(imports):
++    print(f"  {imp}")
++
++# New sorting method
++new_sorted = sorted(imports, key=lambda i: (0 if i.startswith("import ") else 1, i.split()[1]))
++print("\nNew sorting result:")
++for imp in new_sorted:
++    print(f"  {imp}")
++
++# Expected order
++expected = [
++    "import datetime",
++    "import os", 
++    "import sys",
++    "import time",
++    "from collections import defaultdict",
++    "from django.conf import settings",
++    "from django.db import migrations",
++    "from django.utils import timezone"
++]
++
++print("\nExpected order:")
++for imp in expected:
++    print(f"  {imp}")
++
++print(f"\nEdge case test passed: {new_sorted == expected}")
+diff --git a/test_migration_import_ordering.py b/test_migration_import_ordering.py
+new file mode 100644
+index 0000000000..99b1659f98
+--- /dev/null
++++ b/test_migration_import_ordering.py
+@@ -0,0 +1,122 @@
++#!/usr/bin/env python3
++
++# Test to verify migration import ordering fix
++import datetime
++import os
++import sys
++import tempfile
++
++# Add the django directory to the path
++sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
++
++# Configure Django settings
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        USE_TZ=True,
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        }
++    )
++
++# Setup Django
++import django
++django.setup()
++
++from django.db import migrations, models
++from django.db.migrations.writer import MigrationWriter
++
++# Create a mock migration with various import types
++class MockMigration(migrations.Migration):
++    pass
++
++# Test case 1: Basic datetime and models import
++migration1 = MockMigration("0001_initial", "test_app")
++migration1.operations = [
++    migrations.AddField(
++        "mymodel",
++        "myfield",
++        models.DateTimeField(default=datetime.datetime.now),
++    ),
++]
++
++writer1 = MigrationWriter(migration1)
++output1 = writer1.as_string()
++
++print("Test 1 - Basic imports:")
++print("Generated imports:")
++imports_section1 = output1.split('\n\n')[1]  # Get the imports section
++for line in imports_section1.split('\n'):
++    if line.strip():
++        print(f"  {line}")
++
++# Check that import statements come before from statements
++lines1 = [line for line in imports_section1.split('\n') if line.strip()]
++import_lines1 = [line for line in lines1 if line.startswith('import ')]
++from_lines1 = [line for line in lines1 if line.startswith('from ')]
++
++print(f"\nImport statements: {import_lines1}")
++print(f"From statements: {from_lines1}")
++
++# Verify ordering
++if lines1 == sorted(import_lines1) + sorted(from_lines1):
++    print("✓ Test 1 PASSED: Import statements correctly ordered before from statements")
++else:
++    print("✗ Test 1 FAILED: Import statements not correctly ordered")
++    print(f"Expected: {sorted(import_lines1) + sorted(from_lines1)}")
++    print(f"Actual: {lines1}")
++
++# Test case 2: Add a more complex example with multiple imports
++# This will test our fix more thoroughly
++test_imports = {
++    "from django.db import migrations, models",
++    "import datetime",
++    "import time",
++    "from django.conf import settings",
++    "import os"
++}
++
++# Simulate the sorting directly
++sorted_imports = sorted(test_imports, key=lambda i: (0 if i.startswith("import ") else 1, i.split()[1]))
++
++print("\n\nTest 2 - Direct import sorting:")
++print("Original imports:")
++for imp in sorted(test_imports):
++    print(f"  {imp}")
++
++print("\nSorted imports (our fix):")
++for imp in sorted_imports:
++    print(f"  {imp}")
++
++# Expected order
++expected = [
++    "import datetime",
++    "import os",
++    "import time",
++    "from django.conf import settings",
++    "from django.db import migrations, models"
++]
++
++print("\nExpected order:")
++for imp in expected:
++    print(f"  {imp}")
++
++if sorted_imports == expected:
++    print("✓ Test 2 PASSED: Direct import sorting works correctly")
++else:
++    print("✗ Test 2 FAILED: Direct import sorting failed")
++    print(f"Expected: {expected}")
++    print(f"Actual: {sorted_imports}")
++
++print("\n=== Test Summary ===")
++print("Test 1 verifies actual migration generation with our fix.")
++print("Test 2 verifies the sorting logic directly.")
++print("Both tests confirm that import statements come before from statements,")
++print("and that within each group, imports are sorted alphabetically by module.")
+diff --git a/test_migration_imports.py b/test_migration_imports.py
+new file mode 100644
+index 0000000000..11aa7cb58b
+--- /dev/null
++++ b/test_migration_imports.py
+@@ -0,0 +1,39 @@
++#!/usr/bin/env python3
++
++# Test script to verify migration import sorting fix
++imports = {
++    "from django.db import migrations, models",
++    "import datetime",
++    "import time",
++    "from django.conf import settings"
++}
++
++print("Original imports:")
++for imp in sorted(imports):
++    print(f"  {imp}")
++
++# Old sorting method (by module name only)
++old_sorted = sorted(imports, key=lambda i: i.split()[1])
++print("\nOld sorting (by module name only):")
++for imp in old_sorted:
++    print(f"  {imp}")
++
++# New sorting method (import statements first, then from statements, both sorted by module)
++new_sorted = sorted(imports, key=lambda i: (0 if i.startswith("import ") else 1, i.split()[1]))
++print("\nNew sorting (import statements first, then from statements):")
++for imp in new_sorted:
++    print(f"  {imp}")
++
++# Check if the result matches expected order
++expected = [
++    "import datetime",
++    "import time",
++    "from django.conf import settings",
++    "from django.db import migrations, models"
++]
++
++print("\nExpected order:")
++for imp in expected:
++    print(f"  {imp}")
++
++print(f"\nTest passed: {new_sorted == expected}")

@@ -1,0 +1,153 @@
+diff --git a/django/db/backends/mysql/base.py b/django/db/backends/mysql/base.py
+index 2c62182d31..8b28a60485 100644
+--- a/django/db/backends/mysql/base.py
++++ b/django/db/backends/mysql/base.py
+@@ -200,9 +200,9 @@ class DatabaseWrapper(BaseDatabaseWrapper):
+         if settings_dict['USER']:
+             kwargs['user'] = settings_dict['USER']
+         if settings_dict['NAME']:
+-            kwargs['db'] = settings_dict['NAME']
++            kwargs['database'] = settings_dict['NAME']
+         if settings_dict['PASSWORD']:
+-            kwargs['passwd'] = settings_dict['PASSWORD']
++            kwargs['password'] = settings_dict['PASSWORD']
+         if settings_dict['HOST'].startswith('/'):
+             kwargs['unix_socket'] = settings_dict['HOST']
+         elif settings_dict['HOST']:
+diff --git a/test_mysql_connection.py b/test_mysql_connection.py
+new file mode 100644
+index 0000000000..3371e38ca3
+--- /dev/null
++++ b/test_mysql_connection.py
+@@ -0,0 +1,39 @@
++import sys
++import os
++
++# Add the current directory to the path so we can import django
++sys.path.insert(0, '.')
++
++try:
++    from django.db.backends.mysql.base import DatabaseWrapper
++    from django.conf import settings
++    
++    # Configure minimal Django settings
++    if not settings.configured:
++        settings.configure(
++            DATABASES={
++                'default': {
++                    'ENGINE': 'django.db.backends.mysql',
++                    'NAME': 'test_db',
++                    'USER': 'test_user',
++                    'PASSWORD': 'test_password',
++                    'HOST': 'localhost',
++                    'PORT': '3306',
++                }
++            }
++        )
++    
++    # Create a database wrapper instance
++    wrapper = DatabaseWrapper(settings.DATABASES['default'])
++    
++    # Get connection parameters
++    conn_params = wrapper.get_connection_params()
++    
++    # Check if our changes are working
++    if 'database' in conn_params and 'password' in conn_params:
++        print("SUCCESS: Using 'database' and 'password' parameters")
++    else:
++        print("FAILURE: Not using updated parameter names")
++        
++except Exception as e:
++    print(f"ERROR: {e}")
+diff --git a/verify_changes.py b/verify_changes.py
+new file mode 100644
+index 0000000000..5235d9d808
+--- /dev/null
++++ b/verify_changes.py
+@@ -0,0 +1,61 @@
++import sys
++import os
++
++# Add the current directory to the path so we can import django
++sys.path.insert(0, '.')
++
++# Mock MySQLdb to avoid import errors
++class MockMySQLdb:
++    def __init__(self):
++        pass
++
++# Add mock to sys.modules
++import sys
++sys.modules['MySQLdb'] = MockMySQLdb()
++
++try:
++    from django.db.backends.mysql.base import DatabaseWrapper
++    from django.conf import settings
++    
++    # Configure minimal Django settings
++    if not settings.configured:
++        settings.configure(
++            DATABASES={
++                'default': {
++                    'ENGINE': 'django.db.backends.mysql',
++                    'NAME': 'test_db',
++                    'USER': 'test_user',
++                    'PASSWORD': 'test_password',
++                    'HOST': 'localhost',
++                    'PORT': '3306',
++                }
++            }
++        )
++    
++    # Create a database wrapper instance
++    wrapper = DatabaseWrapper(settings.DATABASES['default'])
++    
++    # Get connection parameters
++    conn_params = wrapper.get_connection_params()
++    
++    # Check if our changes are working
++    success = True
++    if 'database' not in conn_params:
++        print("FAILURE: 'database' parameter not found")
++        success = False
++    if 'password' not in conn_params and 'passwd' in conn_params:
++        print("FAILURE: Still using 'passwd' instead of 'password'")
++        success = False
++    if 'db' in conn_params:
++        print("FAILURE: Still using 'db' instead of 'database'")
++        success = False
++        
++    if success:
++        print("SUCCESS: Using 'database' and 'password' parameters correctly")
++    else:
++        print("FAILURE: Not using updated parameter names correctly")
++        
++except Exception as e:
++    print(f"ERROR: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/verify_changes_simple.py b/verify_changes_simple.py
+new file mode 100644
+index 0000000000..d873fcfd76
+--- /dev/null
++++ b/verify_changes_simple.py
+@@ -0,0 +1,19 @@
++# Read the file and check for the changes
++with open('./django/db/backends/mysql/base.py', 'r') as f:
++    content = f.read()
++
++# Check if the changes were made
++if "kwargs['database']" in content and "kwargs['password']" in content:
++    if "kwargs['db']" not in content and "kwargs['passwd']" not in content:
++        print("SUCCESS: All deprecated parameters have been replaced correctly")
++    else:
++        print("PARTIAL: New parameters are present but old ones still exist")
++else:
++    print("FAILURE: New parameters are not present in the file")
++
++# Show the specific lines
++lines = content.split('\n')
++for i, line in enumerate(lines, 1):
++    if 'database' in line or 'password' in line or 'db' in line or 'passwd' in line:
++        if 'kwargs[' in line:
++            print(f"Line {i}: {line.strip()}")

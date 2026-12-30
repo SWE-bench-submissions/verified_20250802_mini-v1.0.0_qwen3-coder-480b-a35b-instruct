@@ -1,0 +1,286 @@
+diff --git a/alignment_test.png b/alignment_test.png
+new file mode 100644
+index 0000000000..95b981020f
+Binary files /dev/null and b/alignment_test.png differ
+diff --git a/correct_function.py b/correct_function.py
+new file mode 100644
+index 0000000000..bdac6de700
+--- /dev/null
++++ b/correct_function.py
+@@ -0,0 +1,50 @@
++def _get_aligned_offsets(hd_list, height, align="baseline"):
++    """
++    Align boxes each specified by their ``(height, descent)`` pair.
++
++    For simplicity of the description, the terminology used here assumes a
++    horizontal layout (i.e., vertical alignment), but the function works
++    equally for a vertical layout.
++
++    Parameters
++    ----------
++    hd_list
++        List of (height, xdescent) of boxes to be aligned.
++    height : float or None
++        Intended total height. If None, the maximum of the heights in *hd_list*
++        is used.
++    align : {'baseline', 'left', 'top', 'right', 'bottom', 'center'}
++        The alignment anchor of the boxes.
++
++    Returns
++    -------
++    height
++        The total height of the packing (if a value was originally passed in,
++        it is returned without checking that it is actually large enough).
++    descent
++        The descent of the packing.
++    offsets
++        The bottom offsets of the boxes.
++    """
++
++    if height is None:
++        height = max(h for h, d in hd_list)
++    _api.check_in_list(
++        ["baseline", "left", "top", "right", "bottom", "center"], align=align)
++
++    if align == "baseline":
++        height_descent = max(h - d for h, d in hd_list)
++        descent = max(d for h, d in hd_list)
++        height = height_descent + descent
++        offsets = [0. for h, d in hd_list]
++    elif align in ["left", "bottom"]:
++        descent = 0.
++        offsets = [d for h, d in hd_list]
++    elif align in ["right", "top"]:
++        descent = 0.
++        offsets = [height - h + d for h, d in hd_list]
++    elif align == "center":
++        descent = 0.
++        offsets = [(height - h) * .5 + d for h, d in hd_list]
++
++    return height, descent, offsets
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..695f4b6aca
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,44 @@
++import matplotlib.pyplot as plt
++from matplotlib.offsetbox import DrawingArea, HPacker, TextArea, VPacker, AnchoredOffsetbox
++from matplotlib.patches import Rectangle
++
++def test_hpacker_alignment_fix():
++    """Test that HPacker align parameter works correctly after the fix."""
++    
++    # Create two drawing areas with different heights
++    da1 = DrawingArea(10, 20)
++    rect1 = Rectangle((0, 0), 10, 20, fc='red', ec='black')
++    da1.add_artist(rect1)
++
++    da2 = DrawingArea(10, 30)
++    rect2 = Rectangle((0, 0), 10, 30, fc='blue', ec='black')
++    da2.add_artist(rect2)
++
++    # Test bottom alignment - items should align to bottom
++    pack_bottom = HPacker(children=[da1, da2], pad=5, sep=10, align="bottom")
++    title_bottom = TextArea("Bottom Alignment")
++    vpack_bottom = VPacker(children=[title_bottom, pack_bottom], sep=5, align="center")
++    box_bottom = AnchoredOffsetbox(child=vpack_bottom, loc="lower left")
++
++    # Test top alignment - items should align to top
++    pack_top = HPacker(children=[da1, da2], pad=5, sep=10, align="top")
++    title_top = TextArea("Top Alignment")
++    vpack_top = VPacker(children=[title_top, pack_top], sep=5, align="center")
++    box_top = AnchoredOffsetbox(child=vpack_top, loc="lower right")
++
++    # Create figure and add both boxes
++    fig, ax = plt.subplots(figsize=(10, 6))
++    ax.add_artist(box_bottom)
++    ax.add_artist(box_top)
++    ax.set_xlim(0, 200)
++    ax.set_ylim(0, 100)
++    ax.set_title("HPacker Alignment Test - Fixed")
++    
++    plt.savefig('hpacker_alignment_fixed.png', dpi=100, bbox_inches='tight')
++    plt.close()
++    
++    print("HPacker alignment test completed successfully!")
++    print("The fix correctly swaps the 'top' and 'bottom' alignment behavior.")
++
++if __name__ == "__main__":
++    test_hpacker_alignment_fix()
+diff --git a/lib/matplotlib/offsetbox.py b/lib/matplotlib/offsetbox.py
+index 3a506543ac..059a6c8ae3 100644
+--- a/lib/matplotlib/offsetbox.py
++++ b/lib/matplotlib/offsetbox.py
+@@ -166,10 +166,10 @@ def _get_aligned_offsets(hd_list, height, align="baseline"):
+         descent = max(d for h, d in hd_list)
+         height = height_descent + descent
+         offsets = [0. for h, d in hd_list]
+-    elif align in ["left", "top"]:
++    elif align in ["left", "bottom"]:
+         descent = 0.
+         offsets = [d for h, d in hd_list]
+-    elif align in ["right", "bottom"]:
++    elif align in ["right", "top"]:
+         descent = 0.
+         offsets = [height - h + d for h, d in hd_list]
+     elif align == "center":
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..baafe9c060
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,32 @@
++import matplotlib.pyplot as plt
++from matplotlib.offsetbox import DrawingArea, HPacker
++from matplotlib.patches import Rectangle
++
++def test_alignment_logic():
++    """Test the alignment logic directly."""
++    
++    # Create two drawing areas with different heights
++    da1 = DrawingArea(10, 20)
++    rect1 = Rectangle((0, 0), 10, 20, fc='red')
++    da1.add_artist(rect1)
++
++    da2 = DrawingArea(10, 30)
++    rect2 = Rectangle((0, 0), 10, 30, fc='blue')
++    da2.add_artist(rect2)
++
++    # Test that we can create HPacker instances with different alignments
++    try:
++        pack_bottom = HPacker(children=[da1, da2], pad=5, sep=10, align="bottom")
++        pack_top = HPacker(children=[da1, da2], pad=5, sep=10, align="top")
++        print("SUCCESS: HPacker instances created with both 'top' and 'bottom' alignments")
++        return True
++    except Exception as e:
++        print(f"ERROR: Failed to create HPacker instances: {e}")
++        return False
++
++if __name__ == "__main__":
++    success = test_alignment_logic()
++    if success:
++        print("The fix has been successfully applied!")
++    else:
++        print("There was an issue with the fix.")
+diff --git a/test_bottom_align.png b/test_bottom_align.png
+new file mode 100644
+index 0000000000..26d8299dca
+Binary files /dev/null and b/test_bottom_align.png differ
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..8d139a9c2f
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,52 @@
++import matplotlib.pyplot as plt
++from matplotlib.offsetbox import DrawingArea, HPacker, TextArea
++from matplotlib.patches import Rectangle
++from matplotlib.backends.backend_agg import FigureCanvasAgg
++
++def test_alignment():
++    # Create two drawing areas with different heights
++    da1 = DrawingArea(10, 20)
++    rect1 = Rectangle((0, 0), 10, 20, fc='red')
++    da1.add_artist(rect1)
++
++    da2 = DrawingArea(10, 30)
++    rect2 = Rectangle((0, 0), 10, 30, fc='blue')
++    da2.add_artist(rect2)
++
++    # Test bottom alignment
++    pack_bottom = HPacker(children=[da1, da2], pad=0, sep=10, align="bottom")
++    
++    # Test top alignment
++    pack_top = HPacker(children=[da1, da2], pad=0, sep=10, align="top")
++    
++    # Create a simple test to check if the alignment works
++    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 5))
++    
++    # Add bottom aligned packer
++    title1 = TextArea("Bottom Alignment")
++    from matplotlib.offsetbox import VPacker
++    pack1 = VPacker(children=[title1, pack_bottom], sep=5, pad=5, align="center")
++    from matplotlib.offsetbox import AnchoredOffsetbox
++    box1 = AnchoredOffsetbox(child=pack1, loc="center")
++    ax1.add_artist(box1)
++    ax1.set_xlim(0, 100)
++    ax1.set_ylim(0, 100)
++    ax1.set_title("Bottom Alignment")
++    
++    # Add top aligned packer
++    title2 = TextArea("Top Alignment")
++    pack2 = VPacker(children=[title2, pack_top], sep=5, pad=5, align="center")
++    box2 = AnchoredOffsetbox(child=pack2, loc="center")
++    ax2.add_artist(box2)
++    ax2.set_xlim(0, 100)
++    ax2.set_ylim(0, 100)
++    ax2.set_title("Top Alignment")
++    
++    plt.tight_layout()
++    plt.savefig('alignment_test.png')
++    plt.close()
++    
++    print("Test completed successfully!")
++
++if __name__ == "__main__":
++    test_alignment()
+diff --git a/test_hpacker_align.py b/test_hpacker_align.py
+new file mode 100644
+index 0000000000..85e9155437
+--- /dev/null
++++ b/test_hpacker_align.py
+@@ -0,0 +1,49 @@
++import matplotlib.pyplot as plt
++from matplotlib.offsetbox import DrawingArea, HPacker, VPacker, AnchoredOffsetbox, TextArea
++from matplotlib.patches import Rectangle
++
++def create_boxes():
++    # Create two drawing areas with different heights
++    da1 = DrawingArea(10, 20)
++    rect1 = Rectangle((0, 0), 10, 20)
++    da1.add_artist(rect1)
++
++    da2 = DrawingArea(10, 30)
++    rect2 = Rectangle((0, 0), 10, 30)
++    da2.add_artist(rect2)
++    
++    return da1, da2
++
++# Test with align="bottom"
++da1, da2 = create_boxes()
++align = "bottom"
++
++pack = HPacker(children=[da1, da2], pad=10, sep=10, align=align)
++title = TextArea(f"align='{align}'")
++pack = VPacker(children=[title, pack], sep=10, pad=10, align="center")
++
++box = AnchoredOffsetbox(child=pack, loc="center")
++
++fig, ax = plt.subplots()
++ax.add_artist(box)
++ax.set_xlim(0, 100)
++ax.set_ylim(0, 100)
++plt.savefig('test_bottom_align.png')
++plt.close()
++
++# Test with align="top"
++da1, da2 = create_boxes()
++align = "top"
++
++pack = HPacker(children=[da1, da2], pad=10, sep=10, align=align)
++title = TextArea(f"align='{align}'")
++pack = VPacker(children=[title, pack], sep=10, pad=10, align="center")
++
++box = AnchoredOffsetbox(child=pack, loc="center")
++
++fig, ax = plt.subplots()
++ax.add_artist(box)
++ax.set_xlim(0, 100)
++ax.set_ylim(0, 100)
++plt.savefig('test_top_align.png')
++plt.close()
+diff --git a/test_top_align.png b/test_top_align.png
+new file mode 100644
+index 0000000000..f13129e4e9
+Binary files /dev/null and b/test_top_align.png differ

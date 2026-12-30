@@ -1,0 +1,307 @@
+diff --git a/astropy/io/ascii/rst.py b/astropy/io/ascii/rst.py
+index abdeba8efb..aed47b9cc5 100644
+--- a/astropy/io/ascii/rst.py
++++ b/astropy/io/ascii/rst.py
+@@ -57,10 +57,30 @@ class RST(FixedWidth):
+     data_class = SimpleRSTData
+     header_class = SimpleRSTHeader
+ 
+-    def __init__(self):
+-        super().__init__(delimiter_pad=None, bookend=False)
++    def __init__(self, header_rows=None):
++        super().__init__(delimiter_pad=None, bookend=False, header_rows=header_rows)
+ 
+     def write(self, lines):
+         lines = super().write(lines)
+-        lines = [lines[1]] + lines + [lines[1]]
++        # For RST format, we need to ensure the correct structure:
++        # 1. Top border line
++        # 2. Header rows
++        # 3. Middle border line
++        # 4. Data rows
++        # 5. Bottom border line
++        #
++        # The parent class already produces the correct middle structure,
++        # we just need to add the top and bottom border lines.
++        if len(lines) > 0:
++            # Find the border line (line with all "=" characters)
++            # It should be the first line that matches this pattern
++            border_line = None
++            for line in lines:
++                if line.strip() and all(c == "=" or c == " " for c in line.strip()):
++                    border_line = line
++                    break
++            
++            # If we found a border line, add copies at top and bottom
++            if border_line is not None:
++                lines = [border_line] + lines + [border_line]
+         return lines
+diff --git a/debug_current.py b/debug_current.py
+new file mode 100644
+index 0000000000..95caa706e5
+--- /dev/null
++++ b/debug_current.py
+@@ -0,0 +1,13 @@
++from astropy.table import QTable
++import astropy.units as u
++from astropy.io import ascii
++from io import StringIO
++
++# Test with the current implementation
++tbl = QTable({'wave': [350,950]*u.nm, 'response': [0.7, 1.2]*u.count})
++
++# Test without header_rows
++out1 = StringIO()
++tbl.write(out1, format="ascii.rst")
++print("Current implementation output:")
++print(repr(out1.getvalue()))
+diff --git a/debug_output.py b/debug_output.py
+new file mode 100644
+index 0000000000..305ad99b3a
+--- /dev/null
++++ b/debug_output.py
+@@ -0,0 +1,17 @@
++from astropy.table import QTable
++from astropy.io.ascii import RST
++from io import StringIO
++
++# Create a simple table like in the test
++tbl = QTable({'Col1': [1.2, 2.4], 'Col2': ['"hello"', "'s worlds"], 'Col3': [1, 2], 'Col4': ['a', '2']})
++
++# Get the output from the parent class
++out = StringIO()
++writer = RST()
++# We need to manually call the parent's write method to see what it produces
++# But first let's see what the original RST class produces
++from astropy.io import ascii
++out2 = StringIO()
++ascii.write(tbl, out2, Writer=ascii.RST)
++print("Original RST output:")
++print(repr(out2.getvalue()))
+diff --git a/debug_parent.py b/debug_parent.py
+new file mode 100644
+index 0000000000..89a1c3f9e8
+--- /dev/null
++++ b/debug_parent.py
+@@ -0,0 +1,44 @@
++from astropy.table import QTable
++import astropy.units as u
++from astropy.io.ascii.fixedwidth import FixedWidth
++from astropy.io.ascii.core import DefaultSplitter
++from astropy.io.ascii.fixedwidth import FixedWidthData, FixedWidthHeader, FixedWidthTwoLineDataSplitter
++from astropy.io import ascii
++from io import StringIO
++
++# Create the same classes as in rst.py but without overriding write method
++class SimpleRSTHeader(FixedWidthHeader):
++    position_line = 0
++    start_line = 1
++    splitter_class = DefaultSplitter
++    position_char = "="
++
++    def get_fixedwidth_params(self, line):
++        vals, starts, ends = super().get_fixedwidth_params(line)
++        # The right hand column can be unbounded
++        ends[-1] = None
++        return vals, starts, ends
++
++class SimpleRSTData(FixedWidthData):
++    start_line = 3
++    end_line = -1
++    splitter_class = FixedWidthTwoLineDataSplitter
++
++class TestRST(FixedWidth):
++    data_class = SimpleRSTData
++    header_class = SimpleRSTHeader
++
++    def __init__(self, header_rows=None):
++        super().__init__(delimiter_pad=None, bookend=False, header_rows=header_rows)
++
++# Test what the parent class produces
++tbl = QTable({'wave': [350,950]*u.nm, 'response': [0.7, 1.2]*u.count})
++out = StringIO()
++writer = TestRST()
++# We can't directly call write on the writer because it expects a table object
++# Let's use the ascii.write function instead
++from astropy.io import ascii
++out2 = StringIO()
++ascii.write(tbl, out2, Writer=TestRST)
++print("Parent class output:")
++print(repr(out2.getvalue()))
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..a9f355116f
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,48 @@
++# Final test to verify the exact functionality requested in the issue
++from astropy.table import QTable
++import astropy.units as u
++import sys
++from io import StringIO
++
++# Create the exact table from the issue
++tbl = QTable({'wave': [350,950]*u.nm, 'response': [0.7, 1.2]*u.count})
++
++print("=== Test 1: Basic RST output (should match issue example) ===")
++out1 = StringIO()
++tbl.write(out1, format="ascii.rst")
++result1 = out1.getvalue()
++print(result1)
++
++print("=== Test 2: Fixed width with header_rows (should match issue example) ===")
++out2 = StringIO()
++tbl.write(out2, format="ascii.fixed_width", header_rows=["name", "unit"])
++result2 = out2.getvalue()
++print(result2)
++
++print("=== Test 3: RST with header_rows (the new functionality) ===")
++out3 = StringIO()
++tbl.write(out3, format="ascii.rst", header_rows=["name", "unit"])
++result3 = out3.getvalue()
++print(result3)
++
++# Verify that Test 3 doesn't raise an exception (which was the original issue)
++print("=== Verification ===")
++print("Test 3 completed without exception: SUCCESS")
++
++# Check that the output matches the expected format from the issue
++expected_format = """===== ========
++ wave response
++   nm       ct
++===== ========
++350.0      0.7
++950.0      1.2
++===== ========
++"""
++if result3 == expected_format:
++    print("Output format matches expected format: SUCCESS")
++else:
++    print("Output format does not match expected format:")
++    print("Expected:")
++    print(repr(expected_format))
++    print("Actual:")
++    print(repr(result3))
+diff --git a/pyproject.toml b/pyproject.toml
+index 0d1ee66ab9..ec234472e2 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,5 +1,5 @@
+ [build-system]
+-requires = ["setuptools",
++requires = ["setuptools==68.0.0",
+             "setuptools_scm>=6.2",
+             "wheel",
+             "cython==0.29.30",
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..abc861edea
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,26 @@
++from astropy.table import QTable
++import astropy.units as u
++import sys
++
++# Test case 1: Basic table without units
++print("=== Test 1: Basic table without header_rows ===")
++tbl1 = QTable({'col1': [1, 2], 'col2': [3, 4]})
++tbl1.write(sys.stdout, format="ascii.rst")
++
++print("\n\n=== Test 2: Table with units without header_rows ===")
++tbl2 = QTable({'wave': [350, 950]*u.nm, 'response': [0.7, 1.2]*u.count})
++tbl2.write(sys.stdout, format="ascii.rst")
++
++print("\n\n=== Test 3: Basic table with header_rows ===")
++tbl1.write(sys.stdout, format="ascii.rst", header_rows=["name"])
++
++print("\n\n=== Test 4: Table with units with header_rows ===")
++tbl2.write(sys.stdout, format="ascii.rst", header_rows=["name", "unit"])
++
++print("\n\n=== Test 5: Table with multiple header rows ===")
++tbl2.write(sys.stdout, format="ascii.rst", header_rows=["name", "unit", "dtype"])
++
++print("\n\n=== Test 6: Table with custom header rows ===")
++tbl2.write(sys.stdout, format="ascii.rst", header_rows=["name", "format"])
++
++print("\nAll tests completed successfully!")
+diff --git a/test_original.py b/test_original.py
+new file mode 100644
+index 0000000000..528c854292
+--- /dev/null
++++ b/test_original.py
+@@ -0,0 +1,51 @@
++# Let's temporarily revert to the original implementation to see what it produces
++from astropy.table import QTable
++import astropy.units as u
++import sys
++
++# Test with the original implementation
++tbl = QTable({'wave': [350,950]*u.nm, 'response': [0.7, 1.2]*u.count})
++
++# First, let's manually implement the original RST class to see what it produces
++from astropy.io.ascii.fixedwidth import FixedWidth
++from astropy.io.ascii.core import DefaultSplitter
++from astropy.io.ascii.fixedwidth import FixedWidthData, FixedWidthHeader, FixedWidthTwoLineDataSplitter
++
++class SimpleRSTHeader(FixedWidthHeader):
++    position_line = 0
++    start_line = 1
++    splitter_class = DefaultSplitter
++    position_char = "="
++
++    def get_fixedwidth_params(self, line):
++        vals, starts, ends = super().get_fixedwidth_params(line)
++        # The right hand column can be unbounded
++        ends[-1] = None
++        return vals, starts, ends
++
++class SimpleRSTData(FixedWidthData):
++    start_line = 3
++    end_line = -1
++    splitter_class = FixedWidthTwoLineDataSplitter
++
++class OriginalRST(FixedWidth):
++    """Original RST implementation"""
++    data_class = SimpleRSTData
++    header_class = SimpleRSTHeader
++
++    def __init__(self):
++        super().__init__(delimiter_pad=None, bookend=False)
++
++    def write(self, lines):
++        lines = super().write(lines)
++        lines = [lines[1]] + lines + [lines[1]]
++        return lines
++
++# Test the original implementation
++from astropy.io import ascii
++from io import StringIO
++
++out = StringIO()
++ascii.write(tbl, out, Writer=OriginalRST)
++print("Original RST output:")
++print(repr(out.getvalue()))
+diff --git a/test_rst_header_rows.py b/test_rst_header_rows.py
+new file mode 100644
+index 0000000000..69be16cc04
+--- /dev/null
++++ b/test_rst_header_rows.py
+@@ -0,0 +1,17 @@
++from astropy.table import QTable
++import astropy.units as u
++import sys
++
++tbl = QTable({'wave': [350,950]*u.nm, 'response': [0.7, 1.2]*u.count})
++
++print("Testing RST output without header_rows:")
++tbl.write(sys.stdout, format="ascii.rst")
++
++print("\n\nTesting fixed_width output with header_rows:")
++tbl.write(sys.stdout, format="ascii.fixed_width", header_rows=["name", "unit"])
++
++print("\n\nTesting RST output with header_rows (should fail before fix):")
++try:
++    tbl.write(sys.stdout, format="ascii.rst", header_rows=["name", "unit"])
++except Exception as e:
++    print(f"Error: {e}")

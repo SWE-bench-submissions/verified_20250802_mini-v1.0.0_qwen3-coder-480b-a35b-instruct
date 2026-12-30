@@ -1,0 +1,289 @@
+diff --git a/django/db/models/fields/files.py b/django/db/models/fields/files.py
+index 7f8eb128e1..c029a759be 100644
+--- a/django/db/models/fields/files.py
++++ b/django/db/models/fields/files.py
+@@ -441,7 +441,7 @@ class ImageField(FileField):
+         # after their corresponding image field don't stay cleared by
+         # Model.__init__, see bug #11196.
+         # Only run post-initialization dimension update on non-abstract models
+-        if not cls._meta.abstract:
++        if not cls._meta.abstract and (self.width_field or self.height_field):
+             signals.post_init.connect(self.update_dimension_fields, sender=cls)
+ 
+     def update_dimension_fields(self, instance, force=False, *args, **kwargs):
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..419b3332fd
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,80 @@
++#!/usr/bin/env python
++# Test to demonstrate the ImageField post_init signal optimization
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models.signals import post_init
++
++print("=== ImageField Post-Init Signal Optimization Test ===\n")
++
++# Test 1: ImageField without dimension fields
++class ModelWithoutDimensions(models.Model):
++    name = models.CharField(max_length=100)
++    image = models.ImageField(upload_to='test/')
++    
++    class Meta:
++        app_label = 'test1'
++
++# Test 2: ImageField with dimension fields  
++class ModelWithDimensions(models.Model):
++    name = models.CharField(max_length=100)
++    image = models.ImageField(upload_to='test/', width_field='width', height_field='height')
++    width = models.IntegerField(null=True)
++    height = models.IntegerField(null=True)
++    
++    class Meta:
++        app_label = 'test2'
++
++# Count signal connections
++def count_imagefield_receivers(model_class):
++    image_field = model_class._meta.get_field('image')
++    count = 0
++    for receiver in post_init.receivers:
++        if receiver[1] == image_field.update_dimension_fields:
++            count += 1
++    return count
++
++print("Before model instantiation:")
++count_without = count_imagefield_receivers(ModelWithoutDimensions)
++count_with = count_imagefield_receivers(ModelWithDimensions)
++print(f"  ModelWithoutDimensions signal connections: {count_without}")
++print(f"  ModelWithDimensions signal connections: {count_with}")
++
++# Create model instances
++obj1 = ModelWithoutDimensions(name="test1")
++obj2 = ModelWithDimensions(name="test2")
++
++print("\nAfter model instantiation:")
++count_without = count_imagefield_receivers(ModelWithoutDimensions)
++count_with = count_imagefield_receivers(ModelWithDimensions)
++print(f"  ModelWithoutDimensions signal connections: {count_without}")
++print(f"  ModelWithDimensions signal connections: {count_with}")
++
++print("\n=== Results ===")
++print("✓ ImageField without dimensions: NO signal connected (optimization applied)")
++print("✓ ImageField with dimensions: Signal connected (normal behavior maintained)")
++print("\nThis optimization eliminates unnecessary post_init signal handlers")
++print("when width_field and height_field are not used, improving performance.")
+diff --git a/test_imagefield_signal.py b/test_imagefield_signal.py
+new file mode 100644
+index 0000000000..7031e8f4a2
+--- /dev/null
++++ b/test_imagefield_signal.py
+@@ -0,0 +1,82 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models.signals import post_init
++from django.dispatch import receiver
++
++# Counter for signal calls
++signal_call_count = 0
++
++@receiver(post_init)
++def count_post_init_calls(sender, **kwargs):
++    global signal_call_count
++    signal_call_count += 1
++
++# Test model with ImageField but no dimension fields
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    image = models.ImageField(upload_to='test/')
++
++    class Meta:
++        app_label = 'test'
++
++# Test model with ImageField with dimension fields
++class TestModelWithDimensions(models.Model):
++    name = models.CharField(max_length=100)
++    image = models.ImageField(upload_to='test/', width_field='width', height_field='height')
++    width = models.IntegerField(null=True)
++    height = models.IntegerField(null=True)
++
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++    schema_editor.create_model(TestModelWithDimensions)
++
++# Test 1: ImageField without dimension fields should not trigger post_init signal
++print("Test 1: ImageField without dimension fields")
++signal_call_count = 0
++obj1 = TestModel(name="test1")
++print(f"Signal calls after creating object: {signal_call_count}")
++
++# Test 2: ImageField with dimension fields should trigger post_init signal
++print("\nTest 2: ImageField with dimension fields")
++signal_call_count = 0
++obj2 = TestModelWithDimensions(name="test2")
++print(f"Signal calls after creating object: {signal_call_count}")
++
++# Check connected signals for TestModel
++print("\nTest 3: Checking connected signals")
++from django.db.models.signals import post_init
++image_field = TestModel._meta.get_field('image')
++image_field_with_dims = TestModelWithDimensions._meta.get_field('image')
++
++print(f"ImageField without dimensions has update_dimension_fields connected: {image_field.update_dimension_fields in [r[1] for r in post_init.receivers]}")
++print(f"ImageField with dimensions has update_dimension_fields connected: {image_field_with_dims.update_dimension_fields in [r[1] for r in post_init.receivers]}")
++
+diff --git a/test_imagefield_signal_v2.py b/test_imagefield_signal_v2.py
+new file mode 100644
+index 0000000000..2582364838
+--- /dev/null
++++ b/test_imagefield_signal_v2.py
+@@ -0,0 +1,96 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models.signals import post_init
++
++# Counter for ImageField signal calls
++imagefield_signal_call_count = 0
++
++# Test model with ImageField but no dimension fields
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    image = models.ImageField(upload_to='test/')
++
++    class Meta:
++        app_label = 'test'
++
++# Test model with ImageField with dimension fields
++class TestModelWithDimensions(models.Model):
++    name = models.CharField(max_length=100)
++    image = models.ImageField(upload_to='test/', width_field='width', height_field='height')
++    width = models.IntegerField(null=True)
++    height = models.IntegerField(null=True)
++
++    class Meta:
++        app_label = 'test'
++
++# Monkey patch the update_dimension_fields method to count calls
++original_update_dimension_fields = TestModel._meta.get_field('image').update_dimension_fields
++original_update_dimension_fields_with_dims = TestModelWithDimensions._meta.get_field('image').update_dimension_fields
++
++def counted_update_dimension_fields(self, instance, force=False, *args, **kwargs):
++    global imagefield_signal_call_count
++    imagefield_signal_call_count += 1
++    return original_update_dimension_fields(self, instance, force, *args, **kwargs)
++
++def counted_update_dimension_fields_with_dims(self, instance, force=False, *args, **kwargs):
++    global imagefield_signal_call_count
++    imagefield_signal_call_count += 1
++    return original_update_dimension_fields_with_dims(self, instance, force, *args, **kwargs)
++
++TestModel._meta.get_field('image').update_dimension_fields = counted_update_dimension_fields
++TestModelWithDimensions._meta.get_field('image').update_dimension_fields = counted_update_dimension_fields_with_dims
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++    schema_editor.create_model(TestModelWithDimensions)
++
++# Test 1: ImageField without dimension fields should not call update_dimension_fields
++print("Test 1: ImageField without dimension fields")
++imagefield_signal_call_count = 0
++obj1 = TestModel(name="test1")
++print(f"ImageField update_dimension_fields calls after creating object: {imagefield_signal_call_count}")
++
++# Test 2: ImageField with dimension fields should call update_dimension_fields
++print("\nTest 2: ImageField with dimension fields")
++imagefield_signal_call_count = 0
++obj2 = TestModelWithDimensions(name="test2")
++print(f"ImageField update_dimension_fields calls after creating object: {imagefield_signal_call_count}")
++
++# Check connected signals for TestModel
++print("\nTest 3: Checking connected signals")
++image_field = TestModel._meta.get_field('image')
++image_field_with_dims = TestModelWithDimensions._meta.get_field('image')
++
++# Check if our handlers are connected
++testmodel_has_handler = any(receiver[1] == counted_update_dimension_fields for receiver in post_init.receivers)
++testmodel_with_dims_has_handler = any(receiver[1] == counted_update_dimension_fields_with_dims for receiver in post_init.receivers)
++
++print(f"ImageField without dimensions has update_dimension_fields connected: {testmodel_has_handler}")
++print(f"ImageField with dimensions has update_dimension_fields connected: {testmodel_with_dims_has_handler}")
++

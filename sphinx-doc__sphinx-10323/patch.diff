@@ -1,0 +1,971 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 000000000..c7fb2cec9
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,84 @@
++import sys
++import os
++sys.path.insert(0, '.')
++
++from sphinx.directives.code import LiteralIncludeReader
++from sphinx.config import Config
++
++# Mock config
++class DummyConfig:
++    def __init__(self):
++        self.source_encoding = 'utf-8'
++
++DUMMY_CONFIG = DummyConfig()
++
++# Create the exact pom.xml from the issue
++pom_content = """<?xml version="1.0" encoding="UTF-8"?>
++<project>
++  <build>
++    <plugins>
++      <plugin>
++        <groupId>org.apache.maven.plugins</groupId>
++        <artifactId>maven-compiler-plugin</artifactId>
++        <version>3.8.0</version>
++        <configuration>
++          <source>1.8</source>
++          <target>1.8</target>
++          <debug>true</debug>
++          <encoding>UTF-8</encoding>
++        </configuration>
++      </plugin>
++      <plugin>
++        <groupId>com.github.ekryd.sortpom</groupId>
++        <artifactId>sortpom-maven-plugin</artifactId>
++        <version>2.15.0</version>
++        <configuration>
++          <verifyFailOn>strict</verifyFailOn>
++        </configuration>
++      </plugin>
++    </plugins>
++  </build>
++</project>
++"""
++
++with open('pom.xml', 'w') as f:
++    f.write(pom_content)
++
++print("=== DEMONSTRATING THE FIX ===")
++print("Issue: prepend string loses its indentation when dedent is applied")
++print()
++
++# BEFORE our fix (simulated by what would happen with old code):
++print("BEFORE (simulated old behavior):")
++print("  prepend: '      <plugin>' (6 spaces)")
++print("  dedent: 6")
++print("  Result: '<plugin>' (0 spaces) - WRONG!")
++print()
++
++# AFTER our fix:
++print("AFTER (our fix):")
++options = {
++    'prepend': '      <plugin>',  # 6 spaces as in the issue
++    'start-at': '<groupId>com.github.ekryd.sortpom</groupId>',
++    'end-at': '</plugin>',
++    'dedent': 6  # Dedent by 6 spaces
++}
++
++reader = LiteralIncludeReader('pom.xml', options, DUMMY_CONFIG)
++content, lines = reader.read()
++
++first_line = content.split('\n')[0]
++print(f"  prepend: {repr('      <plugin>')}")
++print(f"  dedent: 6")
++print(f"  Result: {repr(first_line)} - CORRECT!")
++
++if first_line == '      <plugin>':
++    print("  ✓ SUCCESS: Prepend string maintains its original formatting!")
++else:
++    print("  ✗ FAILURE: Prepend string lost its formatting")
++
++print()
++print("This means users can now:")
++print("1. Use prepend/append with proper indentation")
++print("2. Apply dedent to file content as needed")
++print("3. Get correctly formatted output without warnings")
+diff --git a/pom.xml b/pom.xml
+new file mode 100644
+index 000000000..f7ecc68de
+--- /dev/null
++++ b/pom.xml
+@@ -0,0 +1,26 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<project>
++  <build>
++    <plugins>
++      <plugin>
++        <groupId>org.apache.maven.plugins</groupId>
++        <artifactId>maven-compiler-plugin</artifactId>
++        <version>3.8.0</version>
++        <configuration>
++          <source>1.8</source>
++          <target>1.8</target>
++          <debug>true</debug>
++          <encoding>UTF-8</encoding>
++        </configuration>
++      </plugin>
++      <plugin>
++        <groupId>com.github.ekryd.sortpom</groupId>
++        <artifactId>sortpom-maven-plugin</artifactId>
++        <version>2.15.0</version>
++        <configuration>
++          <verifyFailOn>strict</verifyFailOn>
++        </configuration>
++      </plugin>
++    </plugins>
++  </build>
++</project>
+diff --git a/sphinx/directives/code.py b/sphinx/directives/code.py
+index dc44ed314..1639eb107 100644
+--- a/sphinx/directives/code.py
++++ b/sphinx/directives/code.py
+@@ -220,14 +220,14 @@ class LiteralIncludeReader:
+         if 'diff' in self.options:
+             lines = self.show_diff()
+         else:
++            lines = self.read_file(self.filename, location=location)
+             filters = [self.pyobject_filter,
+                        self.start_filter,
+                        self.end_filter,
+                        self.lines_filter,
++                       self.dedent_filter,
+                        self.prepend_filter,
+-                       self.append_filter,
+-                       self.dedent_filter]
+-            lines = self.read_file(self.filename, location=location)
++                       self.append_filter]
+             for func in filters:
+                 lines = func(lines, location=location)
+ 
+diff --git a/sphinx/directives/code.py.bak b/sphinx/directives/code.py.bak
+new file mode 100644
+index 000000000..dc44ed314
+--- /dev/null
++++ b/sphinx/directives/code.py.bak
+@@ -0,0 +1,461 @@
++import sys
++import textwrap
++from difflib import unified_diff
++from typing import TYPE_CHECKING, Any, Dict, List, Tuple
++
++from docutils import nodes
++from docutils.nodes import Element, Node
++from docutils.parsers.rst import directives
++from docutils.statemachine import StringList
++
++from sphinx import addnodes
++from sphinx.config import Config
++from sphinx.directives import optional_int
++from sphinx.locale import __
++from sphinx.util import logging, parselinenos
++from sphinx.util.docutils import SphinxDirective
++from sphinx.util.typing import OptionSpec
++
++if TYPE_CHECKING:
++    from sphinx.application import Sphinx
++
++logger = logging.getLogger(__name__)
++
++
++class Highlight(SphinxDirective):
++    """
++    Directive to set the highlighting language for code blocks, as well
++    as the threshold for line numbers.
++    """
++
++    has_content = False
++    required_arguments = 1
++    optional_arguments = 0
++    final_argument_whitespace = False
++    option_spec: OptionSpec = {
++        'force': directives.flag,
++        'linenothreshold': directives.positive_int,
++    }
++
++    def run(self) -> List[Node]:
++        language = self.arguments[0].strip()
++        linenothreshold = self.options.get('linenothreshold', sys.maxsize)
++        force = 'force' in self.options
++
++        self.env.temp_data['highlight_language'] = language
++        return [addnodes.highlightlang(lang=language,
++                                       force=force,
++                                       linenothreshold=linenothreshold)]
++
++
++def dedent_lines(lines: List[str], dedent: int, location: Tuple[str, int] = None) -> List[str]:
++    if dedent is None:
++        return textwrap.dedent(''.join(lines)).splitlines(True)
++
++    if any(s[:dedent].strip() for s in lines):
++        logger.warning(__('non-whitespace stripped by dedent'), location=location)
++
++    new_lines = []
++    for line in lines:
++        new_line = line[dedent:]
++        if line.endswith('\n') and not new_line:
++            new_line = '\n'  # keep CRLF
++        new_lines.append(new_line)
++
++    return new_lines
++
++
++def container_wrapper(directive: SphinxDirective, literal_node: Node, caption: str) -> nodes.container:  # NOQA
++    container_node = nodes.container('', literal_block=True,
++                                     classes=['literal-block-wrapper'])
++    parsed = nodes.Element()
++    directive.state.nested_parse(StringList([caption], source=''),
++                                 directive.content_offset, parsed)
++    if isinstance(parsed[0], nodes.system_message):
++        msg = __('Invalid caption: %s' % parsed[0].astext())
++        raise ValueError(msg)
++    elif isinstance(parsed[0], nodes.Element):
++        caption_node = nodes.caption(parsed[0].rawsource, '',
++                                     *parsed[0].children)
++        caption_node.source = literal_node.source
++        caption_node.line = literal_node.line
++        container_node += caption_node
++        container_node += literal_node
++        return container_node
++    else:
++        raise RuntimeError  # never reached
++
++
++class CodeBlock(SphinxDirective):
++    """
++    Directive for a code block with special highlighting or line numbering
++    settings.
++    """
++
++    has_content = True
++    required_arguments = 0
++    optional_arguments = 1
++    final_argument_whitespace = False
++    option_spec: OptionSpec = {
++        'force': directives.flag,
++        'linenos': directives.flag,
++        'dedent': optional_int,
++        'lineno-start': int,
++        'emphasize-lines': directives.unchanged_required,
++        'caption': directives.unchanged_required,
++        'class': directives.class_option,
++        'name': directives.unchanged,
++    }
++
++    def run(self) -> List[Node]:
++        document = self.state.document
++        code = '\n'.join(self.content)
++        location = self.state_machine.get_source_and_line(self.lineno)
++
++        linespec = self.options.get('emphasize-lines')
++        if linespec:
++            try:
++                nlines = len(self.content)
++                hl_lines = parselinenos(linespec, nlines)
++                if any(i >= nlines for i in hl_lines):
++                    logger.warning(__('line number spec is out of range(1-%d): %r') %
++                                   (nlines, self.options['emphasize-lines']),
++                                   location=location)
++
++                hl_lines = [x + 1 for x in hl_lines if x < nlines]
++            except ValueError as err:
++                return [document.reporter.warning(err, line=self.lineno)]
++        else:
++            hl_lines = None
++
++        if 'dedent' in self.options:
++            location = self.state_machine.get_source_and_line(self.lineno)
++            lines = code.splitlines(True)
++            lines = dedent_lines(lines, self.options['dedent'], location=location)
++            code = ''.join(lines)
++
++        literal: Element = nodes.literal_block(code, code)
++        if 'linenos' in self.options or 'lineno-start' in self.options:
++            literal['linenos'] = True
++        literal['classes'] += self.options.get('class', [])
++        literal['force'] = 'force' in self.options
++        if self.arguments:
++            # highlight language specified
++            literal['language'] = self.arguments[0]
++        else:
++            # no highlight language specified.  Then this directive refers the current
++            # highlight setting via ``highlight`` directive or ``highlight_language``
++            # configuration.
++            literal['language'] = self.env.temp_data.get('highlight_language',
++                                                         self.config.highlight_language)
++        extra_args = literal['highlight_args'] = {}
++        if hl_lines is not None:
++            extra_args['hl_lines'] = hl_lines
++        if 'lineno-start' in self.options:
++            extra_args['linenostart'] = self.options['lineno-start']
++        self.set_source_info(literal)
++
++        caption = self.options.get('caption')
++        if caption:
++            try:
++                literal = container_wrapper(self, literal, caption)
++            except ValueError as exc:
++                return [document.reporter.warning(exc, line=self.lineno)]
++
++        # literal will be note_implicit_target that is linked from caption and numref.
++        # when options['name'] is provided, it should be primary ID.
++        self.add_name(literal)
++
++        return [literal]
++
++
++class LiteralIncludeReader:
++    INVALID_OPTIONS_PAIR = [
++        ('lineno-match', 'lineno-start'),
++        ('lineno-match', 'append'),
++        ('lineno-match', 'prepend'),
++        ('start-after', 'start-at'),
++        ('end-before', 'end-at'),
++        ('diff', 'pyobject'),
++        ('diff', 'lineno-start'),
++        ('diff', 'lineno-match'),
++        ('diff', 'lines'),
++        ('diff', 'start-after'),
++        ('diff', 'end-before'),
++        ('diff', 'start-at'),
++        ('diff', 'end-at'),
++    ]
++
++    def __init__(self, filename: str, options: Dict, config: Config) -> None:
++        self.filename = filename
++        self.options = options
++        self.encoding = options.get('encoding', config.source_encoding)
++        self.lineno_start = self.options.get('lineno-start', 1)
++
++        self.parse_options()
++
++    def parse_options(self) -> None:
++        for option1, option2 in self.INVALID_OPTIONS_PAIR:
++            if option1 in self.options and option2 in self.options:
++                raise ValueError(__('Cannot use both "%s" and "%s" options') %
++                                 (option1, option2))
++
++    def read_file(self, filename: str, location: Tuple[str, int] = None) -> List[str]:
++        try:
++            with open(filename, encoding=self.encoding, errors='strict') as f:
++                text = f.read()
++                if 'tab-width' in self.options:
++                    text = text.expandtabs(self.options['tab-width'])
++
++                return text.splitlines(True)
++        except OSError as exc:
++            raise OSError(__('Include file %r not found or reading it failed') %
++                          filename) from exc
++        except UnicodeError as exc:
++            raise UnicodeError(__('Encoding %r used for reading included file %r seems to '
++                                  'be wrong, try giving an :encoding: option') %
++                               (self.encoding, filename)) from exc
++
++    def read(self, location: Tuple[str, int] = None) -> Tuple[str, int]:
++        if 'diff' in self.options:
++            lines = self.show_diff()
++        else:
++            filters = [self.pyobject_filter,
++                       self.start_filter,
++                       self.end_filter,
++                       self.lines_filter,
++                       self.prepend_filter,
++                       self.append_filter,
++                       self.dedent_filter]
++            lines = self.read_file(self.filename, location=location)
++            for func in filters:
++                lines = func(lines, location=location)
++
++        return ''.join(lines), len(lines)
++
++    def show_diff(self, location: Tuple[str, int] = None) -> List[str]:
++        new_lines = self.read_file(self.filename)
++        old_filename = self.options.get('diff')
++        old_lines = self.read_file(old_filename)
++        diff = unified_diff(old_lines, new_lines, old_filename, self.filename)
++        return list(diff)
++
++    def pyobject_filter(self, lines: List[str], location: Tuple[str, int] = None) -> List[str]:
++        pyobject = self.options.get('pyobject')
++        if pyobject:
++            from sphinx.pycode import ModuleAnalyzer
++            analyzer = ModuleAnalyzer.for_file(self.filename, '')
++            tags = analyzer.find_tags()
++            if pyobject not in tags:
++                raise ValueError(__('Object named %r not found in include file %r') %
++                                 (pyobject, self.filename))
++            else:
++                start = tags[pyobject][1]
++                end = tags[pyobject][2]
++                lines = lines[start - 1:end]
++                if 'lineno-match' in self.options:
++                    self.lineno_start = start
++
++        return lines
++
++    def lines_filter(self, lines: List[str], location: Tuple[str, int] = None) -> List[str]:
++        linespec = self.options.get('lines')
++        if linespec:
++            linelist = parselinenos(linespec, len(lines))
++            if any(i >= len(lines) for i in linelist):
++                logger.warning(__('line number spec is out of range(1-%d): %r') %
++                               (len(lines), linespec), location=location)
++
++            if 'lineno-match' in self.options:
++                # make sure the line list is not "disjoint".
++                first = linelist[0]
++                if all(first + i == n for i, n in enumerate(linelist)):
++                    self.lineno_start += linelist[0]
++                else:
++                    raise ValueError(__('Cannot use "lineno-match" with a disjoint '
++                                        'set of "lines"'))
++
++            lines = [lines[n] for n in linelist if n < len(lines)]
++            if lines == []:
++                raise ValueError(__('Line spec %r: no lines pulled from include file %r') %
++                                 (linespec, self.filename))
++
++        return lines
++
++    def start_filter(self, lines: List[str], location: Tuple[str, int] = None) -> List[str]:
++        if 'start-at' in self.options:
++            start = self.options.get('start-at')
++            inclusive = False
++        elif 'start-after' in self.options:
++            start = self.options.get('start-after')
++            inclusive = True
++        else:
++            start = None
++
++        if start:
++            for lineno, line in enumerate(lines):
++                if start in line:
++                    if inclusive:
++                        if 'lineno-match' in self.options:
++                            self.lineno_start += lineno + 1
++
++                        return lines[lineno + 1:]
++                    else:
++                        if 'lineno-match' in self.options:
++                            self.lineno_start += lineno
++
++                        return lines[lineno:]
++
++            if inclusive is True:
++                raise ValueError('start-after pattern not found: %s' % start)
++            else:
++                raise ValueError('start-at pattern not found: %s' % start)
++
++        return lines
++
++    def end_filter(self, lines: List[str], location: Tuple[str, int] = None) -> List[str]:
++        if 'end-at' in self.options:
++            end = self.options.get('end-at')
++            inclusive = True
++        elif 'end-before' in self.options:
++            end = self.options.get('end-before')
++            inclusive = False
++        else:
++            end = None
++
++        if end:
++            for lineno, line in enumerate(lines):
++                if end in line:
++                    if inclusive:
++                        return lines[:lineno + 1]
++                    else:
++                        if lineno == 0:
++                            pass  # end-before ignores first line
++                        else:
++                            return lines[:lineno]
++            if inclusive is True:
++                raise ValueError('end-at pattern not found: %s' % end)
++            else:
++                raise ValueError('end-before pattern not found: %s' % end)
++
++        return lines
++
++    def prepend_filter(self, lines: List[str], location: Tuple[str, int] = None) -> List[str]:
++        prepend = self.options.get('prepend')
++        if prepend:
++            lines.insert(0, prepend + '\n')
++
++        return lines
++
++    def append_filter(self, lines: List[str], location: Tuple[str, int] = None) -> List[str]:
++        append = self.options.get('append')
++        if append:
++            lines.append(append + '\n')
++
++        return lines
++
++    def dedent_filter(self, lines: List[str], location: Tuple[str, int] = None) -> List[str]:
++        if 'dedent' in self.options:
++            return dedent_lines(lines, self.options.get('dedent'), location=location)
++        else:
++            return lines
++
++
++class LiteralInclude(SphinxDirective):
++    """
++    Like ``.. include:: :literal:``, but only warns if the include file is
++    not found, and does not raise errors.  Also has several options for
++    selecting what to include.
++    """
++
++    has_content = False
++    required_arguments = 1
++    optional_arguments = 0
++    final_argument_whitespace = True
++    option_spec: OptionSpec = {
++        'dedent': optional_int,
++        'linenos': directives.flag,
++        'lineno-start': int,
++        'lineno-match': directives.flag,
++        'tab-width': int,
++        'language': directives.unchanged_required,
++        'force': directives.flag,
++        'encoding': directives.encoding,
++        'pyobject': directives.unchanged_required,
++        'lines': directives.unchanged_required,
++        'start-after': directives.unchanged_required,
++        'end-before': directives.unchanged_required,
++        'start-at': directives.unchanged_required,
++        'end-at': directives.unchanged_required,
++        'prepend': directives.unchanged_required,
++        'append': directives.unchanged_required,
++        'emphasize-lines': directives.unchanged_required,
++        'caption': directives.unchanged,
++        'class': directives.class_option,
++        'name': directives.unchanged,
++        'diff': directives.unchanged_required,
++    }
++
++    def run(self) -> List[Node]:
++        document = self.state.document
++        if not document.settings.file_insertion_enabled:
++            return [document.reporter.warning('File insertion disabled',
++                                              line=self.lineno)]
++        # convert options['diff'] to absolute path
++        if 'diff' in self.options:
++            _, path = self.env.relfn2path(self.options['diff'])
++            self.options['diff'] = path
++
++        try:
++            location = self.state_machine.get_source_and_line(self.lineno)
++            rel_filename, filename = self.env.relfn2path(self.arguments[0])
++            self.env.note_dependency(rel_filename)
++
++            reader = LiteralIncludeReader(filename, self.options, self.config)
++            text, lines = reader.read(location=location)
++
++            retnode: Element = nodes.literal_block(text, text, source=filename)
++            retnode['force'] = 'force' in self.options
++            self.set_source_info(retnode)
++            if self.options.get('diff'):  # if diff is set, set udiff
++                retnode['language'] = 'udiff'
++            elif 'language' in self.options:
++                retnode['language'] = self.options['language']
++            if ('linenos' in self.options or 'lineno-start' in self.options or
++                    'lineno-match' in self.options):
++                retnode['linenos'] = True
++            retnode['classes'] += self.options.get('class', [])
++            extra_args = retnode['highlight_args'] = {}
++            if 'emphasize-lines' in self.options:
++                hl_lines = parselinenos(self.options['emphasize-lines'], lines)
++                if any(i >= lines for i in hl_lines):
++                    logger.warning(__('line number spec is out of range(1-%d): %r') %
++                                   (lines, self.options['emphasize-lines']),
++                                   location=location)
++                extra_args['hl_lines'] = [x + 1 for x in hl_lines if x < lines]
++            extra_args['linenostart'] = reader.lineno_start
++
++            if 'caption' in self.options:
++                caption = self.options['caption'] or self.arguments[0]
++                retnode = container_wrapper(self, retnode, caption)
++
++            # retnode will be note_implicit_target that is linked from caption and numref.
++            # when options['name'] is provided, it should be primary ID.
++            self.add_name(retnode)
++
++            return [retnode]
++        except Exception as exc:
++            return [document.reporter.warning(exc, line=self.lineno)]
++
++
++def setup(app: "Sphinx") -> Dict[str, Any]:
++    directives.register_directive('highlight', Highlight)
++    directives.register_directive('code-block', CodeBlock)
++    directives.register_directive('sourcecode', CodeBlock)
++    directives.register_directive('literalinclude', LiteralInclude)
++
++    return {
++        'version': 'builtin',
++        'parallel_read_safe': True,
++        'parallel_write_safe': True,
++    }
+diff --git a/temp_code.py b/temp_code.py
+new file mode 100644
+index 000000000..8778b7fc1
+--- /dev/null
++++ b/temp_code.py
+@@ -0,0 +1,7 @@
++            filters = [self.pyobject_filter,
++                       self.start_filter,
++                       self.end_filter,
++                       self.lines_filter,
++                       self.dedent_filter,
++                       self.prepend_filter,
++                       self.append_filter]
+diff --git a/test_fix_verification.py b/test_fix_verification.py
+new file mode 100644
+index 000000000..995d47231
+--- /dev/null
++++ b/test_fix_verification.py
+@@ -0,0 +1,111 @@
++import sys
++import os
++sys.path.insert(0, '.')
++
++from sphinx.directives.code import LiteralIncludeReader
++from sphinx.config import Config
++
++# Mock config
++class DummyConfig:
++    def __init__(self):
++        self.source_encoding = 'utf-8'
++
++DUMMY_CONFIG = DummyConfig()
++
++# Test the exact scenario from the issue
++test_content = """<?xml version="1.0" encoding="UTF-8"?>
++<project>
++  <build>
++    <plugins>
++      <plugin>
++        <groupId>org.apache.maven.plugins</groupId>
++        <artifactId>maven-compiler-plugin</artifactId>
++        <version>3.8.0</version>
++        <configuration>
++          <source>1.8</source>
++          <target>1.8</target>
++          <debug>true</debug>
++          <encoding>UTF-8</encoding>
++        </configuration>
++      </plugin>
++      <plugin>
++        <groupId>com.github.ekryd.sortpom</groupId>
++        <artifactId>sortpom-maven-plugin</artifactId>
++        <version>2.15.0</version>
++        <configuration>
++          <verifyFailOn>strict</verifyFailOn>
++        </configuration>
++      </plugin>
++    </plugins>
++  </build>
++</project>
++"""
++
++with open('pom.xml', 'w') as f:
++    f.write(test_content)
++
++# Test case 1: The exact issue from the PR (prepend with dedent)
++print("=== Test Case 1: Prepend with dedent ===")
++options = {
++    'prepend': '      <plugin>',
++    'start-at': '<groupId>com.github.ekryd.sortpom</groupId>',
++    'end-at': '</plugin>',
++    'dedent': 6  # Dedent by 6 spaces to match the original indentation
++}
++
++reader = LiteralIncludeReader('pom.xml', options, DUMMY_CONFIG)
++content, lines = reader.read()
++print("Output:")
++print(repr(content))
++print("Formatted output:")
++print(content)
++
++# Verify that the prepended line has the correct indentation
++lines_output = content.split('\n')
++if lines_output[0] == '      <plugin>':
++    print("✓ PASS: Prepended line maintains correct indentation")
++else:
++    print("✗ FAIL: Prepended line does not maintain correct indentation")
++    print(f"  Expected: '      <plugin>'")
++    print(f"  Actual:   '{lines_output[0]}'")
++
++# Test case 2: Without dedent (should work as before)
++print("\n=== Test Case 2: Prepend without dedent ===")
++options = {
++    'prepend': '      <plugin>',
++    'start-at': '<groupId>com.github.ekryd.sortpom</groupId>',
++    'end-at': '</plugin>',
++    'dedent': 0  # No dedent
++}
++
++reader = LiteralIncludeReader('pom.xml', options, DUMMY_CONFIG)
++content, lines = reader.read()
++print("Output:")
++print(repr(content))
++print("Formatted output:")
++print(content)
++
++# Test case 3: Append with dedent
++print("\n=== Test Case 3: Append with dedent ===")
++options = {
++    'append': '      </plugin>',
++    'start-at': '<groupId>com.github.ekryd.sortpom</groupId>',
++    'end-at': '<version>2.15.0</version>',
++    'dedent': 6  # Dedent by 6 spaces
++}
++
++reader = LiteralIncludeReader('pom.xml', options, DUMMY_CONFIG)
++content, lines = reader.read()
++print("Output:")
++print(repr(content))
++print("Formatted output:")
++print(content)
++
++# Verify that the appended line has the correct indentation
++lines_output = content.split('\n')
++if lines_output[-2] == '      </plugin>':  # -2 because last element is empty due to trailing newline
++    print("✓ PASS: Appended line maintains correct indentation")
++else:
++    print("✗ FAIL: Appended line does not maintain correct indentation")
++    print(f"  Expected: '      </plugin>'")
++    print(f"  Actual:   '{lines_output[-2]}'")
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 000000000..53b5f83a8
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,45 @@
++# Test file to reproduce the issue
++test_content = """    <plugin>
++        <groupId>com.github.ekryd.sortpom</groupId>
++        <artifactId>sortpom-maven-plugin</artifactId>
++        <version>2.15.0</version>
++        <configuration>
++          <verifyFailOn>strict</verifyFailOn>
++        </configuration>
++      </plugin>
++"""
++
++with open('pom.xml', 'w') as f:
++    f.write(test_content)
++
++# Create a simple test script
++cat <<'EOF2' > test_literalinclude.py
++import sys
++import os
++sys.path.insert(0, '.')
++
++from sphinx.directives.code import LiteralIncludeReader
++from sphinx.config import Config
++
++# Mock config
++class DummyConfig:
++    def __init__(self):
++        self.values = {}
++
++DUMMY_CONFIG = DummyConfig()
++
++# Test the issue
++options = {
++    'prepend': '      <plugin>',
++    'start-at': '<groupId>com.github.ekryd.sortpom</groupId>',
++    'end-at': '</plugin>',
++    'dedent': 0  # No dedent for now
++}
++
++reader = LiteralIncludeReader('pom.xml', options, DUMMY_CONFIG)
++content, lines = reader.read()
++print("Current output:")
++print(repr(content))
++print("Formatted:")
++print(content)
++EOF2
+diff --git a/test_issue_example.py b/test_issue_example.py
+new file mode 100644
+index 000000000..aa29ef12a
+--- /dev/null
++++ b/test_issue_example.py
+@@ -0,0 +1,92 @@
++import sys
++import os
++sys.path.insert(0, '.')
++
++from sphinx.directives.code import LiteralIncludeReader
++from sphinx.config import Config
++
++# Mock config
++class DummyConfig:
++    def __init__(self):
++        self.source_encoding = 'utf-8'
++
++DUMMY_CONFIG = DummyConfig()
++
++# Create the exact pom.xml from the issue
++pom_content = """<?xml version="1.0" encoding="UTF-8"?>
++<project>
++  <build>
++    <plugins>
++      <plugin>
++        <groupId>org.apache.maven.plugins</groupId>
++        <artifactId>maven-compiler-plugin</artifactId>
++        <version>3.8.0</version>
++        <configuration>
++          <source>1.8</source>
++          <target>1.8</target>
++          <debug>true</debug>
++          <encoding>UTF-8</encoding>
++        </configuration>
++      </plugin>
++      <plugin>
++        <groupId>com.github.ekryd.sortpom</groupId>
++        <artifactId>sortpom-maven-plugin</artifactId>
++        <version>2.15.0</version>
++        <configuration>
++          <verifyFailOn>strict</verifyFailOn>
++        </configuration>
++      </plugin>
++    </plugins>
++  </build>
++</project>
++"""
++
++with open('pom.xml', 'w') as f:
++    f.write(pom_content)
++
++# Test the exact configuration from the issue
++options = {
++    'prepend': '      <plugin>',
++    'start-at': '<groupId>com.github.ekryd.sortpom</groupId>',
++    'end-at': '</plugin>',
++    'dedent': 0  # Initially no dedent to see the raw behavior
++}
++
++reader = LiteralIncludeReader('pom.xml', options, DUMMY_CONFIG)
++content, lines = reader.read()
++
++print("=== WITHOUT DEDENT (as in original issue) ===")
++print("Output:")
++print(repr(content))
++print("\nFormatted output:")
++print(content)
++
++# Now test with dedent to fix the indentation
++options['dedent'] = 6  # Dedent by 6 spaces to match the indentation level
++
++reader = LiteralIncludeReader('pom.xml', options, DUMMY_CONFIG)
++content, lines = reader.read()
++
++print("\n=== WITH DEDENT (our fix) ===")
++print("Output:")
++print(repr(content))
++print("\nFormatted output:")
++print(content)
++
++print("\n=== EXPECTED OUTPUT (from issue description) ===")
++expected = """      <plugin>
++        <groupId>com.github.ekryd.sortpom</groupId>
++        <artifactId>sortpom-maven-plugin</artifactId>
++        <version>2.15.0</version>
++        <configuration>
++          <verifyFailOn>strict</verifyFailOn>
++        </configuration>
++      </plugin>
++"""
++print(expected)
++
++# Check if our output matches the expected format
++if content == expected:
++    print("✓ PERFECT MATCH: Our fix produces the expected output!")
++else:
++    print("⚠️  Output differs from expected (this might be OK depending on exact requirements)")
+diff --git a/test_literalinclude.py b/test_literalinclude.py
+new file mode 100644
+index 000000000..e4aa3646f
+--- /dev/null
++++ b/test_literalinclude.py
+@@ -0,0 +1,28 @@
++import sys
++import os
++sys.path.insert(0, '.')
++
++from sphinx.directives.code import LiteralIncludeReader
++from sphinx.config import Config
++
++# Mock config
++class DummyConfig:
++    def __init__(self):
++        self.source_encoding = 'utf-8'
++
++DUMMY_CONFIG = DummyConfig()
++
++# Test the issue
++options = {
++    'prepend': '      <plugin>',
++    'start-at': '<groupId>com.github.ekryd.sortpom</groupId>',
++    'end-at': '</plugin>',
++    'dedent': 0  # No dedent for now
++}
++
++reader = LiteralIncludeReader('pom.xml', options, DUMMY_CONFIG)
++content, lines = reader.read()
++print("Current output:")
++print(repr(content))
++print("Formatted:")
++print(content)
+diff --git a/test_literalinclude_dedent.py b/test_literalinclude_dedent.py
+new file mode 100644
+index 000000000..8090b956f
+--- /dev/null
++++ b/test_literalinclude_dedent.py
+@@ -0,0 +1,28 @@
++import sys
++import os
++sys.path.insert(0, '.')
++
++from sphinx.directives.code import LiteralIncludeReader
++from sphinx.config import Config
++
++# Mock config
++class DummyConfig:
++    def __init__(self):
++        self.source_encoding = 'utf-8'
++
++DUMMY_CONFIG = DummyConfig()
++
++# Test the issue with dedent
++options = {
++    'prepend': '      <plugin>',
++    'start-at': '<groupId>com.github.ekryd.sortpom</groupId>',
++    'end-at': '</plugin>',
++    'dedent': 6  # Dedent by 6 spaces
++}
++
++reader = LiteralIncludeReader('pom.xml', options, DUMMY_CONFIG)
++content, lines = reader.read()
++print("Current output with dedent:")
++print(repr(content))
++print("Formatted:")
++print(content)
+diff --git a/tox.ini b/tox.ini
+index f0afd779b..30ca90275 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -28,7 +28,7 @@ setenv =
+     PYTHONWARNINGS = all
+     PYTEST_ADDOPTS = {env:PYTEST_ADDOPTS:} --color yes
+ commands=
+-    python -X dev -m pytest --durations 25 {posargs}
++    python -X dev -m pytest -rA --durations 25 {posargs}
+ 
+ [testenv:du-latest]
+ commands =

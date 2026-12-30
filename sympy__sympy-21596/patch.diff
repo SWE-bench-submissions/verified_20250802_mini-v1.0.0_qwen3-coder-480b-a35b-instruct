@@ -1,0 +1,205 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..4515b7ef8a
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,37 @@
++from sympy import *
++from sympy.sets import *
++
++print("=== Test 1: Original issue ===")
++# Create the ImageSet as in the issue
++n = symbols('n', integer=True)
++expr = n + (n - 1)*(n + 1)*I
++S1 = imageset(Lambda(n, expr), S.Integers)
++
++print("S1:", S1)
++print("2 in S1:", 2 in S1)
++print("2 in S1.intersect(Reals):", 2 in S1.intersect(Reals))
++print("S1.intersect(Reals):", S1.intersect(Reals))
++print("1 in S1.intersect(Reals):", 1 in S1.intersect(Reals))
++print("-1 in S1.intersect(Reals):", -1 in S1.intersect(Reals))
++
++print("\n=== Test 2: Simple real ImageSet ===")
++# Test with a simple real-valued image set
++S2 = imageset(Lambda(n, 2*n), S.Integers)
++print("S2:", S2)
++print("S2.intersect(Reals):", S2.intersect(Reals))
++print("2 in S2.intersect(Reals):", 2 in S2.intersect(Reals))
++print("3 in S2.intersect(Reals):", 3 in S2.intersect(Reals))
++
++print("\n=== Test 3: Purely imaginary ImageSet ===")
++# Test with a purely imaginary image set
++S3 = imageset(Lambda(n, I*n), S.Integers)
++print("S3:", S3)
++print("S3.intersect(Reals):", S3.intersect(Reals))
++print("0 in S3.intersect(Reals):", 0 in S3.intersect(Reals))
++
++print("\n=== Test 4: Constant ImageSet ===")
++# Test with a constant image set
++S4 = imageset(Lambda(n, 5), S.Integers)
++print("S4:", S4)
++print("S4.intersect(Reals):", S4.intersect(Reals))
++print("5 in S4.intersect(Reals):", 5 in S4.intersect(Reals))
+diff --git a/debug_imaginary.py b/debug_imaginary.py
+new file mode 100644
+index 0000000000..a09627ce10
+--- /dev/null
++++ b/debug_imaginary.py
+@@ -0,0 +1,10 @@
++from sympy import *
++from sympy.sets import *
++
++# Create the ImageSet as in the issue
++n = symbols('n', integer=True)
++expr = n + (n - 1)*(n + 1)*I
++
++print("expr:", expr)
++print("im:", (n - 1)*(n + 1))
++print("Mul.make_args of im:", Mul.make_args((n - 1)*(n + 1)))
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..d8912036b4
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,29 @@
++import sys
++sys.path.insert(0, '.')
++
++from sympy import *
++from sympy.sets import *
++
++def test_exact_issue():
++    """Test the exact issue described in the PR"""
++    # Reproduce the exact code from the issue
++    n = symbols('n')
++    S1 = imageset(Lambda(n, n + (n - 1)*(n + 1)*I), S.Integers)
++    
++    print("S1:", S1)
++    print("2 in S1:", 2 in S1)
++    print("2 in S1.intersect(Reals):", 2 in S1.intersect(Reals))
++    
++    # These should be the correct outputs
++    assert (2 in S1) == False
++    assert (2 in S1.intersect(Reals)) == False
++    
++    # The intersection should be {-1, 1}
++    intersection_result = S1.intersect(Reals)
++    print("S1.intersect(Reals):", intersection_result)
++    assert intersection_result == FiniteSet(-1, 1)
++    
++    print("All assertions passed! Issue is fixed.")
++
++if __name__ == "__main__":
++    test_exact_issue()
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..3fc32000d1
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,35 @@
++from sympy import *
++from sympy.sets import *
++
++# Create the ImageSet as in the issue
++n = symbols('n', integer=True)
++expr = n + (n - 1)*(n + 1)*I
++S1 = imageset(Lambda(n, expr), S.Integers)
++
++print("S1:", S1)
++print("2 in S1:", 2 in S1)
++print("2 in S1.intersect(Reals):", 2 in S1.intersect(Reals))
++
++# Let's also check what S1.intersect(Reals) gives us
++intersection_result = S1.intersect(Reals)
++print("S1.intersect(Reals):", intersection_result)
++
++# Let's manually check if 2 is actually in S1
++# For 2 to be in S1, there must be an integer n such that:
++# n + (n-1)(n+1)*I = 2
++# This means:
++# n = 2 (real part)
++# (n-1)(n+1) = 0 (imaginary part)
++# For n=2: (2-1)(2+1) = 1*3 = 3 != 0
++# So 2 should not be in S1
++
++# Let's check which values are actually in S1 by solving:
++# n + (n-1)(n+1)*I = some_real_number
++# This means (n-1)(n+1) = 0, so n=1 or n=-1
++# For n=1: 1 + 0*I = 1
++# For n=-1: -1 + 0*I = -1
++# So S1 intersect Reals should be {-1, 1}
++
++print("For n=1:", expr.subs(n, 1))
++print("For n=-1:", expr.subs(n, -1))
++print("For n=2:", expr.subs(n, 2))
+diff --git a/sympy/sets/handlers/intersection.py b/sympy/sets/handlers/intersection.py
+index c54dc8f72a..3d85209667 100644
+--- a/sympy/sets/handlers/intersection.py
++++ b/sympy/sets/handlers/intersection.py
+@@ -306,9 +306,9 @@ def intersection_sets(self, other): # noqa:F811
+             # univarite imaginary part in same variable
+             x, xis = zip(*[solve_linear(i, 0) for i in Mul.make_args(im) if n in i.free_symbols])
+             if x and all(i == n for i in x):
+-                base_set -= FiniteSet(xis)
++                base_set = base_set.intersect(FiniteSet(*xis))
+             else:
+-                base_set -= ConditionSet(n, Eq(im, 0), S.Integers)
++                base_set = base_set.intersect(ConditionSet(n, Eq(im, 0), S.Integers))
+         # exclude values that make denominators 0
+         for i in denoms(f):
+             if i.has(n):
+@@ -316,9 +316,9 @@ def intersection_sets(self, other): # noqa:F811
+                 if sol != []:
+                     x, xis = sol
+                     if x and all(i == n for i in x):
+-                        base_set -= FiniteSet(xis)
++                        base_set = base_set.intersect(FiniteSet(*xis))
+                 else:
+-                    base_set -= ConditionSet(n, Eq(i, 0), S.Integers)
++                    base_set = base_set.intersect(ConditionSet(n, Eq(i, 0), S.Integers))
+         return imageset(lam, base_set)
+ 
+     elif isinstance(other, Interval):
+diff --git a/test_our_fix.py b/test_our_fix.py
+new file mode 100644
+index 0000000000..776259cfb3
+--- /dev/null
++++ b/test_our_fix.py
+@@ -0,0 +1,36 @@
++import sys
++sys.path.insert(0, '.')
++
++from sympy import *
++from sympy.sets import *
++
++def test_imageset_reals_intersection():
++    """Test for the fix of issue with ImageSet intersecting with Reals"""
++    # Create the ImageSet as in the issue
++    n = symbols('n', integer=True)
++    expr = n + (n - 1)*(n + 1)*I
++    S1 = imageset(Lambda(n, expr), S.Integers)
++    
++    # Test the specific cases from the issue
++    assert 2 not in S1
++    assert 2 not in S1.intersect(Reals)
++    assert S1.intersect(Reals) == FiniteSet(-1, 1)
++    assert 1 in S1.intersect(Reals)
++    assert -1 in S1.intersect(Reals)
++    
++    # Test additional cases
++    # Simple real ImageSet
++    S2 = imageset(Lambda(n, 2*n), S.Integers)
++    assert S2.intersect(Reals) == S2
++    assert 2 in S2.intersect(Reals)
++    assert 3 not in S2.intersect(Reals)
++    
++    # Purely imaginary ImageSet
++    S3 = imageset(Lambda(n, I*n), S.Integers)
++    assert S3.intersect(Reals) == FiniteSet(0)
++    assert 0 in S3.intersect(Reals)
++    
++    print("All tests passed!")
++
++if __name__ == "__main__":
++    test_imageset_reals_intersection()

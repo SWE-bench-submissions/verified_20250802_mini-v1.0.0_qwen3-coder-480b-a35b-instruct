@@ -1,0 +1,184 @@
+diff --git a/astropy/nddata/mixins/ndarithmetic.py b/astropy/nddata/mixins/ndarithmetic.py
+index 4153dfccb2..65241018f7 100644
+--- a/astropy/nddata/mixins/ndarithmetic.py
++++ b/astropy/nddata/mixins/ndarithmetic.py
+@@ -520,7 +520,7 @@ class NDArithmeticMixin:
+         elif self.mask is None and operand is not None:
+             # Make a copy so there is no reference in the result.
+             return deepcopy(operand.mask)
+-        elif operand is None:
++        elif operand is not None and operand.mask is None:
+             return deepcopy(self.mask)
+         else:
+             # Now lets calculate the resulting mask (operation enforces copy)
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..6f10fdb5f8
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,44 @@
++import numpy as np
++from astropy.nddata import NDDataRef
++
++array = np.array([[0, 1, 0], [1, 0, 1], [0, 1, 0]])
++mask = np.array([[0, 1, 64], [8, 0, 1], [2, 1, 0]])
++
++nref_nomask = NDDataRef(array)
++nref_mask = NDDataRef(array, mask=mask)
++
++print("Test 1: multiply no mask by constant (no mask * no mask)")
++result = nref_nomask.multiply(1., handle_mask=np.bitwise_or).mask
++print("Result:", result)
++print()
++
++print("Test 2: multiply no mask by itself (no mask * no mask)")
++result = nref_nomask.multiply(nref_nomask, handle_mask=np.bitwise_or).mask
++print("Result:", result)
++print()
++
++print("Test 3: multiply mask by constant (mask * no mask)")
++result = nref_mask.multiply(1., handle_mask=np.bitwise_or).mask
++print("Result:")
++print(result)
++print()
++
++print("Test 4: multiply mask by itself (mask * mask)")
++result = nref_mask.multiply(nref_mask, handle_mask=np.bitwise_or).mask
++print("Result:")
++print(result)
++print()
++
++print("Test 5: multiply mask by no mask (mask * no mask)")
++result = nref_mask.multiply(nref_nomask, handle_mask=np.bitwise_or).mask
++print("Result:")
++print(result)
++print()
++
++print("Test 6: multiply no mask by mask (no mask * mask)")
++result = nref_nomask.multiply(nref_mask, handle_mask=np.bitwise_or).mask
++print("Result:")
++print(result)
++print()
++
++print("All tests completed successfully!")
+diff --git a/debug_issue.py b/debug_issue.py
+new file mode 100644
+index 0000000000..904a42f428
+--- /dev/null
++++ b/debug_issue.py
+@@ -0,0 +1,30 @@
++import numpy as np
++from astropy.nddata import NDDataRef
++
++# Let's monkey patch the _arithmetic_mask method to add debug prints
++from astropy.nddata.mixins.ndarithmetic import NDArithmeticMixin
++
++original_method = NDArithmeticMixin._arithmetic_mask
++
++def debug_arithmetic_mask(self, operation, operand, handle_mask, axis=None, **kwds):
++    print(f"DEBUG: self.mask = {self.mask}")
++    print(f"DEBUG: operand.mask = {getattr(operand, 'mask', 'NO MASK ATTR')}")
++    print(f"DEBUG: handle_mask = {handle_mask}")
++    result = original_method(self, operation, operand, handle_mask, axis, **kwds)
++    print(f"DEBUG: result = {result}")
++    return result
++
++NDArithmeticMixin._arithmetic_mask = debug_arithmetic_mask
++
++array = np.array([[0, 1, 0], [1, 0, 1], [0, 1, 0]])
++mask = np.array([[0, 1, 64], [8, 0, 1], [2, 1, 0]])
++
++nref_nomask = NDDataRef(array)
++nref_mask = NDDataRef(array, mask=mask)
++
++print("Testing mask * no mask:")
++try:
++    result = nref_mask.multiply(nref_nomask, handle_mask=np.bitwise_or).mask
++    print("Success:", result)
++except Exception as e:
++    print("Error:", e)
+diff --git a/pyproject.toml b/pyproject.toml
+index 15bb49f22b..dc9c3c5f37 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,5 +1,5 @@
+ [build-system]
+-requires = ["setuptools",
++requires = ["setuptools==68.0.0",
+             "setuptools_scm>=6.2",
+             "cython==0.29.34",
+             "oldest-supported-numpy",
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..df5e99e28a
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,22 @@
++import numpy as np
++from astropy.nddata import NDDataRef
++
++array = np.array([[0, 1, 0], [1, 0, 1], [0, 1, 0]])
++mask = np.array([[0, 1, 64], [8, 0, 1], [2, 1, 0]])
++
++nref_nomask = NDDataRef(array)
++nref_mask = NDDataRef(array, mask=mask)
++
++print("Testing mask * no mask:")
++try:
++    result = nref_mask.multiply(nref_nomask, handle_mask=np.bitwise_or).mask
++    print("Success:", result)
++except Exception as e:
++    print("Error:", e)
++
++print("\nTesting no mask * mask:")
++try:
++    result = nref_nomask.multiply(nref_mask, handle_mask=np.bitwise_or).mask
++    print("Success:", result)
++except Exception as e:
++    print("Error:", e)
+diff --git a/test_mask_propagation_fix.py b/test_mask_propagation_fix.py
+new file mode 100644
+index 0000000000..a7c9cb6ec4
+--- /dev/null
++++ b/test_mask_propagation_fix.py
+@@ -0,0 +1,40 @@
++import numpy as np
++import pytest
++from astropy.nddata import NDDataRef
++
++def test_mask_propagation_with_none_mask():
++    """Test that mask propagation works correctly when one operand has no mask."""
++    array = np.array([[0, 1, 0], [1, 0, 1], [0, 1, 0]])
++    mask = np.array([[0, 1, 64], [8, 0, 1], [2, 1, 0]])
++
++    nref_nomask = NDDataRef(array)
++    nref_mask = NDDataRef(array, mask=mask)
++
++    # Test mask * no mask
++    result = nref_mask.multiply(nref_nomask, handle_mask=np.bitwise_or)
++    assert np.array_equal(result.mask, mask)
++
++    # Test no mask * mask
++    result = nref_nomask.multiply(nref_mask, handle_mask=np.bitwise_or)
++    assert np.array_equal(result.mask, mask)
++
++    # Test mask * constant (no mask)
++    result = nref_mask.multiply(2.0, handle_mask=np.bitwise_or)
++    assert np.array_equal(result.mask, mask)
++
++    # Test no mask * constant (no mask)
++    result = nref_nomask.multiply(2.0, handle_mask=np.bitwise_or)
++    assert result.mask is None
++
++    # Test no mask * no mask
++    result = nref_nomask.multiply(nref_nomask, handle_mask=np.bitwise_or)
++    assert result.mask is None
++
++    # Test mask * mask
++    result = nref_mask.multiply(nref_mask, handle_mask=np.bitwise_or)
++    # When combining identical masks with bitwise_or, we should get the same mask
++    assert np.array_equal(result.mask, mask)
++
++if __name__ == "__main__":
++    test_mask_propagation_with_none_mask()
++    print("All tests passed!")

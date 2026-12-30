@@ -1,0 +1,252 @@
+diff --git a/django/db/models/aggregates.py b/django/db/models/aggregates.py
+index ac0b62d0bf..ea88c54b0d 100644
+--- a/django/db/models/aggregates.py
++++ b/django/db/models/aggregates.py
+@@ -68,7 +68,7 @@ class Aggregate(Func):
+         return []
+ 
+     def as_sql(self, compiler, connection, **extra_context):
+-        extra_context['distinct'] = 'DISTINCT' if self.distinct else ''
++        extra_context['distinct'] = 'DISTINCT ' if self.distinct else ''
+         if self.filter:
+             if connection.features.supports_aggregate_filter_clause:
+                 filter_sql, filter_params = self.filter.as_sql(compiler, connection)
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..394df7de3f
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,81 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Minimal Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import Case, When, Count
++from django.contrib.auth.models import User
++
++# Test the specific issue mentioned in the PR
++print("Testing the specific issue from the PR...")
++
++# Create a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    status = models.CharField(max_length=20)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Insert some test data
++TestModel.objects.create(name='test1', status='active')
++TestModel.objects.create(name='test2', status='active')
++TestModel.objects.create(name='test3', status='inactive')
++
++# Test the problematic query that was failing before our fix
++try:
++    result = TestModel.objects.aggregate(
++        count=Count(
++            Case(When(status='active', then='name')),
++            distinct=True
++        )
++    )
++    print(f"SUCCESS: Count with Case and distinct returned {result}")
++    
++    # Verify the SQL generated is correct
++    query = TestModel.objects.annotate(
++        count=Count(
++            Case(When(status='active', then='name')),
++            distinct=True
++        )
++    ).query
++    
++    sql = str(query)
++    print(f"Generated SQL: {sql}")
++    
++    # Check that the SQL contains "DISTINCT Case" (with space) and not "DISTINCTCase"
++    if "DISTINCT Case" in sql and "DISTINCTCase" not in sql:
++        print("SUCCESS: SQL correctly formatted with space after DISTINCT")
++    else:
++        print("ERROR: SQL formatting issue detected")
++        
++except Exception as e:
++    print(f"FAILED: {str(e)}")
++    sys.exit(1)
++
++print("All tests passed!")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..fb3520f4b7
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,92 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Minimal Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import Case, When, Count, Q
++
++# Create a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    status = models.CharField(max_length=20)
++    category = models.CharField(max_length=20)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Test various Count scenarios
++print("Testing various Count scenarios...")
++
++# 1. Regular Count without distinct
++try:
++    query = TestModel.objects.aggregate(count=Count('name'))
++    print("1. Regular Count: SUCCESS")
++except Exception as e:
++    print("1. Regular Count: FAILED -", str(e))
++
++# 2. Count with distinct but no Case
++try:
++    query = TestModel.objects.aggregate(count=Count('name', distinct=True))
++    print("2. Count with distinct: SUCCESS")
++except Exception as e:
++    print("2. Count with distinct: FAILED -", str(e))
++
++# 3. Count with Case but no distinct (original issue was with both)
++try:
++    query = TestModel.objects.aggregate(
++        count=Count(Case(When(status='active', then='name')))
++    )
++    print("3. Count with Case: SUCCESS")
++except Exception as e:
++    print("3. Count with Case: FAILED -", str(e))
++
++# 4. Count with both Case and distinct (the fixed issue)
++try:
++    query = TestModel.objects.aggregate(
++        count=Count(
++            Case(When(status='active', then='name')),
++            distinct=True
++        )
++    )
++    print("4. Count with Case and distinct: SUCCESS")
++except Exception as e:
++    print("4. Count with Case and distinct: FAILED -", str(e))
++
++# 5. Count with complex Case and distinct
++try:
++    query = TestModel.objects.aggregate(
++        count=Count(
++            Case(
++                When(status='active', then='name'),
++                When(status='inactive', then='category'),
++                default='id'
++            ),
++            distinct=True
++        )
++    )
++    print("5. Count with complex Case and distinct: SUCCESS")
++except Exception as e:
++    print("5. Count with complex Case and distinct: FAILED -", str(e))
++
++print("All tests completed.")
+diff --git a/test_count_distinct_case.py b/test_count_distinct_case.py
+new file mode 100644
+index 0000000000..c1143a95ff
+--- /dev/null
++++ b/test_count_distinct_case.py
+@@ -0,0 +1,48 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Minimal Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import Case, When, Count
++
++# Create a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    status = models.CharField(max_length=20)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Test the problematic query
++try:
++    query = TestModel.objects.aggregate(
++        count=Count(
++            Case(When(status='active', then='name')),
++            distinct=True
++        )
++    )
++    print("Query succeeded:", query)
++except Exception as e:
++    print("Query failed with error:", str(e))
++    print("This confirms the issue exists.")

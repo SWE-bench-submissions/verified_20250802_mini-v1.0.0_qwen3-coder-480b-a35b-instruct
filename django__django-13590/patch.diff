@@ -1,0 +1,201 @@
+diff --git a/django/db/models/sql/query.py b/django/db/models/sql/query.py
+index 4648daf395..655247a52d 100644
+--- a/django/db/models/sql/query.py
++++ b/django/db/models/sql/query.py
+@@ -1077,10 +1077,18 @@ class Query(BaseExpression):
+         elif isinstance(value, (list, tuple)):
+             # The items of the iterable may be expressions and therefore need
+             # to be resolved independently.
+-            return type(value)(
++            # The items of the iterable may be expressions and therefore need
++            # to be resolved independently.
++            resolved_values = tuple(
+                 self.resolve_lookup_value(sub_value, can_reuse, allow_joins)
+                 for sub_value in value
+             )
++            if hasattr(type(value), "_fields"):
++                # Handle named tuples
++                return type(value)(*resolved_values)
++            else:
++                # Handle regular tuples and lists
++                return type(value)(resolved_values)
+         return value
+ 
+     def solve_lookup_type(self, lookup):
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..0490d059dc
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,61 @@
++from collections import namedtuple
++
++# Simulate the fixed function
++def resolve_lookup_value(value):
++    # Simplified version of the Django function
++    if hasattr(value, 'resolve_expression'):
++        # In real Django, this would call value.resolve_expression(...)
++        pass
++    elif isinstance(value, (list, tuple)):
++        # The items of the iterable may be expressions and therefore need
++        # to be resolved independently.
++        resolved_values = tuple(
++            resolve_lookup_value(sub_value) for sub_value in value
++        )
++        if hasattr(type(value), "_fields"):
++            # Handle named tuples
++            return type(value)(*resolved_values)
++        else:
++            # Handle regular tuples and lists
++            return type(value)(resolved_values)
++    return value
++
++# Test with a named tuple
++Point = namedtuple('Point', ['x', 'y'])
++named_tuple_original = Point(1, 2)
++
++print("Testing named tuple:")
++try:
++    result = resolve_lookup_value(named_tuple_original)
++    print("Success: Named tuple reconstruction works")
++    print(f"Original: {named_tuple_original}")
++    print(f"Result: {result}")
++    print(f"Equal: {named_tuple_original == result}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\nTesting regular tuple:")
++# Test with a regular tuple
++regular_tuple_original = (1, 2, 3)
++
++try:
++    result = resolve_lookup_value(regular_tuple_original)
++    print("Success: Regular tuple reconstruction works")
++    print(f"Original: {regular_tuple_original}")
++    print(f"Result: {result}")
++    print(f"Equal: {regular_tuple_original == result}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\nTesting list:")
++# Test with a list
++list_original = [1, 2, 3]
++
++try:
++    result = resolve_lookup_value(list_original)
++    print("Success: List reconstruction works")
++    print(f"Original: {list_original}")
++    print(f"Result: {result}")
++    print(f"Equal: {list_original == result}")
++except Exception as e:
++    print(f"Error: {e}")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..f96f0c549b
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,43 @@
++from collections import namedtuple
++
++# Simulate the fixed function
++def resolve_lookup_value(value):
++    # Simplified version of the Django function
++    if hasattr(value, 'resolve_expression'):
++        # In real Django, this would call value.resolve_expression(...)
++        pass
++    elif isinstance(value, (list, tuple)):
++        # The items of the iterable may be expressions and therefore need
++        # to be resolved independently.
++        # This is the fixed line:
++        return type(value)(*(
++            resolve_lookup_value(sub_value) for sub_value in value
++        ))
++    return value
++
++# Test with a named tuple
++Point = namedtuple('Point', ['x', 'y'])
++named_tuple_original = Point(1, 2)
++
++print("Testing named tuple:")
++try:
++    result = resolve_lookup_value(named_tuple_original)
++    print("Success: Named tuple reconstruction works")
++    print(f"Original: {named_tuple_original}")
++    print(f"Result: {result}")
++    print(f"Equal: {named_tuple_original == result}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\nTesting regular tuple:")
++# Test with a regular tuple
++regular_tuple_original = (1, 2, 3)
++
++try:
++    result = resolve_lookup_value(regular_tuple_original)
++    print("Success: Regular tuple reconstruction works")
++    print(f"Original: {regular_tuple_original}")
++    print(f"Result: {result}")
++    print(f"Equal: {regular_tuple_original == result}")
++except Exception as e:
++    print(f"Error: {e}")
+diff --git a/test_namedtuple_fix.py b/test_namedtuple_fix.py
+new file mode 100644
+index 0000000000..c6b8524ef6
+--- /dev/null
++++ b/test_namedtuple_fix.py
+@@ -0,0 +1,25 @@
++from collections import namedtuple
++
++# Simulate the fixed function
++def resolve_lookup_value(value):
++    if isinstance(value, (list, tuple)):
++        # The items of the iterable may be expressions and therefore need
++        # to be resolved independently.
++        return type(value)(*tuple(
++            resolve_lookup_value(sub_value) for sub_value in value
++        ))
++    return value
++
++# Test with a named tuple
++Point = namedtuple('Point', ['x', 'y'])
++original = Point(1, 2)
++
++# This should work without errors
++try:
++    result = resolve_lookup_value(original)
++    print("Success: Named tuple reconstruction works")
++    print(f"Original: {original}")
++    print(f"Result: {result}")
++    print(f"Equal: {original == result}")
++except Exception as e:
++    print(f"Error: {e}")
+diff --git a/test_regular_tuple.py b/test_regular_tuple.py
+new file mode 100644
+index 0000000000..16545e8cf6
+--- /dev/null
++++ b/test_regular_tuple.py
+@@ -0,0 +1,24 @@
++from collections import namedtuple
++
++# Simulate the fixed function
++def resolve_lookup_value(value):
++    if isinstance(value, (list, tuple)):
++        # The items of the iterable may be expressions and therefore need
++        # to be resolved independently.
++        return type(value)(*tuple(
++            resolve_lookup_value(sub_value) for sub_value in value
++        ))
++    return value
++
++# Test with a regular tuple
++original = (1, 2, 3)
++
++# This should work without errors
++try:
++    result = resolve_lookup_value(original)
++    print("Success: Regular tuple reconstruction works")
++    print(f"Original: {original}")
++    print(f"Result: {result}")
++    print(f"Equal: {original == result}")
++except Exception as e:
++    print(f"Error: {e}")

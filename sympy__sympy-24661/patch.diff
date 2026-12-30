@@ -1,0 +1,225 @@
+diff --git a/sympy/parsing/sympy_parser.py b/sympy/parsing/sympy_parser.py
+index 52711d1324..f024c11e95 100644
+--- a/sympy/parsing/sympy_parser.py
++++ b/sympy/parsing/sympy_parser.py
+@@ -1109,6 +1109,12 @@ class EvaluateFalseTransformer(ast.NodeTransformer):
+         ast.BitOr: 'Or',
+         ast.BitAnd: 'And',
+         ast.BitXor: 'Not',
++        ast.Lt: 'Lt',
++        ast.Gt: 'Gt',
++        ast.LtE: 'Le',
++        ast.GtE: 'Ge',
++        ast.Eq: 'Eq',
++        ast.NotEq: 'Ne',
+     }
+     functions = (
+         'Abs', 'im', 're', 'sign', 'arg', 'conjugate',
+@@ -1193,6 +1199,21 @@ def visit_Call(self, node):
+         return new_node
+ 
+ 
++    def visit_Compare(self, node):
++        if len(node.ops) == 1 and node.ops[0].__class__ in self.operators:
++            sympy_class = self.operators[node.ops[0].__class__]
++            left = self.visit(node.left)
++            right = self.visit(node.comparators[0])
++            new_node = ast.Call(
++                func=ast.Name(id=sympy_class, ctx=ast.Load()),
++                args=[left, right],
++                keywords=[ast.keyword(arg='evaluate', value=ast.NameConstant(value=False, ctx=ast.Load()))],
++                starargs=None,
++                kwargs=None
++            )
++            return new_node
++        return self.generic_visit(node)
++
+ _transformation = {  # items can be added but never re-ordered
+ 0: lambda_notation,
+ 1: auto_symbol,
+diff --git a/test_compatibility.py b/test_compatibility.py
+new file mode 100644
+index 0000000000..2cd2422110
+--- /dev/null
++++ b/test_compatibility.py
+@@ -0,0 +1,34 @@
++"""
++Test to ensure compatibility with existing functionality.
++"""
++import sys
++import os
++sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
++
++from sympy.parsing.sympy_parser import parse_expr
++
++def test_compatibility():
++    """Test that existing functionality still works."""
++    # Test basic arithmetic with evaluate=False
++    result = parse_expr('1 + 2 + 3', evaluate=False)
++    assert str(result) == '1 + 2 + 3'
++    print("✓ Basic arithmetic with evaluate=False works")
++    
++    # Test basic arithmetic with evaluate=True
++    result = parse_expr('1 + 2 + 3', evaluate=True)
++    assert result == 6
++    print("✓ Basic arithmetic with evaluate=True works")
++    
++    # Test power expressions with evaluate=False
++    result = parse_expr('2**3', evaluate=False)
++    assert str(result) == '2**3'
++    print("✓ Power expressions with evaluate=False work")
++    
++    # Test power expressions with evaluate=True
++    result = parse_expr('2**3', evaluate=True)
++    assert result == 8
++    print("✓ Power expressions with evaluate=True work")
++
++if __name__ == "__main__":
++    test_compatibility()
++    print("All compatibility tests passed!")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..0ff2bbc98d
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,19 @@
++from sympy.parsing.sympy_parser import parse_expr
++from sympy import Lt, Gt, Le, Ge, Eq, Ne
++
++# Test all relational operators
++test_cases = [
++    ('1 < 2', Lt(1, 2, evaluate=False)),
++    ('1 > 2', Gt(1, 2, evaluate=False)),
++    ('1 <= 2', Le(1, 2, evaluate=False)),
++    ('1 >= 2', Ge(1, 2, evaluate=False)),
++    ('1 == 2', Eq(1, 2, evaluate=False)),
++    ('1 != 2', Ne(1, 2, evaluate=False)),
++]
++
++print("Testing relational operators with evaluate=False:")
++for expr_str, expected in test_cases:
++    result = parse_expr(expr_str, evaluate=False)
++    print(f"{expr_str:>10} -> {result} (Expected: {expected})")
++    print(f"  Match: {result.equals(expected) if hasattr(result, 'equals') else result == expected}")
++    print()
+diff --git a/test_final.py b/test_final.py
+new file mode 100644
+index 0000000000..370228f1e6
+--- /dev/null
++++ b/test_final.py
+@@ -0,0 +1,20 @@
++from sympy.parsing.sympy_parser import parse_expr
++from sympy import Lt, Gt, Le, Ge, Eq, Ne
++
++print("Testing evaluate=False (the main issue):")
++result = parse_expr('1 < 2', evaluate=False)
++expected = Lt(1, 2, evaluate=False)
++print(f"Result: {result}")
++print(f"Expected: {expected}")
++print(f"Match: {result.equals(expected)}")
++print()
++
++print("Testing that other operations still work with evaluate=False:")
++result2 = parse_expr('1 + 2', evaluate=False)
++print(f"'1 + 2' with evaluate=False: {result2}")
++print()
++
++print("Testing that other operations still work with evaluate=True:")
++result3 = parse_expr('1 + 2', evaluate=True)
++print(f"'1 + 2' with evaluate=True: {result3}")
++print()
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..f1918fc360
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,12 @@
++from sympy.parsing.sympy_parser import parse_expr
++
++# Test the issue
++result = parse_expr('1 < 2', evaluate=False)
++print("Result:", result)
++print("Type:", type(result))
++
++# Expected behavior
++from sympy import Lt
++expected = Lt(1, 2, evaluate=False)
++print("Expected:", expected)
++print("Type:", type(expected))
+diff --git a/test_normal_behavior.py b/test_normal_behavior.py
+new file mode 100644
+index 0000000000..97dcf81f05
+--- /dev/null
++++ b/test_normal_behavior.py
+@@ -0,0 +1,14 @@
++from sympy.parsing.sympy_parser import parse_expr
++
++# Test that normal behavior (evaluate=True) still works
++test_cases = [
++    '1 < 2',   # Should evaluate to True
++    '1 > 2',   # Should evaluate to False
++    '1 == 1',  # Should evaluate to True
++    '1 != 2',  # Should evaluate to True
++]
++
++print("Testing relational operators with evaluate=True (default):")
++for expr_str in test_cases:
++    result = parse_expr(expr_str)
++    print(f"{expr_str:>10} -> {result} (Type: {type(result).__name__})")
+diff --git a/test_normal_parsing.py b/test_normal_parsing.py
+new file mode 100644
+index 0000000000..4d5f506c38
+--- /dev/null
++++ b/test_normal_parsing.py
+@@ -0,0 +1,11 @@
++from sympy.parsing.sympy_parser import parse_expr
++
++# Test normal parsing without evaluate=False
++result1 = parse_expr('1 < 2')
++print("Normal parsing '1 < 2':", result1, type(result1))
++
++# Test with explicit global_dict
++from sympy import Lt, Gt, Eq, Ne, Le, Ge
++global_dict = {'Lt': Lt, 'Gt': Gt, 'Eq': Eq, 'Ne': Ne, 'Le': Le, 'Ge': Ge}
++result2 = parse_expr('1 < 2', global_dict=global_dict)
++print("With explicit global_dict:", result2, type(result2))
+diff --git a/test_relational_evaluate_false.py b/test_relational_evaluate_false.py
+new file mode 100644
+index 0000000000..518bf2cd19
+--- /dev/null
++++ b/test_relational_evaluate_false.py
+@@ -0,0 +1,34 @@
++"""
++Test for the fix to the issue where evaluate=False parameter to parse_expr
++is ignored for relationals.
++"""
++import sys
++import os
++sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
++
++from sympy.parsing.sympy_parser import parse_expr
++from sympy import Lt, Gt, Le, Ge, Eq, Ne
++
++def test_relational_evaluate_false():
++    """Test that evaluate=False works for relational operators."""
++    # Test cases: (expression, expected SymPy class)
++    test_cases = [
++        ('1 < 2', Lt),
++        ('1 > 2', Gt),
++        ('1 <= 2', Le),
++        ('1 >= 2', Ge),
++        ('1 == 2', Eq),
++        ('1 != 2', Ne),
++    ]
++    
++    for expr_str, expected_class in test_cases:
++        result = parse_expr(expr_str, evaluate=False)
++        assert isinstance(result, expected_class), f"Expected {expected_class}, got {type(result)} for '{expr_str}'"
++        # Check that the result is unevaluated by comparing with the expected unevaluated form
++        expected = expected_class(1, 2, evaluate=False)
++        assert str(result) == str(expected), f"Expression '{expr_str}' doesn't match expected unevaluated form"
++        print(f"✓ {expr_str} -> {result} (type: {type(result).__name__})")
++
++if __name__ == "__main__":
++    test_relational_evaluate_false()
++    print("All tests passed!")

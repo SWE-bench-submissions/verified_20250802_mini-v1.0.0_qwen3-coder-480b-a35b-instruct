@@ -1,0 +1,573 @@
+diff --git a/django/utils/functional.py b/django/utils/functional.py
+index 6d38f932f9..60d96859fb 100644
+--- a/django/utils/functional.py
++++ b/django/utils/functional.py
+@@ -176,6 +176,14 @@ def lazy(func, *resultclasses):
+                 return str(self) % rhs
+             return self.__cast() % rhs
+ 
++    def __conform__(self, protocol):
++        if self._wrapped is empty:
++            self._setup()
++        if hasattr(self._wrapped, "__conform__"):
++            return self._wrapped.__conform__(protocol)
++        return self._wrapped
++
++
+         def __deepcopy__(self, memo):
+             # Instances of this class are effectively immutable. It's just a
+             # collection of functions. So we don't need to do anything
+@@ -311,6 +319,14 @@ class LazyObject:
+             # If initialized, return a copy of the wrapped object.
+             return copy.copy(self._wrapped)
+ 
++    def __conform__(self, protocol):
++        if self._wrapped is empty:
++            self._setup()
++        if hasattr(self._wrapped, "__conform__"):
++            return self._wrapped.__conform__(protocol)
++        return self._wrapped
++
++
+     def __deepcopy__(self, memo):
+         if self._wrapped is empty:
+             # We have to use type(self), not self.__class__, because the
+@@ -393,6 +409,14 @@ class SimpleLazyObject(LazyObject):
+             # If initialized, return a copy of the wrapped object.
+             return copy.copy(self._wrapped)
+ 
++    def __conform__(self, protocol):
++        if self._wrapped is empty:
++            self._setup()
++        if hasattr(self._wrapped, "__conform__"):
++            return self._wrapped.__conform__(protocol)
++        return self._wrapped
++
++
+     def __deepcopy__(self, memo):
+         if self._wrapped is empty:
+             # We have to use SimpleLazyObject, not self.__class__, because the
+diff --git a/test_actual_db_execution.py b/test_actual_db_execution.py
+new file mode 100644
+index 0000000000..95155275a8
+--- /dev/null
++++ b/test_actual_db_execution.py
+@@ -0,0 +1,52 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=False,  # Disable debug to avoid the last_executed_query issue
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.utils.functional import SimpleLazyObject
++from django.db import connection
++
++# Test that SimpleLazyObject can be used as a parameter in actual database operations
++def get_test_value():
++    return "test_value"
++
++lazy_value = SimpleLazyObject(get_test_value)
++
++# Test the core functionality - can SimpleLazyObject be used as a DB parameter?
++cursor = connection.cursor()
++
++try:
++    # This is the core operation that was failing
++    # The __conform__ method should allow this to work
++    cursor.execute("SELECT ?", [lazy_value])
++    result = cursor.fetchone()
++    print("Success: SimpleLazyObject works as database parameter!")
++    print("Result:", result)
++    print("Value:", result[0] if result else "None")
++except Exception as e:
++    print("Error:", str(e))
++    import traceback
++    traceback.print_exc()
++    sys.exit(1)
++    
++# Test that it resolves to the correct value
++if result and result[0] == "test_value":
++    print("Success: SimpleLazyObject resolved to correct value!")
++else:
++    print("Error: SimpleLazyObject did not resolve correctly")
++    sys.exit(1)
+diff --git a/test_core_fix.py b/test_core_fix.py
+new file mode 100644
+index 0000000000..ce8b577aad
+--- /dev/null
++++ b/test_core_fix.py
+@@ -0,0 +1,52 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.utils.functional import SimpleLazyObject
++from django.db import connection
++
++# Test that SimpleLazyObject can be used as a parameter in database operations
++def get_test_value():
++    return "test_value"
++
++lazy_value = SimpleLazyObject(get_test_value)
++
++# Test the core functionality - can SimpleLazyObject be used as a DB parameter?
++cursor = connection.cursor()
++
++try:
++    # This is the core operation that was failing
++    # The __conform__ method should allow this to work
++    cursor.execute("SELECT ?", [lazy_value])
++    result = cursor.fetchone()
++    print("Success: SimpleLazyObject works as database parameter!")
++    print("Result:", result)
++    print("Value:", result[0] if result else "None")
++except Exception as e:
++    print("Error:", str(e))
++    import traceback
++    traceback.print_exc()
++    sys.exit(1)
++    
++# Test that it resolves to the correct value
++if result and result[0] == "test_value":
++    print("Success: SimpleLazyObject resolved to correct value!")
++else:
++    print("Error: SimpleLazyObject did not resolve correctly")
++    sys.exit(1)
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..3abcec79c7
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,71 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.utils.functional import SimpleLazyObject
++from django.db import connection
++import sqlite3
++
++# Test edge cases for the __conform__ method
++
++# Test 1: SimpleLazyObject with string value
++def get_string():
++    return "test_string"
++
++lazy_string = SimpleLazyObject(get_string)
++
++# Test 2: SimpleLazyObject with integer value
++def get_int():
++    return 42
++
++lazy_int = SimpleLazyObject(get_int)
++
++# Test 3: SimpleLazyObject with None value
++def get_none():
++    return None
++
++lazy_none = SimpleLazyObject(get_none)
++
++cursor = connection.cursor()
++
++tests = [
++    ("String value", lazy_string),
++    ("Integer value", lazy_int),
++    ("None value", lazy_none),
++]
++
++for test_name, lazy_obj in tests:
++    try:
++        cursor.execute("SELECT %s", [lazy_obj])
++        result = cursor.fetchone()
++        print(f"Success: {test_name} - Result: {result}")
++    except Exception as e:
++        print(f"Error with {test_name}: {str(e)}")
++        sys.exit(1)
++
++# Test 4: Make sure the __conform__ method works with the actual sqlite3 protocol
++try:
++    protocol = sqlite3.PrepareProtocol
++    conform_result = lazy_string.__conform__(protocol)
++    print(f"Success: __conform__ method works - returned {conform_result}")
++except Exception as e:
++    print(f"Error with __conform__ method: {str(e)}")
++    sys.exit(1)
++
++print("All edge case tests passed!")
+diff --git a/test_original_issue.py b/test_original_issue.py
+new file mode 100644
+index 0000000000..48c22f3d1e
+--- /dev/null
++++ b/test_original_issue.py
+@@ -0,0 +1,80 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++)
++
++django.setup()
++
++from django.views.generic import TemplateView
++from django.utils.functional import SimpleLazyObject
++from django.http import HttpRequest
++from django.contrib.auth.models import User
++from django.db import connection
++
++# Create the auth_user table
++with connection.cursor() as cursor:
++    cursor.execute("""
++        CREATE TABLE auth_user (
++            id INTEGER PRIMARY KEY,
++            username TEXT,
++            password TEXT
++        )
++    """)
++    # Insert a test user
++    cursor.execute("INSERT INTO auth_user (username, password) VALUES (?, ?)", ["test_slug", "password123"])
++
++# Simulate the exact scenario from the PR description
++class OfferView(TemplateView):
++    template_name = "offers/offer.html"
++    
++    def get_context_data(self, **kwargs):
++        offer_slug = kwargs.get("offer_slug", "")
++        # This is the line that was failing in Django 3.1
++        # Before our fix, this would fail with "Error binding parameter 0"
++        cursor = connection.cursor()
++        cursor.execute("SELECT * FROM auth_user WHERE username = %s", [offer_slug])
++        offer = cursor.fetchone()
++        return {"offer": offer, "offer_slug": offer_slug}
++
++# Create the wrapped kwargs that would come from _wrap_url_kwargs_with_deprecation_warning
++def get_offer_slug():
++    return "test_slug"
++
++wrapped_kwargs = {
++    "offer_slug": SimpleLazyObject(get_offer_slug)
++}
++
++# Create view and test
++request = HttpRequest()
++request.method = 'GET'
++
++view = OfferView()
++view.setup(request)
++
++try:
++    context = view.get_context_data(**wrapped_kwargs)
++    print("Success: Original issue is fixed!")
++    print("Offer found:", context["offer"] is not None)
++    print("Offer slug:", repr(context["offer_slug"]))
++except Exception as e:
++    print("Error:", str(e))
++    import traceback
++    traceback.print_exc()
++    sys.exit(1)
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..75b6c0dd1f
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,58 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=False,  # Disable debug to avoid logging issues
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.utils.functional import SimpleLazyObject
++from django.db import connection
++
++# Simulate the exact scenario from the PR description
++# Before the fix, this would fail with "Error binding parameter 0"
++
++def get_offer_slug():
++    return "special-offer"
++
++# This represents the kwargs that come from URL routing after being wrapped
++offer_slug = SimpleLazyObject(get_offer_slug)
++
++# This simulates what happens in get_object_or_404(Account, slug=offer_slug)
++# The database operation that was failing
++cursor = connection.cursor()
++
++try:
++    # Create a test table
++    cursor.execute("CREATE TABLE accounts (id INTEGER PRIMARY KEY, slug TEXT)")
++    cursor.execute("INSERT INTO accounts (slug) VALUES (?)", ["special-offer"])
++    
++    # This is the operation that was failing in Django 3.1
++    # Before our fix, this would fail with "Error binding parameter 0"
++    cursor.execute("SELECT * FROM accounts WHERE slug = ?", [offer_slug])
++    result = cursor.fetchone()
++    
++    if result:
++        print("Success: PR issue is fixed!")
++        print("Found account with slug:", result[1])
++    else:
++        print("No account found, but no error occurred - fix is working!")
++        
++except Exception as e:
++    print("Error:", str(e))
++    print("This is the error that was occurring in Django 3.1")
++    import traceback
++    traceback.print_exc()
++    sys.exit(1)
+diff --git a/test_simple_lazy_object.py b/test_simple_lazy_object.py
+new file mode 100644
+index 0000000000..d7afa429fa
+--- /dev/null
++++ b/test_simple_lazy_object.py
+@@ -0,0 +1,39 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.utils.functional import SimpleLazyObject
++from django.db import connection
++
++# Test that SimpleLazyObject can be used in database operations
++def test_value():
++    return "test_slug"
++
++lazy_obj = SimpleLazyObject(test_value)
++
++# Try to use it in a database operation
++cursor = connection.cursor()
++try:
++    cursor.execute("SELECT %s", [lazy_obj])
++    result = cursor.fetchone()
++    print("Success: SimpleLazyObject was properly converted for database operation")
++    print("Result:", result)
++except Exception as e:
++    print("Error:", str(e))
++    sys.exit(1)
+diff --git a/test_simple_pr_fix.py b/test_simple_pr_fix.py
+new file mode 100644
+index 0000000000..8f34f705ad
+--- /dev/null
++++ b/test_simple_pr_fix.py
+@@ -0,0 +1,47 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.utils.functional import SimpleLazyObject
++from django.db import connection
++
++# Test the exact scenario that was failing in the PR
++# Before the fix, using SimpleLazyObject in database operations would fail
++# with "Error binding parameter 0 - probably unsupported type"
++
++def get_slug_value():
++    return "test-offer-slug"
++
++# This represents the kwargs that come from URL routing
++offer_slug_lazy = SimpleLazyObject(get_slug_value)
++
++# This is the operation that was failing in get_object_or_404
++# which internally does something like this:
++cursor = connection.cursor()
++
++try:
++    # This line was failing before the fix
++    cursor.execute("SELECT * FROM (SELECT ? as slug) WHERE slug = ?", [offer_slug_lazy, offer_slug_lazy])
++    result = cursor.fetchone()
++    print("Success: SimpleLazyObject works correctly in database operations!")
++    print("Result:", result)
++except Exception as e:
++    print("Error:", str(e))
++    print("This is the error that was occurring in Django 3.1")
++    sys.exit(1)
+diff --git a/test_template_view_fix.py b/test_template_view_fix.py
+new file mode 100644
+index 0000000000..aad6237e52
+--- /dev/null
++++ b/test_template_view_fix.py
+@@ -0,0 +1,77 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++)
++
++django.setup()
++
++from django.views.generic import TemplateView
++from django.utils.functional import SimpleLazyObject
++from django.shortcuts import get_object_or_404
++from django.http import HttpRequest
++from django.contrib.auth.models import User
++
++# Create tables
++from django.db import connection
++connection.cursor().execute("CREATE TABLE auth_user (id INTEGER PRIMARY KEY, username TEXT);")
++
++# Test the specific scenario from the PR
++class TestView(TemplateView):
++    template_name = "test.html"
++    
++    def get_context_data(self, **kwargs):
++        offer_slug = kwargs.get("offer_slug", "")
++        # This should work without having to explicitly convert to string
++        # In the original issue, this would fail with "Error binding parameter 0"
++        try:
++            # Simulate get_object_or_404 behavior with a simple query
++            cursor = connection.cursor()
++            cursor.execute("SELECT * FROM auth_user WHERE username = %s", [offer_slug])
++            result = cursor.fetchall()
++            return {"offer_slug": offer_slug, "result": result}
++        except Exception as e:
++            print("Error in get_context_data:", str(e))
++            raise
++
++# Create a mock request
++request = HttpRequest()
++request.method = 'GET'
++
++# Create a TemplateView instance with kwargs that would be wrapped by SimpleLazyObject
++# This simulates the _wrap_url_kwargs_with_deprecation_warning behavior
++view = TestView()
++view.setup(request)
++
++# Manually create the wrapped kwargs like _wrap_url_kwargs_with_deprecation_warning would
++def get_offer_slug():
++    return "test_slug"
++
++wrapped_kwargs = {
++    "offer_slug": SimpleLazyObject(get_offer_slug)
++}
++
++# Test the get method which calls get_context_data
++try:
++    context = view.get_context_data(**wrapped_kwargs)
++    print("Success: TemplateView with SimpleLazyObject kwargs works correctly")
++    print("Context:", context)
++except Exception as e:
++    print("Error:", str(e))
++    sys.exit(1)

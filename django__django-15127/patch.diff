@@ -1,0 +1,220 @@
+diff --git a/django/contrib/messages/storage/base.py b/django/contrib/messages/storage/base.py
+index 01422066a6..c605432e7f 100644
+--- a/django/contrib/messages/storage/base.py
++++ b/django/contrib/messages/storage/base.py
+@@ -1,7 +1,17 @@
+ from django.conf import settings
+ from django.contrib.messages import constants, utils
+ 
+-LEVEL_TAGS = utils.get_level_tags()
++class DynamicLevelTags:
++    def get(self, key, default=None):
++        return utils.get_level_tags().get(key, default)
++    
++    def __getitem__(self, key):
++        return utils.get_level_tags()[key]
++    
++    def __contains__(self, key):
++        return key in utils.get_level_tags()
++
++LEVEL_TAGS = DynamicLevelTags()
+ 
+ 
+ class Message:
+diff --git a/level_tags_fix.py b/level_tags_fix.py
+new file mode 100644
+index 0000000000..58bf59104c
+--- /dev/null
++++ b/level_tags_fix.py
+@@ -0,0 +1,26 @@
++import re
++
++# Read the original file
++with open('django/contrib/messages/storage/base.py', 'r') as f:
++    content = f.read()
++
++# Replace the LEVEL_TAGS assignment with a dynamic class
++content = re.sub(
++    r'LEVEL_TAGS = utils.get_level_tags\(\)',
++    '''class DynamicLevelTags:
++    def get(self, key, default=None):
++        return utils.get_level_tags().get(key, default)
++    
++    def __getitem__(self, key):
++        return utils.get_level_tags()[key]
++    
++    def __contains__(self, key):
++        return key in utils.get_level_tags()
++
++LEVEL_TAGS = DynamicLevelTags()''',
++    content
++)
++
++# Write the modified content back to the file
++with open('django/contrib/messages/storage/base.py', 'w') as f:
++    f.write(content)
+diff --git a/test_dynamic_tags.py b/test_dynamic_tags.py
+new file mode 100644
+index 0000000000..28042c1508
+--- /dev/null
++++ b/test_dynamic_tags.py
+@@ -0,0 +1,62 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.contrib.messages.storage import base
++from django.test import override_settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++        MESSAGE_TAGS={}
++    )
++django.setup()
++
++def test_dynamic_level_tags():
++    # Test that LEVEL_TAGS behaves like a dictionary
++    # Test __getitem__
++    try:
++        info_tag = base.LEVEL_TAGS[20]  # 20 is INFO level
++        print(f"LEVEL_TAGS[20] = '{info_tag}'")
++    except Exception as e:
++        print(f"Error accessing LEVEL_TAGS[20]: {e}")
++        return False
++    
++    # Test __contains__
++    try:
++        contains_info = 20 in base.LEVEL_TAGS
++        print(f"20 in LEVEL_TAGS = {contains_info}")
++    except Exception as e:
++        print(f"Error checking 20 in LEVEL_TAGS: {e}")
++        return False
++    
++    # Test get method
++    try:
++        info_tag = base.LEVEL_TAGS.get(20, '')
++        print(f"LEVEL_TAGS.get(20, '') = '{info_tag}'")
++    except Exception as e:
++        print(f"Error calling LEVEL_TAGS.get(20, ''): {e}")
++        return False
++    
++    # Test with override_settings
++    with override_settings(MESSAGE_TAGS={20: 'custom_info'}):
++        # Test that it returns the updated value
++        try:
++            custom_tag = base.LEVEL_TAGS[20]
++            print(f"LEVEL_TAGS[20] with override = '{custom_tag}'")
++            if custom_tag == 'custom_info':
++                print("SUCCESS: DynamicLevelTags works correctly with @override_settings")
++                return True
++            else:
++                print("FAILURE: DynamicLevelTags does not return updated values")
++                return False
++        except Exception as e:
++            print(f"Error accessing LEVEL_TAGS[20] with override: {e}")
++            return False
++
++if __name__ == "__main__":
++    success = test_dynamic_level_tags()
++    sys.exit(0 if success else 1)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..857434f9bb
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,41 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.contrib.messages.storage.base import Message
++from django.test import override_settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++        MESSAGE_TAGS={}
++    )
++django.setup()
++
++def test_level_tags_override():
++    # Create a message with INFO level
++    message = Message(20, "Test message")  # 20 is INFO level
++    
++    # Check default level tag
++    print(f"Default level tag: '{message.level_tag}'")
++    
++    # Override settings with custom message tags
++    with override_settings(MESSAGE_TAGS={20: 'custom_info'}):
++        # Create a new message with the same level
++        message2 = Message(20, "Test message 2")
++        print(f"Overridden level tag: '{message2.level_tag}'")
++        
++        # Check if the level_tag property now returns the custom tag
++        if message2.level_tag == 'custom_info':
++            print("SUCCESS: Level tags are correctly updated when using @override_settings")
++            return True
++        else:
++            print("FAILURE: Level tags are not updated when using @override_settings")
++            return False
++
++if __name__ == "__main__":
++    success = test_level_tags_override()
++    sys.exit(0 if success else 1)
+diff --git a/test_message_class.py b/test_message_class.py
+new file mode 100644
+index 0000000000..5817dddefa
+--- /dev/null
++++ b/test_message_class.py
+@@ -0,0 +1,44 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.contrib.messages.storage.base import Message
++from django.test import override_settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++        MESSAGE_TAGS={}
++    )
++django.setup()
++
++def test_message_class():
++    # Test Message class with default settings
++    message = Message(20, "Test message")  # 20 is INFO level
++    print(f"Default level_tag: '{message.level_tag}'")
++    print(f"Default tags: '{message.tags}'")
++    
++    # Test with override_settings
++    with override_settings(MESSAGE_TAGS={20: 'custom_info', 40: 'custom_error'}):
++        message2 = Message(20, "Test message 2")
++        message3 = Message(40, "Error message")  # 40 is ERROR level
++        
++        print(f"Overridden level_tag for INFO: '{message2.level_tag}'")
++        print(f"Overridden tags for INFO: '{message2.tags}'")
++        print(f"Overridden level_tag for ERROR: '{message3.level_tag}'")
++        print(f"Overridden tags for ERROR: '{message3.tags}'")
++        
++        # Check if the level_tag property returns the correct values
++        if message2.level_tag == 'custom_info' and message3.level_tag == 'custom_error':
++            print("SUCCESS: Message class works correctly with @override_settings")
++            return True
++        else:
++            print("FAILURE: Message class does not work correctly with @override_settings")
++            return False
++
++if __name__ == "__main__":
++    success = test_message_class()
++    sys.exit(0 if success else 1)

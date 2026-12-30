@@ -1,0 +1,246 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..1ea7232b93
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,31 @@
++from sympy import Mod, lambdify, symbols
++import inspect
++
++x, y, z = symbols('x y z')
++
++# Test cases
++test_cases = [
++    ("Mod(x, y)", "x % y"),
++    ("-Mod(x, y)", "-(x % y)"),
++    ("2*Mod(x, y)", "2*(x % y)"),
++    ("Mod(x, y) + z", "(x % y) + z"),
++    ("Mod(x, y) * z", "(x % y) * z"),
++    ("Mod(x + y, z)", "(x + y) % z"),
++    ("Mod(x, y + z)", "x % (y + z)"),
++]
++
++print("Testing Mod function lambdify behavior")
++print("="*50)
++
++for expr_str, expected_pattern in test_cases:
++    # Create the expression
++    expr = eval(expr_str)
++    
++    # Test with modules=[]
++    f = lambdify([x, y, z], expr, modules=[])
++    source = inspect.getsource(f)
++    
++    print(f"Expression: {expr}")
++    print(f"Source: {source.strip()}")
++    print(f"Expected pattern: {expected_pattern}")
++    print("-" * 30)
+diff --git a/debug_precedence.py b/debug_precedence.py
+new file mode 100644
+index 0000000000..4fe32c7c6d
+--- /dev/null
++++ b/debug_precedence.py
+@@ -0,0 +1,13 @@
++from sympy import Mod, symbols
++from sympy.printing.precedence import precedence, precedence_Mul
++
++x, y = symbols('x y')
++expr1 = -Mod(x, y)
++expr2 = 2 * Mod(x, y)
++
++print("Precedence of Mod(x, y):", precedence(Mod(x, y)))
++print("Precedence of -Mod(x, y):", precedence(expr1))
++print("Precedence of 2*Mod(x, y):", precedence(expr2))
++
++print("precedence_Mul(-Mod(x, y)):", precedence_Mul(expr1))
++print("precedence_Mul(2*Mod(x, y)):", precedence_Mul(expr2))
+diff --git a/pr_test.py b/pr_test.py
+new file mode 100644
+index 0000000000..16ce397e45
+--- /dev/null
++++ b/pr_test.py
+@@ -0,0 +1,24 @@
++from sympy import Mod, lambdify, symbols
++import inspect
++
++x, y = symbols('x y')
++expr = -Mod(x, y)
++
++# Test with default modules (should work correctly now)
++f = lambdify([x, y], expr)
++result_f = f(3, 7)
++print("f(3, 7) =", result_f)
++print("Source of f:")
++print(inspect.getsource(f))
++
++print()
++
++# Test with modules=[] (the main issue from PR)
++g = lambdify([x, y], expr, modules=[])
++result_g = g(3, 7)
++print("g(3, 7) =", result_g)
++print("Source of g:")
++print(inspect.getsource(g))
++
++print()
++print("Both should give -3 (mathematical modulo), not 4 (Python's % behavior)")
+diff --git a/pr_test_mult.py b/pr_test_mult.py
+new file mode 100644
+index 0000000000..cb54e01882
+--- /dev/null
++++ b/pr_test_mult.py
+@@ -0,0 +1,25 @@
++from sympy import Mod, lambdify, symbols
++import inspect
++
++x, y = symbols('x y')
++expr = 2 * Mod(x, y)  # This is the structure mentioned in the PR
++
++# Test with default modules
++f = lambdify([x, y], expr)
++result_f = f(3, 7)
++print("f(3, 7) =", result_f)
++print("Source of f:")
++print(inspect.getsource(f))
++
++print()
++
++# Test with modules=[]
++g = lambdify([x, y], expr, modules=[])
++result_g = g(3, 7)
++print("g(3, 7) =", result_g)
++print("Source of g:")
++print(inspect.getsource(g))
++
++print()
++print("Both should give 6 (2 * (3 % 7)), not 6 % 7 = 6 (which happens to be the same in this case)")
++print("But more importantly, the source should show 2*((x % y)) not (2*x) % y")
+diff --git a/sympy/printing/precedence.py b/sympy/printing/precedence.py
+index 47ff463faf..b48907f6ae 100644
+--- a/sympy/printing/precedence.py
++++ b/sympy/printing/precedence.py
+@@ -25,6 +25,7 @@
+ # here.
+ # Do not use this with printers other than StrPrinter
+ PRECEDENCE_VALUES = {
++    "Mod": PRECEDENCE["Mul"],
+     "Equivalent": PRECEDENCE["Xor"],
+     "Xor": PRECEDENCE["Xor"],
+     "Implies": PRECEDENCE["Xor"],
+diff --git a/sympy/printing/pycode.py b/sympy/printing/pycode.py
+index b669a2c783..2030ecb5e6 100644
+--- a/sympy/printing/pycode.py
++++ b/sympy/printing/pycode.py
+@@ -233,34 +233,9 @@ def _print_ComplexInfinity(self, expr):
+         return self._print_NaN(expr)
+ 
+     def _print_Mod(self, expr):
+-        PREC = precedence(expr)
+-        return ('{} % {}'.format(*map(lambda x: self.parenthesize(x, PREC), expr.args)))
+-
+-    def _print_Piecewise(self, expr):
+-        result = []
+-        i = 0
+-        for arg in expr.args:
+-            e = arg.expr
+-            c = arg.cond
+-            if i == 0:
+-                result.append('(')
+-            result.append('(')
+-            result.append(self._print(e))
+-            result.append(')')
+-            result.append(' if ')
+-            result.append(self._print(c))
+-            result.append(' else ')
+-            i += 1
+-        result = result[:-1]
+-        if result[-1] == 'True':
+-            result = result[:-2]
+-            result.append(')')
+-        else:
+-            result.append(' else None)')
+-        return ''.join(result)
+-
+-    def _print_Relational(self, expr):
+-        "Relational printer for Equality and Unequality"
++        from sympy.printing.precedence import PRECEDENCE
++        PREC = PRECEDENCE["Mul"]
++        return "({} % {})".format(self.parenthesize(expr.args[0], PREC), self.parenthesize(expr.args[1], PREC))
+         op = {
+             '==' :'equal',
+             '!=' :'not_equal',
+diff --git a/test_mod_lambdify.py b/test_mod_lambdify.py
+new file mode 100644
+index 0000000000..95fa0d268e
+--- /dev/null
++++ b/test_mod_lambdify.py
+@@ -0,0 +1,21 @@
++from sympy import Mod, lambdify, symbols
++import inspect
++
++x, y = symbols('x y')
++expr = -Mod(x, y)
++
++print("Expression:", expr)
++
++# Test with default modules
++f = lambdify([x, y], expr)
++print("f(3, 7) =", f(3, 7))
++print("Source of f:")
++print(inspect.getsource(f))
++
++print("\n" + "="*50 + "\n")
++
++# Test with modules=[]
++g = lambdify([x, y], expr, modules=[])
++print("g(3, 7) =", g(3, 7))
++print("Source of g:")
++print(inspect.getsource(g))
+diff --git a/test_mod_lambdify2.py b/test_mod_lambdify2.py
+new file mode 100644
+index 0000000000..5946cd9ec3
+--- /dev/null
++++ b/test_mod_lambdify2.py
+@@ -0,0 +1,42 @@
++from sympy import Mod, lambdify, symbols
++import inspect
++
++x, y = symbols('x y')
++
++# Test case from PR description
++expr = -Mod(x, y)
++
++print("Expression:", expr)
++print("Expected behavior: Should be -3 (mathematical modulo)")
++print("Python % behavior: Should be 4 (Python's % operator)")
++
++# Test with default modules
++f = lambdify([x, y], expr)
++print("\nf(3, 7) =", f(3, 7))
++print("Source of f:")
++print(inspect.getsource(f))
++
++# Test with modules=[]
++g = lambdify([x, y], expr, modules=[])
++print("\ng(3, 7) =", g(3, 7))
++print("Source of g:")
++print(inspect.getsource(g))
++
++# Let's also test with a multiplier to see if that's the issue
++print("\n" + "="*50)
++print("Testing with multiplier:")
++
++expr2 = 2 * Mod(x, y)
++print("Expression:", expr2)
++
++# Test with default modules
++h = lambdify([x, y], expr2)
++print("\nh(3, 7) =", h(3, 7))
++print("Source of h:")
++print(inspect.getsource(h))
++
++# Test with modules=[]
++i = lambdify([x, y], expr2, modules=[])
++print("\ni(3, 7) =", i(3, 7))
++print("Source of i:")
++print(inspect.getsource(i))

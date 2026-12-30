@@ -1,0 +1,149 @@
+diff --git a/astropy/modeling/separable.py b/astropy/modeling/separable.py
+index a308e27297..45bea36085 100644
+--- a/astropy/modeling/separable.py
++++ b/astropy/modeling/separable.py
+@@ -242,7 +242,7 @@ def _cstack(left, right):
+         cright = _coord_matrix(right, 'right', noutp)
+     else:
+         cright = np.zeros((noutp, right.shape[1]))
+-        cright[-right.shape[0]:, -right.shape[1]:] = 1
++        cright[-right.shape[0]:, -right.shape[1]:] = right
+ 
+     return np.hstack([cleft, cright])
+ 
+diff --git a/astropy/modeling/tests/test_separable.py b/astropy/modeling/tests/test_separable.py
+index 8dfe5c8626..1098ca8a65 100644
+--- a/astropy/modeling/tests/test_separable.py
++++ b/astropy/modeling/tests/test_separable.py
+@@ -148,3 +148,34 @@ def test_custom_model_separable():
+ 
+     assert not model_c().separable
+     assert np.all(separability_matrix(model_c()) == [True, True])
++
++def test_nested_compound_model_separability():
++    """
++    Test separability of nested compound models.
++    
++    Regression test for issue where separability_matrix did not compute
++    separability correctly for nested CompoundModels.
++    """
++    from astropy.modeling.models import Linear1D, Pix2Sky_TAN
++    
++    # Create a compound model
++    cm = Linear1D(10) & Linear1D(5)
++    
++    # Test direct composition
++    direct_result = separability_matrix(Pix2Sky_TAN() & Linear1D(10) & Linear1D(5))
++    
++    # Test nested composition (this was the buggy case)
++    nested_result = separability_matrix(Pix2Sky_TAN() & cm)
++    
++    # They should be identical
++    assert np.array_equal(direct_result, nested_result)
++    
++    # Expected result should have the correct pattern:
++    # First two outputs (from Pix2Sky_TAN) are dependent on first two inputs
++    # Last two outputs (from Linear1D models) are independent
++    expected = np.array([[ True,  True, False, False],
++                         [ True,  True, False, False],
++                         [False, False,  True, False],
++                         [False, False, False,  True]])
++    
++    assert np.array_equal(nested_result, expected)
+diff --git a/pyproject.toml b/pyproject.toml
+index 3364d30740..02dddbe713 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,5 +1,5 @@
+ [build-system]
+-requires = ["setuptools",
++requires = ["setuptools==68.0.0",
+             "setuptools_scm>=6.2",
+             "wheel",
+             "cython==0.29.22",
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..70ec6d82d3
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,33 @@
++from astropy.modeling import models as m
++from astropy.modeling.separable import separability_matrix
++
++# Simple case - works as expected
++cm = m.Linear1D(10) & m.Linear1D(5)
++print("Simple case:")
++print(separability_matrix(cm))
++print()
++
++# More complex case - works as expected
++print("Complex case:")
++result = separability_matrix(m.Pix2Sky_TAN() & m.Linear1D(10) & m.Linear1D(5))
++print(result)
++print()
++
++# Nested case - buggy behavior
++print("Nested case (buggy):")
++result = separability_matrix(m.Pix2Sky_TAN() & cm)
++print(result)
++print()
++
++# Let's also check the individual components
++print("Pix2Sky_TAN matrix:")
++print(separability_matrix(m.Pix2Sky_TAN()))
++print()
++
++print("Linear1D(10) matrix:")
++print(separability_matrix(m.Linear1D(10)))
++print()
++
++print("Linear1D(5) matrix:")
++print(separability_matrix(m.Linear1D(5)))
++print()
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..b6dec24b2f
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,41 @@
++from astropy.modeling import models as m
++from astropy.modeling.separable import separability_matrix
++
++# Test case 1: Original issue
++print("Test 1: Original issue")
++cm = m.Linear1D(10) & m.Linear1D(5)
++result1 = separability_matrix(m.Pix2Sky_TAN() & m.Linear1D(10) & m.Linear1D(5))
++result2 = separability_matrix(m.Pix2Sky_TAN() & cm)
++print("Direct composition:")
++print(result1)
++print("Nested composition:")
++print(result2)
++print("Are they equal?", (result1 == result2).all())
++print()
++
++# Test case 2: More complex nesting
++print("Test 2: More complex nesting")
++cm1 = m.Linear1D(1) & m.Linear1D(2)
++cm2 = m.Linear1D(3) & m.Linear1D(4)
++result1 = separability_matrix(cm1 & cm2)
++result2 = separability_matrix((m.Linear1D(1) & m.Linear1D(2)) & (m.Linear1D(3) & m.Linear1D(4)))
++print("Direct composition:")
++print(result1)
++print("Nested composition:")
++print(result2)
++print("Are they equal?", (result1 == result2).all())
++print()
++
++# Test case 3: Mixed nesting
++print("Test 3: Mixed nesting")
++cm = m.Linear1D(1) & m.Linear1D(2) & m.Linear1D(3)
++result1 = separability_matrix(m.Shift(1) & m.Shift(2) & m.Shift(3) & m.Shift(4))
++result2 = separability_matrix(m.Shift(1) & (m.Shift(2) & m.Shift(3)) & m.Shift(4))
++result3 = separability_matrix((m.Shift(1) & m.Shift(2)) & (m.Shift(3) & m.Shift(4)))
++print("All direct:")
++print(result1)
++print("Partially nested:")
++print(result2)
++print("Fully nested:")
++print(result3)
++print("All equal?", (result1 == result2).all() and (result2 == result3).all())

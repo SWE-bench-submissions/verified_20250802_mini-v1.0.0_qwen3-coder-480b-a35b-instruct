@@ -1,0 +1,110 @@
+diff --git a/fix_path_case.py b/fix_path_case.py
+new file mode 100644
+index 000000000..81c06b8d7
+--- /dev/null
++++ b/fix_path_case.py
+@@ -0,0 +1,11 @@
++import os
++from os.path import normcase
++
++def test_normcase():
++    # Test what normcase does on different platforms
++    test_path = "C:\\Azure\\KMS\\ComponentTest\\Python\\PIsys"
++    print("Original path:", test_path)
++    print("normcase result:", normcase(test_path))
++    print("Platform:", os.name)
++
++test_normcase()
+diff --git a/src/_pytest/config/__init__.py b/src/_pytest/config/__init__.py
+index 3a0eca546..b28ba8152 100644
+--- a/src/_pytest/config/__init__.py
++++ b/src/_pytest/config/__init__.py
+@@ -406,6 +406,10 @@ class PytestPluginManager(PluginManager):
+         else:
+             directory = path
+ 
++        # Store original case path for module imports
++        original_directory = directory
++        # Create mapping from normalized to original paths
++        path_mapping = {str(p).lower(): p for p in original_directory.parts()} if hasattr(original_directory, "parts") else {}
+         directory = unique_path(directory)
+ 
+         # XXX these days we may rather want to use config.rootdir
+@@ -415,7 +419,9 @@ class PytestPluginManager(PluginManager):
+         for parent in directory.parts():
+             if self._confcutdir and self._confcutdir.relto(parent):
+                 continue
+-            conftestpath = parent.join("conftest.py")
++            # Use original case path if available
++            original_parent = path_mapping.get(str(parent).lower(), parent)
++            conftestpath = original_parent.join("conftest.py")
+             if conftestpath.isfile():
+                 mod = self._importconftest(conftestpath)
+                 clist.append(mod)
+@@ -435,15 +441,17 @@ class PytestPluginManager(PluginManager):
+         # Use realpath to avoid loading the same conftest twice
+         # with build systems that create build directories containing
+         # symlinks to actual files.
++        # Store original path for module import
++        original_conftestpath = conftestpath
+         conftestpath = unique_path(conftestpath)
+         try:
+             return self._conftestpath2mod[conftestpath]
+         except KeyError:
+-            pkgpath = conftestpath.pypkgpath()
++            pkgpath = original_conftestpath.pypkgpath()
+             if pkgpath is None:
+                 _ensure_removed_sysmodule(conftestpath.purebasename)
+             try:
+-                mod = conftestpath.pyimport()
++                mod = original_conftestpath.pyimport()
+                 if (
+                     hasattr(mod, "pytest_plugins")
+                     and self._configured
+@@ -451,7 +459,7 @@ class PytestPluginManager(PluginManager):
+                 ):
+                     _fail_on_non_top_pytest_plugins(conftestpath, self._confcutdir)
+             except Exception:
+-                raise ConftestImportFailure(conftestpath, sys.exc_info())
++                raise ConftestImportFailure(original_conftestpath, sys.exc_info())
+ 
+             self._conftest_plugins.add(mod)
+             self._conftestpath2mod[conftestpath] = mod
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 000000000..aa817d31a
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,32 @@
++import os
++from os.path import normcase
++
++# Test the normcase behavior on different platforms
++def test_normcase_behavior():
++    # Simulate a Windows path with mixed case
++    original_path = "C:\\Azure\\KMS\\ComponentTest\\Python\\PIsys"
++    normalized_path = normcase(original_path)
++    
++    print("Original path:", original_path)
++    print("Normalized path:", normalized_path)
++    print("Are they different?", original_path != normalized_path)
++    
++    # Test mapping approach
++    # Split the path into parts
++    parts = original_path.split("\\")
++    path_mapping = {}
++    
++    # Build up the path parts incrementally to create the mapping
++    current = ""
++    for part in parts:
++        if current:
++            current = current + "\\" + part
++        else:
++            current = part
++        path_mapping[normcase(current).lower()] = current
++    
++    print("\nPath mapping:")
++    for norm, orig in path_mapping.items():
++        print(f"  {norm} -> {orig}")
++
++test_normcase_behavior()

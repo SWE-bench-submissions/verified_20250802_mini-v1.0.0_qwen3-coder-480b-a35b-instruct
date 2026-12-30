@@ -1,0 +1,155 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..8e29a25910
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,31 @@
++from sympy import *
++from sympy.core.cache import clear_cache
++
++# Test the original issue
++print("Testing original issue...")
++x, y, z = symbols('x y z', real=True)
++expr = exp(sinh(Piecewise((x, y > x), (y, True)) / z))
++
++# This should not fail anymore
++try:
++    result = expr.subs({1: 1.0})
++    print("SUCCESS: subs with real assumptions works")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++# Test that normal polynomial operations still work
++print("\nTesting normal polynomial operations...")
++x = symbols('x')
++poly = Poly(x**2 + 2*x + 1, x)
++print(f"SUCCESS: Normal polynomial operations work: {poly}")
++
++# Test that Piecewise expressions can still be used in polynomials in appropriate ways
++print("\nTesting Piecewise in polynomial context...")
++try:
++    # This should still work as Piecewise is not a generator
++    result = gcd(x**2 - 1, x - 1)
++    print(f"SUCCESS: gcd works: {result}")
++except Exception as e:
++    print(f"FAILED: gcd failed: {e}")
++
++print("\nAll tests completed!")
+diff --git a/edge_case_test.py b/edge_case_test.py
+new file mode 100644
+index 0000000000..823b901003
+--- /dev/null
++++ b/edge_case_test.py
+@@ -0,0 +1,39 @@
++from sympy import *
++
++# Test with different hyperbolic functions mentioned in the issue
++print("Testing with cosh...")
++x, y, z = symbols('x y z', real=True)
++expr = exp(cosh(Piecewise((x, y > x), (y, True)) / z))
++try:
++    result = expr.subs({1: 1.0})
++    print("SUCCESS: cosh works")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print("Testing with tanh...")
++expr = exp(tanh(Piecewise((x, y > x), (y, True)) / z))
++try:
++    result = expr.subs({1: 1.0})
++    print("SUCCESS: tanh works")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++# Test without division by z (mentioned as working in issue)
++print("Testing without division...")
++expr = exp(sinh(Piecewise((x, y > x), (y, True))))
++try:
++    result = expr.subs({1: 1.0})
++    print("SUCCESS: without division works")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++# Test without exp (mentioned as working in issue)
++print("Testing without exp...")
++expr = sinh(Piecewise((x, y > x), (y, True)) / z)
++try:
++    result = expr.subs({1: 1.0})
++    print("SUCCESS: without exp works")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print("\nAll edge case tests completed!")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..60ecfa788c
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,33 @@
++from sympy import *
++from sympy.core.cache import clear_cache
++
++x, y, z = symbols('x y z')
++
++clear_cache()
++expr = exp(sinh(Piecewise((x, y > x), (y, True)) / z))
++# This works fine
++print("First subs (without real assumptions):")
++try:
++    result = expr.subs({1: 1.0})
++    print("Success")
++except Exception as e:
++    print(f"Error: {e}")
++
++clear_cache()
++x, y, z = symbols('x y z', real=True)
++expr = exp(sinh(Piecewise((x, y > x), (y, True)) / z))
++# This fails with "PolynomialError: Piecewise generators do not make sense"
++print("Second subs (with real assumptions):")
++try:
++    result = expr.subs({1: 1.0})  # error
++    print("Success")
++except Exception as e:
++    print(f"Error: {e}")
++    
++# Now run it again (isympy...) w/o clearing cache and everything works as expected without error
++print("Third subs (with real assumptions, second time):")
++try:
++    result = expr.subs({1: 1.0})
++    print("Success")
++except Exception as e:
++    print(f"Error: {e}")
+diff --git a/reproduce_issue_traceback.py b/reproduce_issue_traceback.py
+new file mode 100644
+index 0000000000..08ed37f026
+--- /dev/null
++++ b/reproduce_issue_traceback.py
+@@ -0,0 +1,15 @@
++from sympy import *
++from sympy.core.cache import clear_cache
++import traceback
++
++x, y, z = symbols('x y z', real=True)
++expr = exp(sinh(Piecewise((x, y > x), (y, True)) / z))
++
++print("Subs with real assumptions (should fail with traceback):")
++try:
++    result = expr.subs({1: 1.0})
++    print("Success")
++except Exception as e:
++    print(f"Error: {e}")
++    print("Traceback:")
++    traceback.print_exc()
+diff --git a/sympy/polys/polyutils.py b/sympy/polys/polyutils.py
+index f51f80098d..c2e4ecf0a7 100644
+--- a/sympy/polys/polyutils.py
++++ b/sympy/polys/polyutils.py
+@@ -266,6 +266,8 @@ def _is_coeff(factor):
+                     else:
+                         base, exp = decompose_power_rat(factor)
+ 
++                    if type(base).__name__ == "Piecewise":
++                        continue
+                     elements[base] = elements.setdefault(base, 0) + exp
+                     gens.add(base)
+ 

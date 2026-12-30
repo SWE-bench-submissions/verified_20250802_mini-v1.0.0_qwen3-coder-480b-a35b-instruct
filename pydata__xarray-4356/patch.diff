@@ -1,0 +1,60 @@
+diff --git a/xarray/core/nanops.py b/xarray/core/nanops.py
+index 41c8d258..0b586de3 100644
+--- a/xarray/core/nanops.py
++++ b/xarray/core/nanops.py
+@@ -26,17 +26,21 @@ def _maybe_null_out(result, axis, mask, min_count=1):
+     """
+     xarray version of pandas.core.nanops._maybe_null_out
+     """
+-    if hasattr(axis, "__len__"):  # if tuple or list
+-        raise ValueError(
+-            "min_count is not available for reduction with more than one dimensions."
+-        )
+-
+-    if axis is not None and getattr(result, "ndim", False):
+-        null_mask = (mask.shape[axis] - mask.sum(axis) - min_count) < 0
+-        if null_mask.any():
++    if axis is not None and hasattr(result, "ndim"):
++        if hasattr(axis, "__len__"):  # if tuple or list
++            # For multiple dimensions, calculate the product of shapes along those axes
++            axis_size = np.prod(np.take(mask.shape, axis))
++            null_mask = (axis_size - mask.sum(axis=axis) - min_count) < 0
++        else:
++            null_mask = (mask.shape[axis] - mask.sum(axis) - min_count) < 0
++        if null_mask.any() if hasattr(null_mask, 'any') else null_mask:
+             dtype, fill_value = dtypes.maybe_promote(result.dtype)
+             result = result.astype(dtype)
+-            result[null_mask] = fill_value
++            # Handle scalar case differently from array case
++            if result.ndim == 0:
++                result = fill_value
++            else:
++                result[null_mask] = fill_value
+ 
+     elif getattr(result, "dtype", None) not in dtypes.NAT_TYPES:
+         null_mask = mask.size - mask.sum()
+@@ -44,8 +48,6 @@ def _maybe_null_out(result, axis, mask, min_count=1):
+             result = np.nan
+ 
+     return result
+-
+-
+ def _nan_argminmax_object(func, fill_value, value, axis=None, **kwargs):
+     """ In house nanargmin, nanargmax for object arrays. Always return integer
+     type
+@@ -117,6 +119,7 @@ def nansum(a, axis=None, dtype=None, out=None, min_count=None):
+         return result
+ 
+ 
++
+ def _nanmean_ddof_object(ddof, value, axis=None, dtype=None, **kwargs):
+     """ In house nanmean. ddof argument will be used in _nanvar method """
+     from .duck_array_ops import _dask_or_eager_func, count, fillna, where_method
+@@ -187,6 +190,7 @@ def nanprod(a, axis=None, dtype=None, out=None, min_count=None):
+         return result
+ 
+ 
++
+ def nancumsum(a, axis=None, dtype=None, out=None):
+     return _dask_or_eager_func("nancumsum", eager_module=nputils)(
+         a, axis=axis, dtype=dtype

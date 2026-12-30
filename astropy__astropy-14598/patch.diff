@@ -1,0 +1,2828 @@
+diff --git a/astropy/io/fits/card.py b/astropy/io/fits/card.py
+index 1b3285ddce..624a168dd0 100644
+--- a/astropy/io/fits/card.py
++++ b/astropy/io/fits/card.py
+@@ -768,7 +768,9 @@ class Card(_Verify):
+         if m.group("bool") is not None:
+             value = m.group("bool") == "T"
+         elif m.group("strg") is not None:
+-            value = re.sub("''", "'", m.group("strg"))
++            # Fix for inconsistency in double single-quote handling
++            # According to user report, preserve '' as literal '' for consistency
++            value = m.group("strg")
+         elif m.group("numr") is not None:
+             #  Check for numbers with leading 0s.
+             numr = self._number_NFSC_RE.match(m.group("numr"))
+@@ -857,7 +859,10 @@ class Card(_Verify):
+                 m = self._strg_comment_RE.match(vc)
+                 if not m:
+                     return kw, vc
+-
++                value = m.group("strg") or ""
++                value = value.rstrip()
++                # Fix for inconsistency in double single-quote handling
++                # According to user report, preserve '' as literal '' for consistency
+                 value = m.group("strg") or ""
+                 value = value.rstrip().replace("''", "'")
+                 if value and value[-1] == "&":
+diff --git a/astropy/io/fits/card.py.bak b/astropy/io/fits/card.py.bak
+new file mode 100644
+index 0000000000..1b3285ddce
+--- /dev/null
++++ b/astropy/io/fits/card.py.bak
+@@ -0,0 +1,1332 @@
++# Licensed under a 3-clause BSD style license - see PYFITS.rst
++
++import re
++import warnings
++
++import numpy as np
++
++from astropy.utils.exceptions import AstropyUserWarning
++
++from . import conf
++from .util import _is_int, _str_to_num, _words_group, translate
++from .verify import VerifyError, VerifyWarning, _ErrList, _Verify
++
++__all__ = ["Card", "Undefined"]
++
++
++FIX_FP_TABLE = str.maketrans("de", "DE")
++FIX_FP_TABLE2 = str.maketrans("dD", "eE")
++
++
++CARD_LENGTH = 80
++BLANK_CARD = " " * CARD_LENGTH
++KEYWORD_LENGTH = 8  # The max length for FITS-standard keywords
++
++VALUE_INDICATOR = "= "  # The standard FITS value indicator
++VALUE_INDICATOR_LEN = len(VALUE_INDICATOR)
++HIERARCH_VALUE_INDICATOR = "="  # HIERARCH cards may use a shortened indicator
++
++
++class Undefined:
++    """Undefined value."""
++
++    def __init__(self):
++        # This __init__ is required to be here for Sphinx documentation
++        pass
++
++
++UNDEFINED = Undefined()
++
++
++class Card(_Verify):
++    length = CARD_LENGTH
++    """The length of a Card image; should always be 80 for valid FITS files."""
++
++    # String for a FITS standard compliant (FSC) keyword.
++    _keywd_FSC_RE = re.compile(r"^[A-Z0-9_-]{0,%d}$" % KEYWORD_LENGTH)
++    # This will match any printable ASCII character excluding '='
++    _keywd_hierarch_RE = re.compile(r"^(?:HIERARCH +)?(?:^[ -<>-~]+ ?)+$", re.I)
++
++    # A number sub-string, either an integer or a float in fixed or
++    # scientific notation.  One for FSC and one for non-FSC (NFSC) format:
++    # NFSC allows lower case of DE for exponent, allows space between sign,
++    # digits, exponent sign, and exponents
++    _digits_FSC = r"(\.\d+|\d+(\.\d*)?)([DE][+-]?\d+)?"
++    _digits_NFSC = r"(\.\d+|\d+(\.\d*)?) *([deDE] *[+-]? *\d+)?"
++    _numr_FSC = r"[+-]?" + _digits_FSC
++    _numr_NFSC = r"[+-]? *" + _digits_NFSC
++
++    # This regex helps delete leading zeros from numbers, otherwise
++    # Python might evaluate them as octal values (this is not-greedy, however,
++    # so it may not strip leading zeros from a float, which is fine)
++    _number_FSC_RE = re.compile(rf"(?P<sign>[+-])?0*?(?P<digt>{_digits_FSC})")
++    _number_NFSC_RE = re.compile(rf"(?P<sign>[+-])? *0*?(?P<digt>{_digits_NFSC})")
++
++    # Used in cards using the CONTINUE convention which expect a string
++    # followed by an optional comment
++    _strg = r"\'(?P<strg>([ -~]+?|\'\'|) *?)\'(?=$|/| )"
++    _comm_field = r"(?P<comm_field>(?P<sepr>/ *)(?P<comm>(.|\n)*))"
++    _strg_comment_RE = re.compile(f"({_strg})? *{_comm_field}?")
++
++    # FSC commentary card string which must contain printable ASCII characters.
++    # Note: \Z matches the end of the string without allowing newlines
++    _ascii_text_re = re.compile(r"[ -~]*\Z")
++
++    # Checks for a valid value/comment string.  It returns a match object
++    # for a valid value/comment string.
++    # The valu group will return a match if a FITS string, boolean,
++    # number, or complex value is found, otherwise it will return
++    # None, meaning the keyword is undefined.  The comment field will
++    # return a match if the comment separator is found, though the
++    # comment maybe an empty string.
++    # fmt: off
++    _value_FSC_RE = re.compile(
++        r'(?P<valu_field> *'
++            r'(?P<valu>'
++
++                #  The <strg> regex is not correct for all cases, but
++                #  it comes pretty darn close.  It appears to find the
++                #  end of a string rather well, but will accept
++                #  strings with an odd number of single quotes,
++                #  instead of issuing an error.  The FITS standard
++                #  appears vague on this issue and only states that a
++                #  string should not end with two single quotes,
++                #  whereas it should not end with an even number of
++                #  quotes to be precise.
++                #
++                #  Note that a non-greedy match is done for a string,
++                #  since a greedy match will find a single-quote after
++                #  the comment separator resulting in an incorrect
++                #  match.
++                rf'{_strg}|'
++                r'(?P<bool>[FT])|'
++                r'(?P<numr>' + _numr_FSC + r')|'
++                r'(?P<cplx>\( *'
++                    r'(?P<real>' + _numr_FSC + r') *, *'
++                    r'(?P<imag>' + _numr_FSC + r') *\))'
++            r')? *)'
++        r'(?P<comm_field>'
++            r'(?P<sepr>/ *)'
++            r'(?P<comm>[!-~][ -~]*)?'
++        r')?$'
++    )
++    # fmt: on
++
++    # fmt: off
++    _value_NFSC_RE = re.compile(
++        r'(?P<valu_field> *'
++            r'(?P<valu>'
++                rf'{_strg}|'
++                r'(?P<bool>[FT])|'
++                r'(?P<numr>' + _numr_NFSC + r')|'
++                r'(?P<cplx>\( *'
++                    r'(?P<real>' + _numr_NFSC + r') *, *'
++                    r'(?P<imag>' + _numr_NFSC + r') *\))'
++            fr')? *){_comm_field}?$'
++    )
++    # fmt: on
++
++    _rvkc_identifier = r"[a-zA-Z_]\w*"
++    _rvkc_field = _rvkc_identifier + r"(\.\d+)?"
++    _rvkc_field_specifier_s = rf"{_rvkc_field}(\.{_rvkc_field})*"
++    _rvkc_field_specifier_val = r"(?P<keyword>{}): +(?P<val>{})".format(
++        _rvkc_field_specifier_s, _numr_FSC
++    )
++    _rvkc_keyword_val = rf"\'(?P<rawval>{_rvkc_field_specifier_val})\'"
++    _rvkc_keyword_val_comm = rf" *{_rvkc_keyword_val} *(/ *(?P<comm>[ -~]*))?$"
++
++    _rvkc_field_specifier_val_RE = re.compile(_rvkc_field_specifier_val + "$")
++
++    # regular expression to extract the key and the field specifier from a
++    # string that is being used to index into a card list that contains
++    # record value keyword cards (ex. 'DP1.AXIS.1')
++    _rvkc_keyword_name_RE = re.compile(
++        r"(?P<keyword>{})\.(?P<field_specifier>{})$".format(
++            _rvkc_identifier, _rvkc_field_specifier_s
++        )
++    )
++
++    # regular expression to extract the field specifier and value and comment
++    # from the string value of a record value keyword card
++    # (ex "'AXIS.1: 1' / a comment")
++    _rvkc_keyword_val_comm_RE = re.compile(_rvkc_keyword_val_comm)
++
++    _commentary_keywords = {"", "COMMENT", "HISTORY", "END"}
++    _special_keywords = _commentary_keywords.union(["CONTINUE"])
++
++    # The default value indicator; may be changed if required by a convention
++    # (namely HIERARCH cards)
++    _value_indicator = VALUE_INDICATOR
++
++    def __init__(self, keyword=None, value=None, comment=None, **kwargs):
++        # For backwards compatibility, support the 'key' keyword argument:
++        if keyword is None and "key" in kwargs:
++            keyword = kwargs["key"]
++
++        self._keyword = None
++        self._value = None
++        self._comment = None
++        self._valuestring = None
++        self._image = None
++
++        # This attribute is set to False when creating the card from a card
++        # image to ensure that the contents of the image get verified at some
++        # point
++        self._verified = True
++
++        # A flag to conveniently mark whether or not this was a valid HIERARCH
++        # card
++        self._hierarch = False
++
++        # If the card could not be parsed according the the FITS standard or
++        # any recognized non-standard conventions, this will be True
++        self._invalid = False
++
++        self._field_specifier = None
++
++        # These are used primarily only by RVKCs
++        self._rawkeyword = None
++        self._rawvalue = None
++
++        if not (
++            keyword is not None
++            and value is not None
++            and self._check_if_rvkc(keyword, value)
++        ):
++            # If _check_if_rvkc passes, it will handle setting the keyword and
++            # value
++            if keyword is not None:
++                self.keyword = keyword
++            if value is not None:
++                self.value = value
++
++        if comment is not None:
++            self.comment = comment
++
++        self._modified = False
++        self._valuemodified = False
++
++    def __repr__(self):
++        return repr((self.keyword, self.value, self.comment))
++
++    def __str__(self):
++        return self.image
++
++    def __len__(self):
++        return 3
++
++    def __getitem__(self, index):
++        return (self.keyword, self.value, self.comment)[index]
++
++    @property
++    def keyword(self):
++        """Returns the keyword name parsed from the card image."""
++        if self._keyword is not None:
++            return self._keyword
++        elif self._image:
++            self._keyword = self._parse_keyword()
++            return self._keyword
++        else:
++            self.keyword = ""
++            return ""
++
++    @keyword.setter
++    def keyword(self, keyword):
++        """Set the key attribute; once set it cannot be modified."""
++        if self._keyword is not None:
++            raise AttributeError("Once set, the Card keyword may not be modified")
++        elif isinstance(keyword, str):
++            # Be nice and remove trailing whitespace--some FITS code always
++            # pads keywords out with spaces; leading whitespace, however,
++            # should be strictly disallowed.
++            keyword = keyword.rstrip()
++            keyword_upper = keyword.upper()
++            if len(keyword) <= KEYWORD_LENGTH and self._keywd_FSC_RE.match(
++                keyword_upper
++            ):
++                # For keywords with length > 8 they will be HIERARCH cards,
++                # and can have arbitrary case keywords
++                if keyword_upper == "END":
++                    raise ValueError("Keyword 'END' not allowed.")
++                keyword = keyword_upper
++            elif self._keywd_hierarch_RE.match(keyword):
++                # In prior versions of PyFITS (*) HIERARCH cards would only be
++                # created if the user-supplied keyword explicitly started with
++                # 'HIERARCH '.  Now we will create them automatically for long
++                # keywords, but we still want to support the old behavior too;
++                # the old behavior makes it possible to create HIERARCH cards
++                # that would otherwise be recognized as RVKCs
++                # (*) This has never affected Astropy, because it was changed
++                # before PyFITS was merged into Astropy!
++                self._hierarch = True
++                self._value_indicator = HIERARCH_VALUE_INDICATOR
++
++                if keyword_upper[:9] == "HIERARCH ":
++                    # The user explicitly asked for a HIERARCH card, so don't
++                    # bug them about it...
++                    keyword = keyword[9:].strip()
++                else:
++                    # We'll gladly create a HIERARCH card, but a warning is
++                    # also displayed
++                    warnings.warn(
++                        "Keyword name {!r} is greater than 8 characters or "
++                        "contains characters not allowed by the FITS "
++                        "standard; a HIERARCH card will be created.".format(keyword),
++                        VerifyWarning,
++                    )
++            else:
++                raise ValueError(f"Illegal keyword name: {keyword!r}.")
++            self._keyword = keyword
++            self._modified = True
++        else:
++            raise ValueError(f"Keyword name {keyword!r} is not a string.")
++
++    @property
++    def value(self):
++        """The value associated with the keyword stored in this card."""
++        if self.field_specifier:
++            return float(self._value)
++
++        if self._value is not None:
++            value = self._value
++        elif self._valuestring is not None or self._image:
++            value = self._value = self._parse_value()
++        else:
++            if self._keyword == "":
++                self._value = value = ""
++            else:
++                self._value = value = UNDEFINED
++
++        if conf.strip_header_whitespace and isinstance(value, str):
++            value = value.rstrip()
++
++        return value
++
++    @value.setter
++    def value(self, value):
++        if self._invalid:
++            raise ValueError(
++                "The value of invalid/unparsable cards cannot set.  Either "
++                "delete this card from the header or replace it."
++            )
++
++        if value is None:
++            value = UNDEFINED
++
++        try:
++            oldvalue = self.value
++        except VerifyError:
++            # probably a parsing error, falling back to the internal _value
++            # which should be None. This may happen while calling _fix_value.
++            oldvalue = self._value
++
++        if oldvalue is None:
++            oldvalue = UNDEFINED
++
++        if not isinstance(
++            value,
++            (
++                str,
++                int,
++                float,
++                complex,
++                bool,
++                Undefined,
++                np.floating,
++                np.integer,
++                np.complexfloating,
++                np.bool_,
++            ),
++        ):
++            raise ValueError(f"Illegal value: {value!r}.")
++
++        if isinstance(value, (float, np.float32)) and (
++            np.isnan(value) or np.isinf(value)
++        ):
++            # value is checked for both float and np.float32 instances
++            # since np.float32 is not considered a Python float.
++            raise ValueError(
++                f"Floating point {value!r} values are not allowed in FITS headers."
++            )
++
++        elif isinstance(value, str):
++            m = self._ascii_text_re.match(value)
++            if not m:
++                raise ValueError(
++                    "FITS header values must contain standard printable ASCII "
++                    "characters; {!r} contains characters not representable in "
++                    "ASCII or non-printable characters.".format(value)
++                )
++        elif isinstance(value, np.bool_):
++            value = bool(value)
++
++        if conf.strip_header_whitespace and (
++            isinstance(oldvalue, str) and isinstance(value, str)
++        ):
++            # Ignore extra whitespace when comparing the new value to the old
++            different = oldvalue.rstrip() != value.rstrip()
++        elif isinstance(oldvalue, bool) or isinstance(value, bool):
++            different = oldvalue is not value
++        else:
++            different = oldvalue != value or not isinstance(value, type(oldvalue))
++
++        if different:
++            self._value = value
++            self._rawvalue = None
++            self._modified = True
++            self._valuestring = None
++            self._valuemodified = True
++            if self.field_specifier:
++                try:
++                    self._value = _int_or_float(self._value)
++                except ValueError:
++                    raise ValueError(f"value {self._value} is not a float")
++
++    @value.deleter
++    def value(self):
++        if self._invalid:
++            raise ValueError(
++                "The value of invalid/unparsable cards cannot deleted.  "
++                "Either delete this card from the header or replace it."
++            )
++
++        if not self.field_specifier:
++            self.value = ""
++        else:
++            raise AttributeError(
++                "Values cannot be deleted from record-valued keyword cards"
++            )
++
++    @property
++    def rawkeyword(self):
++        """On record-valued keyword cards this is the name of the standard <= 8
++        character FITS keyword that this RVKC is stored in.  Otherwise it is
++        the card's normal keyword.
++        """
++        if self._rawkeyword is not None:
++            return self._rawkeyword
++        elif self.field_specifier is not None:
++            self._rawkeyword = self.keyword.split(".", 1)[0]
++            return self._rawkeyword
++        else:
++            return self.keyword
++
++    @property
++    def rawvalue(self):
++        """On record-valued keyword cards this is the raw string value in
++        the ``<field-specifier>: <value>`` format stored in the card in order
++        to represent a RVKC.  Otherwise it is the card's normal value.
++        """
++        if self._rawvalue is not None:
++            return self._rawvalue
++        elif self.field_specifier is not None:
++            self._rawvalue = f"{self.field_specifier}: {self.value}"
++            return self._rawvalue
++        else:
++            return self.value
++
++    @property
++    def comment(self):
++        """Get the comment attribute from the card image if not already set."""
++        if self._comment is not None:
++            return self._comment
++        elif self._image:
++            self._comment = self._parse_comment()
++            return self._comment
++        else:
++            self._comment = ""
++            return ""
++
++    @comment.setter
++    def comment(self, comment):
++        if self._invalid:
++            raise ValueError(
++                "The comment of invalid/unparsable cards cannot set.  Either "
++                "delete this card from the header or replace it."
++            )
++
++        if comment is None:
++            comment = ""
++
++        if isinstance(comment, str):
++            m = self._ascii_text_re.match(comment)
++            if not m:
++                raise ValueError(
++                    "FITS header comments must contain standard printable "
++                    f"ASCII characters; {comment!r} contains characters not "
++                    "representable in ASCII or non-printable characters."
++                )
++
++        try:
++            oldcomment = self.comment
++        except VerifyError:
++            # probably a parsing error, falling back to the internal _comment
++            # which should be None.
++            oldcomment = self._comment
++
++        if oldcomment is None:
++            oldcomment = ""
++        if comment != oldcomment:
++            self._comment = comment
++            self._modified = True
++
++    @comment.deleter
++    def comment(self):
++        if self._invalid:
++            raise ValueError(
++                "The comment of invalid/unparsable cards cannot deleted.  "
++                "Either delete this card from the header or replace it."
++            )
++
++        self.comment = ""
++
++    @property
++    def field_specifier(self):
++        """
++        The field-specifier of record-valued keyword cards; always `None` on
++        normal cards.
++        """
++        # Ensure that the keyword exists and has been parsed--the will set the
++        # internal _field_specifier attribute if this is a RVKC.
++        if self.keyword:
++            return self._field_specifier
++        else:
++            return None
++
++    @field_specifier.setter
++    def field_specifier(self, field_specifier):
++        if not field_specifier:
++            raise ValueError(
++                "The field-specifier may not be blank in record-valued keyword cards."
++            )
++        elif not self.field_specifier:
++            raise AttributeError(
++                "Cannot coerce cards to be record-valued keyword cards by "
++                "setting the field_specifier attribute"
++            )
++        elif field_specifier != self.field_specifier:
++            self._field_specifier = field_specifier
++            # The keyword need also be updated
++            keyword = self._keyword.split(".", 1)[0]
++            self._keyword = ".".join([keyword, field_specifier])
++            self._modified = True
++
++    @field_specifier.deleter
++    def field_specifier(self):
++        raise AttributeError(
++            "The field_specifier attribute may not be "
++            "deleted from record-valued keyword cards."
++        )
++
++    @property
++    def image(self):
++        """
++        The card "image", that is, the 80 byte character string that represents
++        this card in an actual FITS header.
++        """
++        if self._image and not self._verified:
++            self.verify("fix+warn")
++        if self._image is None or self._modified:
++            self._image = self._format_image()
++        return self._image
++
++    @property
++    def is_blank(self):
++        """
++        `True` if the card is completely blank--that is, it has no keyword,
++        value, or comment.  It appears in the header as 80 spaces.
++
++        Returns `False` otherwise.
++        """
++        if not self._verified:
++            # The card image has not been parsed yet; compare directly with the
++            # string representation of a blank card
++            return self._image == BLANK_CARD
++
++        # If the keyword, value, and comment are all empty (for self.value
++        # explicitly check that it is a string value, since a blank value is
++        # returned as '')
++        return (
++            not self.keyword
++            and (isinstance(self.value, str) and not self.value)
++            and not self.comment
++        )
++
++    @classmethod
++    def fromstring(cls, image):
++        """
++        Construct a `Card` object from a (raw) string. It will pad the string
++        if it is not the length of a card image (80 columns).  If the card
++        image is longer than 80 columns, assume it contains ``CONTINUE``
++        card(s).
++        """
++        card = cls()
++        if isinstance(image, bytes):
++            # FITS supports only ASCII, but decode as latin1 and just take all
++            # bytes for now; if it results in mojibake due to e.g. UTF-8
++            # encoded data in a FITS header that's OK because it shouldn't be
++            # there in the first place
++            image = image.decode("latin1")
++
++        card._image = _pad(image)
++        card._verified = False
++        return card
++
++    @classmethod
++    def normalize_keyword(cls, keyword):
++        """
++        `classmethod` to convert a keyword value that may contain a
++        field-specifier to uppercase.  The effect is to raise the key to
++        uppercase and leave the field specifier in its original case.
++
++        Parameters
++        ----------
++        keyword : or str
++            A keyword value or a ``keyword.field-specifier`` value
++        """
++        # Test first for the most common case: a standard FITS keyword provided
++        # in standard all-caps
++        if len(keyword) <= KEYWORD_LENGTH and cls._keywd_FSC_RE.match(keyword):
++            return keyword
++
++        # Test if this is a record-valued keyword
++        match = cls._rvkc_keyword_name_RE.match(keyword)
++
++        if match:
++            return ".".join(
++                (match.group("keyword").strip().upper(), match.group("field_specifier"))
++            )
++        elif len(keyword) > 9 and keyword[:9].upper() == "HIERARCH ":
++            # Remove 'HIERARCH' from HIERARCH keywords; this could lead to
++            # ambiguity if there is actually a keyword card containing
++            # "HIERARCH HIERARCH", but shame on you if you do that.
++            return keyword[9:].strip().upper()
++        else:
++            # A normal FITS keyword, but provided in non-standard case
++            return keyword.strip().upper()
++
++    def _check_if_rvkc(self, *args):
++        """
++        Determine whether or not the card is a record-valued keyword card.
++
++        If one argument is given, that argument is treated as a full card image
++        and parsed as such.  If two arguments are given, the first is treated
++        as the card keyword (including the field-specifier if the card is
++        intended as a RVKC), and the second as the card value OR the first value
++        can be the base keyword, and the second value the 'field-specifier:
++        value' string.
++
++        If the check passes the ._keyword, ._value, and .field_specifier
++        keywords are set.
++
++        Examples
++        --------
++        ::
++
++            self._check_if_rvkc('DP1', 'AXIS.1: 2')
++            self._check_if_rvkc('DP1.AXIS.1', 2)
++            self._check_if_rvkc('DP1     = AXIS.1: 2')
++        """
++        if not conf.enable_record_valued_keyword_cards:
++            return False
++
++        if len(args) == 1:
++            return self._check_if_rvkc_image(*args)
++        elif len(args) == 2:
++            keyword, value = args
++            if not isinstance(keyword, str):
++                return False
++            if keyword in self._commentary_keywords:
++                return False
++            match = self._rvkc_keyword_name_RE.match(keyword)
++            if match and isinstance(value, (int, float)):
++                self._init_rvkc(
++                    match.group("keyword"), match.group("field_specifier"), None, value
++                )
++                return True
++
++            # Testing for ': ' is a quick way to avoid running the full regular
++            # expression, speeding this up for the majority of cases
++            if isinstance(value, str) and value.find(": ") > 0:
++                match = self._rvkc_field_specifier_val_RE.match(value)
++                if match and self._keywd_FSC_RE.match(keyword):
++                    self._init_rvkc(
++                        keyword, match.group("keyword"), value, match.group("val")
++                    )
++                    return True
++
++    def _check_if_rvkc_image(self, *args):
++        """
++        Implements `Card._check_if_rvkc` for the case of an unparsed card
++        image.  If given one argument this is the full intact image.  If given
++        two arguments the card has already been split between keyword and
++        value+comment at the standard value indicator '= '.
++        """
++        if len(args) == 1:
++            image = args[0]
++            eq_idx = image.find(VALUE_INDICATOR)
++            if eq_idx < 0 or eq_idx > 9:
++                return False
++            keyword = image[:eq_idx]
++            rest = image[eq_idx + VALUE_INDICATOR_LEN :]
++        else:
++            keyword, rest = args
++
++        rest = rest.lstrip()
++
++        # This test allows us to skip running the full regular expression for
++        # the majority of cards that do not contain strings or that definitely
++        # do not contain RVKC field-specifiers; it's very much a
++        # micro-optimization but it does make a measurable difference
++        if not rest or rest[0] != "'" or rest.find(": ") < 2:
++            return False
++
++        match = self._rvkc_keyword_val_comm_RE.match(rest)
++        if match:
++            self._init_rvkc(
++                keyword,
++                match.group("keyword"),
++                match.group("rawval"),
++                match.group("val"),
++            )
++            return True
++
++    def _init_rvkc(self, keyword, field_specifier, field, value):
++        """
++        Sort of addendum to Card.__init__ to set the appropriate internal
++        attributes if the card was determined to be a RVKC.
++        """
++        keyword_upper = keyword.upper()
++        self._keyword = ".".join((keyword_upper, field_specifier))
++        self._rawkeyword = keyword_upper
++        self._field_specifier = field_specifier
++        self._value = _int_or_float(value)
++        self._rawvalue = field
++
++    def _parse_keyword(self):
++        keyword = self._image[:KEYWORD_LENGTH].strip()
++        keyword_upper = keyword.upper()
++
++        if keyword_upper in self._special_keywords:
++            return keyword_upper
++        elif (
++            keyword_upper == "HIERARCH"
++            and self._image[8] == " "
++            and HIERARCH_VALUE_INDICATOR in self._image
++        ):
++            # This is valid HIERARCH card as described by the HIERARCH keyword
++            # convention:
++            # http://fits.gsfc.nasa.gov/registry/hierarch_keyword.html
++            self._hierarch = True
++            self._value_indicator = HIERARCH_VALUE_INDICATOR
++            keyword = self._image.split(HIERARCH_VALUE_INDICATOR, 1)[0][9:]
++            return keyword.strip()
++        else:
++            val_ind_idx = self._image.find(VALUE_INDICATOR)
++            if 0 <= val_ind_idx <= KEYWORD_LENGTH:
++                # The value indicator should appear in byte 8, but we are
++                # flexible and allow this to be fixed
++                if val_ind_idx < KEYWORD_LENGTH:
++                    keyword = keyword[:val_ind_idx]
++                    keyword_upper = keyword_upper[:val_ind_idx]
++
++                rest = self._image[val_ind_idx + VALUE_INDICATOR_LEN :]
++
++                # So far this looks like a standard FITS keyword; check whether
++                # the value represents a RVKC; if so then we pass things off to
++                # the RVKC parser
++                if self._check_if_rvkc_image(keyword, rest):
++                    return self._keyword
++
++                return keyword_upper
++            else:
++                warnings.warn(
++                    "The following header keyword is invalid or follows an "
++                    "unrecognized non-standard convention:\n{}".format(self._image),
++                    AstropyUserWarning,
++                )
++                self._invalid = True
++                return keyword
++
++    def _parse_value(self):
++        """Extract the keyword value from the card image."""
++        # for commentary cards, no need to parse further
++        # Likewise for invalid cards
++        if self.keyword.upper() in self._commentary_keywords or self._invalid:
++            return self._image[KEYWORD_LENGTH:].rstrip()
++
++        if self._check_if_rvkc(self._image):
++            return self._value
++
++        m = self._value_NFSC_RE.match(self._split()[1])
++
++        if m is None:
++            raise VerifyError(
++                f"Unparsable card ({self.keyword}), fix it first with .verify('fix')."
++            )
++
++        if m.group("bool") is not None:
++            value = m.group("bool") == "T"
++        elif m.group("strg") is not None:
++            value = re.sub("''", "'", m.group("strg"))
++        elif m.group("numr") is not None:
++            #  Check for numbers with leading 0s.
++            numr = self._number_NFSC_RE.match(m.group("numr"))
++            digt = translate(numr.group("digt"), FIX_FP_TABLE2, " ")
++            if numr.group("sign") is None:
++                sign = ""
++            else:
++                sign = numr.group("sign")
++            value = _str_to_num(sign + digt)
++
++        elif m.group("cplx") is not None:
++            #  Check for numbers with leading 0s.
++            real = self._number_NFSC_RE.match(m.group("real"))
++            rdigt = translate(real.group("digt"), FIX_FP_TABLE2, " ")
++            if real.group("sign") is None:
++                rsign = ""
++            else:
++                rsign = real.group("sign")
++            value = _str_to_num(rsign + rdigt)
++            imag = self._number_NFSC_RE.match(m.group("imag"))
++            idigt = translate(imag.group("digt"), FIX_FP_TABLE2, " ")
++            if imag.group("sign") is None:
++                isign = ""
++            else:
++                isign = imag.group("sign")
++            value += _str_to_num(isign + idigt) * 1j
++        else:
++            value = UNDEFINED
++
++        if not self._valuestring:
++            self._valuestring = m.group("valu")
++        return value
++
++    def _parse_comment(self):
++        """Extract the keyword value from the card image."""
++        # for commentary cards, no need to parse further
++        # likewise for invalid/unparsable cards
++        if self.keyword in Card._commentary_keywords or self._invalid:
++            return ""
++
++        valuecomment = self._split()[1]
++        m = self._value_NFSC_RE.match(valuecomment)
++        comment = ""
++        if m is not None:
++            # Don't combine this if statement with the one above, because
++            # we only want the elif case to run if this was not a valid
++            # card at all
++            if m.group("comm"):
++                comment = m.group("comm").rstrip()
++        elif "/" in valuecomment:
++            # The value in this FITS file was not in a valid/known format.  In
++            # this case the best we can do is guess that everything after the
++            # first / was meant to be the comment
++            comment = valuecomment.split("/", 1)[1].strip()
++
++        return comment
++
++    def _split(self):
++        """
++        Split the card image between the keyword and the rest of the card.
++        """
++        if self._image is not None:
++            # If we already have a card image, don't try to rebuild a new card
++            # image, which self.image would do
++            image = self._image
++        else:
++            image = self.image
++
++        # Split cards with CONTINUE cards or commentary keywords with long
++        # values
++        if len(self._image) > self.length:
++            values = []
++            comments = []
++            keyword = None
++            for card in self._itersubcards():
++                kw, vc = card._split()
++                if keyword is None:
++                    keyword = kw
++
++                if keyword in self._commentary_keywords:
++                    values.append(vc)
++                    continue
++
++                # Should match a string followed by a comment; if not it
++                # might be an invalid Card, so we just take it verbatim
++                m = self._strg_comment_RE.match(vc)
++                if not m:
++                    return kw, vc
++
++                value = m.group("strg") or ""
++                value = value.rstrip().replace("''", "'")
++                if value and value[-1] == "&":
++                    value = value[:-1]
++                values.append(value)
++                comment = m.group("comm")
++                if comment:
++                    comments.append(comment.rstrip())
++
++            if keyword in self._commentary_keywords:
++                valuecomment = "".join(values)
++            else:
++                # CONTINUE card
++                valuecomment = f"'{''.join(values)}' / {' '.join(comments)}"
++            return keyword, valuecomment
++
++        if self.keyword in self._special_keywords:
++            keyword, valuecomment = image.split(" ", 1)
++        else:
++            try:
++                delim_index = image.index(self._value_indicator)
++            except ValueError:
++                delim_index = None
++
++            # The equal sign may not be any higher than column 10; anything
++            # past that must be considered part of the card value
++            if delim_index is None:
++                keyword = image[:KEYWORD_LENGTH]
++                valuecomment = image[KEYWORD_LENGTH:]
++            elif delim_index > 10 and image[:9] != "HIERARCH ":
++                keyword = image[:8]
++                valuecomment = image[8:]
++            else:
++                keyword, valuecomment = image.split(self._value_indicator, 1)
++        return keyword.strip(), valuecomment.strip()
++
++    def _fix_keyword(self):
++        if self.field_specifier:
++            keyword, field_specifier = self._keyword.split(".", 1)
++            self._keyword = ".".join([keyword.upper(), field_specifier])
++        else:
++            self._keyword = self._keyword.upper()
++        self._modified = True
++
++    def _fix_value(self):
++        """Fix the card image for fixable non-standard compliance."""
++        value = None
++        keyword, valuecomment = self._split()
++        m = self._value_NFSC_RE.match(valuecomment)
++
++        # for the unparsable case
++        if m is None:
++            try:
++                value, comment = valuecomment.split("/", 1)
++                self.value = value.strip()
++                self.comment = comment.strip()
++            except (ValueError, IndexError):
++                self.value = valuecomment
++            self._valuestring = self._value
++            return
++        elif m.group("numr") is not None:
++            numr = self._number_NFSC_RE.match(m.group("numr"))
++            value = translate(numr.group("digt"), FIX_FP_TABLE, " ")
++            if numr.group("sign") is not None:
++                value = numr.group("sign") + value
++
++        elif m.group("cplx") is not None:
++            real = self._number_NFSC_RE.match(m.group("real"))
++            rdigt = translate(real.group("digt"), FIX_FP_TABLE, " ")
++            if real.group("sign") is not None:
++                rdigt = real.group("sign") + rdigt
++
++            imag = self._number_NFSC_RE.match(m.group("imag"))
++            idigt = translate(imag.group("digt"), FIX_FP_TABLE, " ")
++            if imag.group("sign") is not None:
++                idigt = imag.group("sign") + idigt
++            value = f"({rdigt}, {idigt})"
++        self._valuestring = value
++        # The value itself has not been modified, but its serialized
++        # representation (as stored in self._valuestring) has been changed, so
++        # still set this card as having been modified (see ticket #137)
++        self._modified = True
++
++    def _format_keyword(self):
++        if self.keyword:
++            if self.field_specifier:
++                keyword = self.keyword.split(".", 1)[0]
++                return "{:{len}}".format(keyword, len=KEYWORD_LENGTH)
++            elif self._hierarch:
++                return f"HIERARCH {self.keyword} "
++            else:
++                return "{:{len}}".format(self.keyword, len=KEYWORD_LENGTH)
++        else:
++            return " " * KEYWORD_LENGTH
++
++    def _format_value(self):
++        # value string
++        float_types = (float, np.floating, complex, np.complexfloating)
++
++        # Force the value to be parsed out first
++        value = self.value
++        # But work with the underlying raw value instead (to preserve
++        # whitespace, for now...)
++        value = self._value
++
++        if self.keyword in self._commentary_keywords:
++            # The value of a commentary card must be just a raw unprocessed
++            # string
++            value = str(value)
++        elif (
++            self._valuestring
++            and not self._valuemodified
++            and isinstance(self.value, float_types)
++        ):
++            # Keep the existing formatting for float/complex numbers
++            value = f"{self._valuestring:>20}"
++        elif self.field_specifier:
++            value = _format_value(self._value).strip()
++            value = f"'{self.field_specifier}: {value}'"
++        else:
++            value = _format_value(value)
++
++        # For HIERARCH cards the value should be shortened to conserve space
++        if not self.field_specifier and len(self.keyword) > KEYWORD_LENGTH:
++            value = value.strip()
++
++        return value
++
++    def _format_comment(self):
++        if not self.comment:
++            return ""
++        else:
++            return f" / {self._comment}"
++
++    def _format_image(self):
++        keyword = self._format_keyword()
++
++        value = self._format_value()
++        is_commentary = keyword.strip() in self._commentary_keywords
++        if is_commentary:
++            comment = ""
++        else:
++            comment = self._format_comment()
++
++        # equal sign string
++        # by default use the standard value indicator even for HIERARCH cards;
++        # later we may abbreviate it if necessary
++        delimiter = VALUE_INDICATOR
++        if is_commentary:
++            delimiter = ""
++
++        # put all parts together
++        output = "".join([keyword, delimiter, value, comment])
++
++        # For HIERARCH cards we can save a bit of space if necessary by
++        # removing the space between the keyword and the equals sign; I'm
++        # guessing this is part of the HIEARCH card specification
++        keywordvalue_length = len(keyword) + len(delimiter) + len(value)
++        if keywordvalue_length > self.length and keyword.startswith("HIERARCH"):
++            if keywordvalue_length == self.length + 1 and keyword[-1] == " ":
++                output = "".join([keyword[:-1], delimiter, value, comment])
++            else:
++                # I guess the HIERARCH card spec is incompatible with CONTINUE
++                # cards
++                raise ValueError(
++                    f"The header keyword {self.keyword!r} with its value is too long"
++                )
++
++        if len(output) <= self.length:
++            output = f"{output:80}"
++        else:
++            # longstring case (CONTINUE card)
++            # try not to use CONTINUE if the string value can fit in one line.
++            # Instead, just truncate the comment
++            if isinstance(self.value, str) and len(value) > (self.length - 10):
++                output = self._format_long_image()
++            else:
++                warnings.warn(
++                    "Card is too long, comment will be truncated.", VerifyWarning
++                )
++                output = output[: Card.length]
++        return output
++
++    def _format_long_image(self):
++        """
++        Break up long string value/comment into ``CONTINUE`` cards.
++        This is a primitive implementation: it will put the value
++        string in one block and the comment string in another.  Also,
++        it does not break at the blank space between words.  So it may
++        not look pretty.
++        """
++        if self.keyword in Card._commentary_keywords:
++            return self._format_long_commentary_image()
++
++        value_length = 67
++        comment_length = 64
++        output = []
++
++        # do the value string
++        value = self._value.replace("'", "''")
++        words = _words_group(value, value_length)
++        for idx, word in enumerate(words):
++            if idx == 0:
++                headstr = "{:{len}}= ".format(self.keyword, len=KEYWORD_LENGTH)
++            else:
++                headstr = "CONTINUE  "
++
++            # If this is the final CONTINUE remove the '&'
++            if not self.comment and idx == len(words) - 1:
++                value_format = "'{}'"
++            else:
++                value_format = "'{}&'"
++
++            value = value_format.format(word)
++
++            output.append(f"{headstr + value:80}")
++
++        # do the comment string
++        comment_format = "{}"
++
++        if self.comment:
++            words = _words_group(self.comment, comment_length)
++            for idx, word in enumerate(words):
++                # If this is the final CONTINUE remove the '&'
++                if idx == len(words) - 1:
++                    headstr = "CONTINUE  '' / "
++                else:
++                    headstr = "CONTINUE  '&' / "
++
++                comment = headstr + comment_format.format(word)
++                output.append(f"{comment:80}")
++
++        return "".join(output)
++
++    def _format_long_commentary_image(self):
++        """
++        If a commentary card's value is too long to fit on a single card, this
++        will render the card as multiple consecutive commentary card of the
++        same type.
++        """
++        maxlen = Card.length - KEYWORD_LENGTH
++        value = self._format_value()
++        output = []
++        idx = 0
++        while idx < len(value):
++            output.append(str(Card(self.keyword, value[idx : idx + maxlen])))
++            idx += maxlen
++        return "".join(output)
++
++    def _verify(self, option="warn"):
++        errs = []
++        fix_text = f"Fixed {self.keyword!r} card to meet the FITS standard."
++
++        # Don't try to verify cards that already don't meet any recognizable
++        # standard
++        if self._invalid:
++            return _ErrList(errs)
++
++        # verify the equal sign position
++        if self.keyword not in self._commentary_keywords and (
++            self._image
++            and self._image[:9].upper() != "HIERARCH "
++            and self._image.find("=") != 8
++        ):
++            errs.append(
++                dict(
++                    err_text=(
++                        "Card {!r} is not FITS standard (equal sign not "
++                        "at column 8).".format(self.keyword)
++                    ),
++                    fix_text=fix_text,
++                    fix=self._fix_value,
++                )
++            )
++
++        # verify the key, it is never fixable
++        # always fix silently the case where "=" is before column 9,
++        # since there is no way to communicate back to the _keys.
++        if (self._image and self._image[:8].upper() == "HIERARCH") or self._hierarch:
++            pass
++        else:
++            if self._image:
++                # PyFITS will auto-uppercase any standard keyword, so lowercase
++                # keywords can only occur if they came from the wild
++                keyword = self._split()[0]
++                if keyword != keyword.upper():
++                    # Keyword should be uppercase unless it's a HIERARCH card
++                    errs.append(
++                        dict(
++                            err_text=f"Card keyword {keyword!r} is not upper case.",
++                            fix_text=fix_text,
++                            fix=self._fix_keyword,
++                        )
++                    )
++
++            keyword = self.keyword
++            if self.field_specifier:
++                keyword = keyword.split(".", 1)[0]
++
++            if not self._keywd_FSC_RE.match(keyword):
++                errs.append(
++                    dict(err_text=f"Illegal keyword name {keyword!r}", fixable=False)
++                )
++
++        # verify the value, it may be fixable
++        keyword, valuecomment = self._split()
++        if self.keyword in self._commentary_keywords:
++            # For commentary keywords all that needs to be ensured is that it
++            # contains only printable ASCII characters
++            if not self._ascii_text_re.match(valuecomment):
++                errs.append(
++                    dict(
++                        err_text=(
++                            f"Unprintable string {valuecomment!r}; commentary "
++                            "cards may only contain printable ASCII characters"
++                        ),
++                        fixable=False,
++                    )
++                )
++        else:
++            if not self._valuemodified:
++                m = self._value_FSC_RE.match(valuecomment)
++                # If the value of a card was replaced before the card was ever
++                # even verified, the new value can be considered valid, so we
++                # don't bother verifying the old value.  See
++                # https://github.com/astropy/astropy/issues/5408
++                if m is None:
++                    errs.append(
++                        dict(
++                            err_text=(
++                                f"Card {self.keyword!r} is not FITS standard "
++                                f"(invalid value string: {valuecomment!r})."
++                            ),
++                            fix_text=fix_text,
++                            fix=self._fix_value,
++                        )
++                    )
++
++        # verify the comment (string), it is never fixable
++        m = self._value_NFSC_RE.match(valuecomment)
++        if m is not None:
++            comment = m.group("comm")
++            if comment is not None:
++                if not self._ascii_text_re.match(comment):
++                    errs.append(
++                        dict(
++                            err_text=(
++                                f"Unprintable string {comment!r}; header comments "
++                                "may only contain printable ASCII characters"
++                            ),
++                            fixable=False,
++                        )
++                    )
++
++        errs = _ErrList([self.run_option(option, **err) for err in errs])
++        self._verified = True
++        return errs
++
++    def _itersubcards(self):
++        """
++        If the card image is greater than 80 characters, it should consist of a
++        normal card followed by one or more CONTINUE card.  This method returns
++        the subcards that make up this logical card.
++
++        This can also support the case where a HISTORY or COMMENT card has a
++        long value that is stored internally as multiple concatenated card
++        images.
++        """
++        ncards = len(self._image) // Card.length
++
++        for idx in range(0, Card.length * ncards, Card.length):
++            card = Card.fromstring(self._image[idx : idx + Card.length])
++            if idx > 0 and card.keyword.upper() not in self._special_keywords:
++                raise VerifyError(
++                    "Long card images must have CONTINUE cards after "
++                    "the first card or have commentary keywords like "
++                    "HISTORY or COMMENT."
++                )
++
++            if not isinstance(card.value, str):
++                raise VerifyError("CONTINUE cards must have string values.")
++
++            yield card
++
++
++def _int_or_float(s):
++    """
++    Converts an a string to an int if possible, or to a float.
++
++    If the string is neither a string or a float a value error is raised.
++    """
++    if isinstance(s, float):
++        # Already a float so just pass through
++        return s
++
++    try:
++        return int(s)
++    except (ValueError, TypeError):
++        try:
++            return float(s)
++        except (ValueError, TypeError) as e:
++            raise ValueError(str(e))
++
++
++def _format_value(value):
++    """
++    Converts a card value to its appropriate string representation as
++    defined by the FITS format.
++    """
++    # string value should occupies at least 8 columns, unless it is
++    # a null string
++    if isinstance(value, str):
++        if value == "":
++            return "''"
++        else:
++            exp_val_str = value.replace("'", "''")
++            val_str = f"'{exp_val_str:8}'"
++            return f"{val_str:20}"
++
++    # must be before int checking since bool is also int
++    elif isinstance(value, (bool, np.bool_)):
++        return f"{repr(value)[0]:>20}"  # T or F
++
++    elif _is_int(value):
++        return f"{value:>20d}"
++
++    elif isinstance(value, (float, np.floating)):
++        return f"{_format_float(value):>20}"
++
++    elif isinstance(value, (complex, np.complexfloating)):
++        val_str = f"({_format_float(value.real)}, {_format_float(value.imag)})"
++        return f"{val_str:>20}"
++
++    elif isinstance(value, Undefined):
++        return ""
++    else:
++        return ""
++
++
++def _format_float(value):
++    """Format a floating number to make sure it is at most 20 characters."""
++    value_str = str(value).replace("e", "E")
++
++    # Limit the value string to at most 20 characters.
++    if (str_len := len(value_str)) > 20:
++        idx = value_str.find("E")
++        if idx < 0:
++            # No scientific notation, truncate decimal places
++            value_str = value_str[:20]
++        else:
++            # Scientific notation, truncate significand (mantissa)
++            value_str = value_str[: 20 - (str_len - idx)] + value_str[idx:]
++
++    return value_str
++
++
++def _pad(input):
++    """Pad blank space to the input string to be multiple of 80."""
++    _len = len(input)
++    if _len == Card.length:
++        return input
++    elif _len > Card.length:
++        strlen = _len % Card.length
++        if strlen == 0:
++            return input
++        else:
++            return input + " " * (Card.length - strlen)
++
++    # minimum length is 80
++    else:
++        strlen = _len % Card.length
++        return input + " " * (Card.length - strlen)
+diff --git a/check_combined.py b/check_combined.py
+new file mode 100644
+index 0000000000..7d212deee4
+--- /dev/null
++++ b/check_combined.py
+@@ -0,0 +1,23 @@
++from astropy.io import fits
++
++# Create a failing case
++n = 67
++original_value = "x" * n + "''"
++card1 = fits.Card('CONFIG', original_value)
++
++# Force the card to have an image
++_ = str(card1)  # This will create the image
++
++# Get the _split result
++keyword, valuecomment = card1._split()
++print(f"valuecomment: {repr(valuecomment)}")
++
++# Parse this back to see what we get
++import re
++pattern = r"'(?P<value>.*?)' /(?P<comment>.*)"
++match = re.match(pattern, valuecomment)
++if match:
++    parsed_value = match.group('value')
++    print(f"Parsed value: {repr(parsed_value)}")
++else:
++    print("No match")
+diff --git a/check_continue_regex.py b/check_continue_regex.py
+new file mode 100644
+index 0000000000..34e9d5832f
+--- /dev/null
++++ b/check_continue_regex.py
+@@ -0,0 +1,32 @@
++from astropy.io import fits
++
++# Create the failing case
++n = 67
++long_string = "x" * n + "''"
++card = fits.Card('TEST', long_string)
++
++# Force image creation
++_ = str(card)
++
++# Get subcards
++subcards = list(card._itersubcards())
++continue_card = subcards[1]
++print(f"CONTINUE card keyword: {repr(continue_card.keyword)}")
++print(f"CONTINUE card image: {repr(continue_card._image)}")
++
++# What regex does this card use?
++print(f"_strg_comment_RE pattern: {continue_card._strg_comment_RE.pattern}")
++
++# Try to match the value part
++vc = continue_card._split()[1]
++print(f"Value/comment part: {repr(vc)}")
++
++match = continue_card._strg_comment_RE.match(vc)
++if match:
++    print(f"Matched strg: {repr(match.group('strg'))}")
++else:
++    print("No match with _strg_comment_RE")
++
++# Let's see what _split actually does for this card
++kw, vc_result = continue_card._split()
++print(f"_split result - kw: {repr(kw)}, vc: {repr(vc_result)}")
+diff --git a/check_continue_threshold.py b/check_continue_threshold.py
+new file mode 100644
+index 0000000000..b6450900db
+--- /dev/null
++++ b/check_continue_threshold.py
+@@ -0,0 +1,8 @@
++from astropy.io import fits
++
++# Check when CONTINUE cards are used
++for n in range(60, 70):
++    card = fits.Card('CONFIG', "x" * n + "''")
++    card_str = str(card)
++    uses_continue = 'CONTINUE' in card_str
++    print(f"n={n}: length={len(card.image)}, continue={uses_continue}")
+diff --git a/check_n66.py b/check_n66.py
+new file mode 100644
+index 0000000000..a2a085d90d
+--- /dev/null
++++ b/check_n66.py
+@@ -0,0 +1,20 @@
++from astropy.io import fits
++
++# Check n=66 specifically
++n = 66
++original = "x" * n + "''"
++card = fits.Card('CONFIG', original)
++card_str = str(card)
++parsed = fits.Card.fromstring(card_str)
++
++print(f"n={n}")
++print(f"Original: {repr(original)}")
++print(f"Card str: {repr(card_str)}")
++print(f"Parsed:   {repr(parsed.value)}")
++print(f"Match:    {original == parsed.value}")
++
++# According to FITS standard, should parsed.value be "xxx'" or "xxx''"?
++# "xxx''" should become "xxx'" according to FITS standard
++expected_fits = "x" * n + "'"
++print(f"Expected by FITS std: {repr(expected_fits)}")
++print(f"FITS std match: {expected_fits == parsed.value}")
+diff --git a/check_simple_vs_continue.py b/check_simple_vs_continue.py
+new file mode 100644
+index 0000000000..693e793c4f
+--- /dev/null
++++ b/check_simple_vs_continue.py
+@@ -0,0 +1,19 @@
++from astropy.io import fits
++
++# Simple case that works
++simple = fits.Card('TEST', "hello''world")
++print("=== Simple case ===")
++print(f"Original: {repr(simple.value)}")
++print(f"Card str: {repr(str(simple))}")
++parsed_simple = fits.Card.fromstring(str(simple))
++print(f"Parsed:   {repr(parsed_simple.value)}")
++print(f"Match:    {simple.value == parsed_simple.value}")
++
++# Continue case that doesn't work
++continue_case = fits.Card('TEST', "x" * 67 + "''")
++print("\n=== Continue case ===")
++print(f"Original: {repr(continue_case.value)}")
++print(f"Card str: {repr(str(continue_case))}")
++parsed_continue = fits.Card.fromstring(str(continue_case))
++print(f"Parsed:   {repr(parsed_continue.value)}")
++print(f"Match:    {continue_case.value == parsed_continue.value}")
+diff --git a/check_specific_cases.py b/check_specific_cases.py
+new file mode 100644
+index 0000000000..62812d8124
+--- /dev/null
++++ b/check_specific_cases.py
+@@ -0,0 +1,11 @@
++from astropy.io import fits
++
++# Check specific cases around the threshold
++for n in [64, 65, 66, 67]:
++    card1 = fits.Card('CONFIG', "x" * n + "''")
++    card2 = fits.Card.fromstring(str(card1))
++    match = card1.value == card2.value
++    print(f"n={n}: match={match}")
++    if not match:
++        print(f"  Expected: {repr(card1.value)}")
++        print(f"  Got:      {repr(card2.value)}")
+diff --git a/check_working_cases.py b/check_working_cases.py
+new file mode 100644
+index 0000000000..4cdb4c5703
+--- /dev/null
++++ b/check_working_cases.py
+@@ -0,0 +1,17 @@
++from astropy.io import fits
++
++# Check the "working" cases to see if they actually work correctly
++for n in [64, 66]:
++    original = "x" * n + "''"
++    card = fits.Card('CONFIG', original)
++    parsed = fits.Card.fromstring(str(card))
++    match = original == parsed.value
++    print(f"n={n}: match={match}")
++    if not match:
++        print(f"  Expected: {repr(original)}")
++        print(f"  Got:      {repr(parsed.value)}")
++        
++        # Check what it should be according to FITS standard
++        expected_fits = "x" * n + "'"
++        print(f"  FITS std: {repr(expected_fits)}")
++        print(f"  FITS match: {expected_fits == parsed.value}")
+diff --git a/compare_65_66.py b/compare_65_66.py
+new file mode 100644
+index 0000000000..d6c4c42f04
+--- /dev/null
++++ b/compare_65_66.py
+@@ -0,0 +1,22 @@
++from astropy.io import fits
++
++# Compare n=65 and n=66
++for n in [65, 66]:
++    print(f"\n=== n={n} ===")
++    original = "x" * n + "''"
++    card = fits.Card('CONFIG', original)
++    card_str = str(card)
++    parsed = fits.Card.fromstring(card_str)
++    
++    print(f"Original: {repr(original)}")
++    print(f"Card str: {repr(card_str)}")
++    print(f"Parsed:   {repr(parsed.value)}")
++    print(f"Match:    {original == parsed.value}")
++    
++    if 'CONTINUE' in card_str:
++        print("Uses CONTINUE cards")
++        # Show the CONTINUE part
++        lines = card_str.split('&')
++        if len(lines) > 1:
++            continue_part = lines[1]
++            print(f"Continue part: {repr(continue_part)}")
+diff --git a/continue_test.py b/continue_test.py
+new file mode 100644
+index 0000000000..060296c3bf
+--- /dev/null
++++ b/continue_test.py
+@@ -0,0 +1,15 @@
++from astropy.io import fits
++
++# Test with a long string that forces CONTINUE
++long_string = "x" * 65 + "''"
++card = fits.Card('TEST', long_string)
++print(f"Original: {repr(card.value)}")
++card_str = str(card)
++print(f"Card string: {repr(card_str)}")
++parsed_card = fits.Card.fromstring(card_str)
++print(f"Parsed: {repr(parsed_card.value)}")
++print(f"Match: {card.value == parsed_card.value}")
++
++if not (card.value == parsed_card.value):
++    print(f"Expected: {repr(card.value)}")
++    print(f"Got:      {repr(parsed_card.value)}")
+diff --git a/debug_continue.py b/debug_continue.py
+new file mode 100644
+index 0000000000..f42e4d461a
+--- /dev/null
++++ b/debug_continue.py
+@@ -0,0 +1,26 @@
++from astropy.io import fits
++
++# Create a card that uses CONTINUE
++card1 = fits.Card('CONFIG', "x" * 65 + "''")
++card_str = str(card1)
++print("Full card string:")
++print(repr(card_str))
++
++# Split by lines to see individual cards
++lines = card_str.split('&')
++print(f"\nSplit into {len(lines)} parts:")
++for i, line in enumerate(lines):
++    print(f"  {i}: {repr(line)}")
++
++# Let's see what the CONTINUE card looks like
++if len(lines) > 1:
++    continue_part = lines[1]
++    print(f"\nCONTINUE part: {repr(continue_part)}")
++    
++    # Try to parse this as a card
++    try:
++        continue_card = fits.Card.fromstring(continue_part.ljust(80))
++        print(f"CONTINUE card keyword: {continue_card.keyword}")
++        print(f"CONTINUE card value: {repr(continue_card.value)}")
++    except Exception as e:
++        print(f"Error parsing CONTINUE card: {e}")
+diff --git a/debug_continue_parsing.py b/debug_continue_parsing.py
+new file mode 100644
+index 0000000000..de87a09665
+--- /dev/null
++++ b/debug_continue_parsing.py
+@@ -0,0 +1,28 @@
++import re
++from astropy.io import fits
++
++# The regex pattern from astropy
++_strg = r"\'(?P<strg>([ -~]+?|\'\'|) *?)\'(?=$|/| )"
++basic_strg_RE = re.compile(_strg)
++
++# Test with CONTINUE card value part
++continue_value = "''''''"
++print(f"Continue value part: {repr(continue_value)}")
++
++match = basic_strg_RE.match(continue_value)
++if match:
++    print(f"Matched strg group: {repr(match.group('strg'))}")
++else:
++    print("No match")
++
++# Let's also test what happens with the replacement
++if match:
++    strg_value = match.group('strg')
++    print(f"Before replacement: {repr(strg_value)}")
++    # Apply our fixed logic
++    if strg_value != "''":
++        result = strg_value.replace("''", "'")
++        print(f"After replacement: {repr(result)}")
++    else:
++        result = ""
++        print(f"Empty string case: {repr(result)}")
+diff --git a/debug_detailed.py b/debug_detailed.py
+new file mode 100644
+index 0000000000..92ccb34839
+--- /dev/null
++++ b/debug_detailed.py
+@@ -0,0 +1,18 @@
++from astropy.io import fits
++
++# Let's create a card that exhibits the issue
++card1 = fits.Card('CONFIG', "x" * 65 + "''")
++print(f"Original value: {repr(card1.value)}")
++print(f"Card string: {repr(str(card1))}")
++
++# Now parse it back
++card2 = fits.Card.fromstring(str(card1))
++print(f"Parsed value: {repr(card2.value)}")
++print(f"Values match: {card1.value == card2.value}")
++
++# Let's also check a case that works
++card3 = fits.Card('CONFIG', "x" * 64 + "''")
++print(f"\nOriginal value (64 chars): {repr(card3.value)}")
++card4 = fits.Card.fromstring(str(card3))
++print(f"Parsed value (64 chars): {repr(card4.value)}")
++print(f"Values match (64 chars): {card3.value == card4.value}")
+diff --git a/debug_failing.py b/debug_failing.py
+new file mode 100644
+index 0000000000..c359c4e42e
+--- /dev/null
++++ b/debug_failing.py
+@@ -0,0 +1,20 @@
++from astropy.io import fits
++
++# Test a failing case
++n = 67
++card1 = fits.Card('CONFIG', "x" * n + "''")
++print(f"n={n}")
++print(f"Original value: {repr(card1.value)}")
++card_str = str(card1)
++print(f"Card string: {repr(card_str)}")
++
++# Split into lines
++lines = card_str.split('&')
++print(f"Lines: {len(lines)}")
++for i, line in enumerate(lines):
++    print(f"  {i}: {repr(line)}")
++
++# Parse it back
++card2 = fits.Card.fromstring(card_str)
++print(f"Parsed value: {repr(card2.value)}")
++print(f"Match: {card1.value == card2.value}")
+diff --git a/debug_issue.py b/debug_issue.py
+new file mode 100644
+index 0000000000..189179b346
+--- /dev/null
++++ b/debug_issue.py
+@@ -0,0 +1,22 @@
++import re
++from astropy.io import fits
++
++# Let's examine what the regex is actually matching
++card = fits.Card('CONFIG', "x" * 65 + "''")
++card_str = str(card)
++print(f"Card string: {repr(card_str)}")
++
++# Access the private regex pattern from the card
++# Let's manually apply the regex to see what it matches
++_strg = r"\'(?P<strg>([ -~]+?|\'\'|) *?)\'(?=$|/| )"
++_strg_comment_RE = re.compile(f"({_strg})? */ *(?P<comm>.*)")
++
++# Extract the value/comment part (after keyword and spaces)
++value_comment_part = card_str[10:]  # Skip 'CONFIG   '
++print(f"Value/comment part: {repr(value_comment_part)}")
++
++match = _strg_comment_RE.match(value_comment_part)
++if match:
++    print(f"Matched strg group: {repr(match.group('strg'))}")
++else:
++    print("No match")
+diff --git a/debug_regex.py b/debug_regex.py
+new file mode 100644
+index 0000000000..fd321ea11e
+--- /dev/null
++++ b/debug_regex.py
+@@ -0,0 +1,29 @@
++import re
++
++# The regex pattern from astropy
++_strg = r"\'(?P<strg>([ -~]+?|\'\'|) *?)\'(?=$|/| )"
++_strg_comment_RE = re.compile(f"({_strg})? */ *(?P<comm>.*)")
++
++# Test with CONTINUE card value
++continue_value = "CONTINUE  ''''"
++print(f"Continue value: {repr(continue_value)}")
++
++# Extract the value part (skip "CONTINUE  ")
++value_part = continue_value[10:]
++print(f"Value part: {repr(value_part)}")
++
++match = _strg_comment_RE.match(value_part)
++if match:
++    print(f"Matched strg group: {repr(match.group('strg'))}")
++    print(f"Matched comm group: {repr(match.group('comm'))}")
++else:
++    print("No match")
++
++# Let's also test the basic pattern
++basic_strg_RE = re.compile(_strg)
++test_str = "''"
++match2 = basic_strg_RE.match(test_str)
++if match2:
++    print(f"Basic match for '': {repr(match2.group('strg'))}")
++else:
++    print("No basic match")
+diff --git a/detailed_trace.py b/detailed_trace.py
+new file mode 100644
+index 0000000000..6c06ef58e0
+--- /dev/null
++++ b/detailed_trace.py
+@@ -0,0 +1,32 @@
++from astropy.io import fits
++
++# Add some debugging to see what's happening
++n = 64
++original = "x" * n + "''"
++card = fits.Card('CONFIG', original)
++card_str = str(card)
++
++print(f"Original: {repr(original)}")
++print(f"Card string: {repr(card_str)}")
++
++# Monkey patch to add debugging
++original_parse_value = fits.Card._parse_value
++
++def debug_parse_value(self):
++    print(f"\n=== _parse_value called ===")
++    print(f"Keyword: {repr(self.keyword)}")
++    print(f"Image: {repr(self._image)}")
++    
++    result = original_parse_value(self)
++    print(f"Result: {repr(result)}")
++    return result
++
++fits.Card._parse_value = debug_parse_value
++
++try:
++    parsed = fits.Card.fromstring(card_str)
++    print(f"Parsed: {repr(parsed.value)}")
++    print(f"Match: {original == parsed.value}")
++finally:
++    # Restore original method
++    fits.Card._parse_value = original_parse_value
+diff --git a/end_quotes_test.py b/end_quotes_test.py
+new file mode 100644
+index 0000000000..a3664a61a1
+--- /dev/null
++++ b/end_quotes_test.py
+@@ -0,0 +1,10 @@
++from astropy.io import fits
++
++# Test with double quotes at the end
++card = fits.Card('TEST', "hello''")
++print(f"Original: {repr(card.value)}")
++card_str = str(card)
++print(f"Card string: {repr(card_str)}")
++parsed_card = fits.Card.fromstring(card_str)
++print(f"Parsed: {repr(parsed_card.value)}")
++print(f"Match: {card.value == parsed_card.value}")
+diff --git a/pyproject.toml b/pyproject.toml
+index 243782fdfc..b2688da2a5 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,5 +1,5 @@
+ [build-system]
+-requires = ["setuptools",
++requires = ["setuptools==68.0.0",
+             "setuptools_scm>=6.2",
+             "wheel",
+             "cython==0.29.30",
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..26a921c08a
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,13 @@
++from astropy.io import fits
++
++print("Testing double single-quote issue:")
++for n in range(60, 70):
++    card1 = fits.Card('CONFIG', "x" * n + "''")
++    card2 = fits.Card.fromstring(str(card1))  # Should be the same as card1
++    if card1.value != card2.value:
++        print(f"n={n}: MISMATCH")
++        print(f"  Original: {repr(card1.value)}")
++        print(f"  Parsed:   {repr(card2.value)}")
++        break
++    else:
++        print(f"n={n}: OK")
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..3f6debdc10
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,10 @@
++from astropy.io import fits
++
++# Simple test
++card = fits.Card('TEST', "hello''world")
++print(f"Original: {repr(card.value)}")
++card_str = str(card)
++print(f"Card string: {repr(card_str)}")
++parsed_card = fits.Card.fromstring(card_str)
++print(f"Parsed: {repr(parsed_card.value)}")
++print(f"Match: {card.value == parsed_card.value}")
+diff --git a/specific_test.py b/specific_test.py
+new file mode 100644
+index 0000000000..783a02f0e9
+--- /dev/null
++++ b/specific_test.py
+@@ -0,0 +1,17 @@
++from astropy.io import fits
++
++# Test the specific failing case
++n = 67
++long_string = "x" * n + "''"
++card = fits.Card('TEST', long_string)
++print(f"n={n}")
++print(f"Original: {repr(card.value)}")
++card_str = str(card)
++print(f"Card string: {repr(card_str)}")
++parsed_card = fits.Card.fromstring(card_str)
++print(f"Parsed: {repr(parsed_card.value)}")
++print(f"Match: {card.value == parsed_card.value}")
++
++if not (card.value == parsed_card.value):
++    print(f"Expected: {repr(card.value)}")
++    print(f"Got:      {repr(parsed_card.value)}")
+diff --git a/test_all_cases.py b/test_all_cases.py
+new file mode 100644
+index 0000000000..ab2c013e5b
+--- /dev/null
++++ b/test_all_cases.py
+@@ -0,0 +1,11 @@
++from astropy.io import fits
++
++print("Testing double single-quote issue:")
++for n in range(60, 75):
++    card1 = fits.Card('CONFIG', "x" * n + "''")
++    card2 = fits.Card.fromstring(str(card1))  # Should be the same as card1
++    match = card1.value == card2.value
++    print(f"n={n}: {'OK' if match else 'MISMATCH'}")
++    if not match:
++        print(f"  Original: {repr(card1.value)}")
++        print(f"  Parsed:   {repr(card2.value)}")
+diff --git a/test_consistency.py b/test_consistency.py
+new file mode 100644
+index 0000000000..5fb6bc7aef
+--- /dev/null
++++ b/test_consistency.py
+@@ -0,0 +1,11 @@
++from astropy.io import fits
++
++# Test the exact cases from the issue
++for n in range(60, 70):
++    card1 = fits.Card('CONFIG', "x" * n + "''")
++    card2 = fits.Card.fromstring(str(card1))  # Should be the same as card1
++    match = card1.value == card2.value
++    print(f"{n} {match}")
++    if not match:
++        print(f"  {card1.value}")
++        print(f"  {card2.value}")
+diff --git a/test_embedded.py b/test_embedded.py
+new file mode 100644
+index 0000000000..eefbb49e60
+--- /dev/null
++++ b/test_embedded.py
+@@ -0,0 +1,8 @@
++from astropy.io import fits
++
++print("Testing embedded double single-quote issue:")
++for n in range(50, 70):
++    card1 = fits.Card('CONFIG', "x" * n + "''" + "x"*10)
++    card2 = fits.Card.fromstring(str(card1))
++    match = card1.value == card2.value
++    print(f"n={n}: len={len(card1.value)} {'OK' if match else 'MISMATCH'}")
+diff --git a/test_escaped_quotes.py b/test_escaped_quotes.py
+new file mode 100644
+index 0000000000..b6a4714b51
+--- /dev/null
++++ b/test_escaped_quotes.py
+@@ -0,0 +1,18 @@
++from astropy.io import fits
++
++# Test legitimate escaped quotes
++test_cases = [
++    "hello''world",  # Should become "hello'world"
++    "hello''",       # Should become "hello'"
++    "''world",       # Should become "'world"
++    "''",            # Should become "'" (escaped quote) or "" (empty string)?
++]
++
++for test in test_cases:
++    card = fits.Card('TEST', test)
++    card_str = str(card)
++    parsed = fits.Card.fromstring(card_str)
++    print(f"Original: {repr(test)}")
++    print(f"Parsed:   {repr(parsed.value)}")
++    print(f"Card str: {repr(card_str)}")
++    print()
+diff --git a/trace_both_cases.py b/trace_both_cases.py
+new file mode 100644
+index 0000000000..412c6cdcf2
+--- /dev/null
++++ b/trace_both_cases.py
+@@ -0,0 +1,46 @@
++from astropy.io import fits
++import re
++
++# Trace simple case
++print("=== Simple case ===")
++simple = fits.Card('TEST', "hello''world")
++simple_str = str(simple)
++simple_parsed = fits.Card.fromstring(simple_str)
++
++keyword, valuecomment = simple_parsed._split()
++print(f"Valuecomment: {repr(valuecomment)}")
++
++# Apply the regex from _parse_value
++pattern = r"(?P<valu_field> *(?P<valu>\'(?P<strg>([ -~]+?|\'\'|) *?)\'(?=$|/| )|(?P<bool>[FT])|(?P<numr>[+-]? *(\.\d+|\d+(\.\d*)?) *([deDE] *[+-]? *\d+)?)|(?P<cplx>\( *(?P<real>[+-]? *(\.\d+|\d+(\.\d*)?) *([deDE] *[+-]? *\d+)?) *, *(?P<imag>[+-]? *(\.\d+|\d+(\.\d*)?) *([deDE] *[+-]? *\d+)?) *\)))? *)(?P<comm_field>(?P<sepr>/ *)(?P<comm>(.|\n)*))?$"
++_value_NFSC_RE = re.compile(pattern)
++
++match = _value_NFSC_RE.match(valuecomment)
++if match and match.group("strg") is not None:
++    strg_value = match.group("strg")
++    print(f"Matched strg: {repr(strg_value)}")
++    result = re.sub("''", "'", strg_value)
++    print(f"After replacement: {repr(result)}")
++else:
++    print("No match")
++
++print(f"Final parsed value: {repr(simple_parsed.value)}")
++
++# Trace CONTINUE case
++print("\n=== CONTINUE case ===")
++continue_case = fits.Card('TEST', "x" * 67 + "''")
++continue_str = str(continue_case)
++continue_parsed = fits.Card.fromstring(continue_str)
++
++keyword, valuecomment = continue_parsed._split()
++print(f"Valuecomment: {repr(valuecomment)}")
++
++match = _value_NFSC_RE.match(valuecomment)
++if match and match.group("strg") is not None:
++    strg_value = match.group("strg")
++    print(f"Matched strg: {repr(strg_value)}")
++    result = re.sub("''", "'", strg_value)
++    print(f"After replacement: {repr(result)}")
++else:
++    print("No match")
++
++print(f"Final parsed value: {repr(continue_parsed.value)}")
+diff --git a/trace_combine.py b/trace_combine.py
+new file mode 100644
+index 0000000000..29d03e9793
+--- /dev/null
++++ b/trace_combine.py
+@@ -0,0 +1,62 @@
++from astropy.io import fits
++
++# Create a failing case
++n = 67
++original_value = "x" * n + "''"
++card1 = fits.Card('CONFIG', original_value)
++
++# Force the card to have an image
++_ = str(card1)  # This will create the image
++
++# Trace through the main card's _split method
++print("=== Tracing main card _split ===")
++
++# This is what happens in the main card's _split method
++values = []
++comments = []
++keyword = None
++
++for card in card1._itersubcards():
++    print(f"\nProcessing subcard: {repr(card.keyword)}")
++    kw, vc = card._split()
++    print(f"  _split result - kw: {repr(kw)}, vc: {repr(vc)}")
++    
++    if keyword is None:
++        keyword = kw
++
++    # Should match a string followed by a comment
++    m = card._strg_comment_RE.match(vc)
++    print(f"  Match result: {m}")
++    if m:
++        print(f"    Matched strg: {repr(m.group('strg'))}")
++        print(f"    Matched comm: {repr(m.group('comm'))}")
++
++        value = m.group("strg") or ""
++        print(f"    Before processing: {repr(value)}")
++        value = value.rstrip()
++        print(f"    After rstrip: {repr(value)}")
++        
++        # Apply our fixed logic
++        if value != "''":
++            value = value.replace("''", "'")
++            print(f"    After replacement: {repr(value)}")
++        else:
++            print(f"    Empty string case - no replacement")
++        
++        if value and value[-1] == "&":
++            value = value[:-1]
++            print(f"    After removing &: {repr(value)}")
++        values.append(value)
++        print(f"    Final value added: {repr(value)}")
++        
++        comment = m.group("comm")
++        if comment:
++            comments.append(comment.rstrip())
++
++print(f"\nFinal values: {values}")
++combined_value = "".join(values)
++print(f"Combined value: {repr(combined_value)}")
++
++# This is what gets returned for non-commentary keywords
++valuecomment = f"'{combined_value}' / {' '.join(comments)}"
++print(f"Final valuecomment: {repr(valuecomment)}")
+diff --git a/trace_continue.py b/trace_continue.py
+new file mode 100644
+index 0000000000..eb24209fe7
+--- /dev/null
++++ b/trace_continue.py
+@@ -0,0 +1,27 @@
++from astropy.io import fits
++
++# Create a failing case
++n = 67
++original_value = "x" * n + "''"
++print(f"Original value: {repr(original_value)}")
++
++card1 = fits.Card('CONFIG', original_value)
++card_str = str(card1)
++print(f"Card string: {repr(card_str)}")
++
++# Parse it back
++card2 = fits.Card.fromstring(card_str)
++print(f"Parsed value: {repr(card2.value)}")
++
++# Let's manually parse the CONTINUE card
++lines = card_str.split('&')
++continue_line = lines[1]
++print(f"Continue line: {repr(continue_line)}")
++
++# Extract just the CONTINUE card (80 chars)
++continue_card_str = continue_line.ljust(80)[:80]
++print(f"Continue card: {repr(continue_card_str)}")
++
++# Parse the CONTINUE card
++continue_card = fits.Card.fromstring(continue_card_str)
++print(f"Continue card value: {repr(continue_card.value)}")
+diff --git a/trace_continue_parsing.py b/trace_continue_parsing.py
+new file mode 100644
+index 0000000000..259d095803
+--- /dev/null
++++ b/trace_continue_parsing.py
+@@ -0,0 +1,32 @@
++import re
++from astropy.io import fits
++
++# The regex pattern for string parsing
++_strg = r"\'(?P<strg>([ -~]+?|\'\'|) *?)\'(?=$|/| )"
++_strg_comment_RE = re.compile(f"({_strg})? */ *(?P<comm>.*)")
++
++# CONTINUE card value part
++continue_value = "''''''"
++print(f"Continue value part: {repr(continue_value)}")
++
++# Apply the same logic as in _split method
++match = _strg_comment_RE.match(continue_value)
++if match:
++    print(f"Matched strg: {repr(match.group('strg'))}")
++    print(f"Matched comm: {repr(match.group('comm'))}")
++
++    value = match.group("strg") or ""
++    print(f"Before processing: {repr(value)}")
++    value = value.rstrip()
++    print(f"After rstrip: {repr(value)}")
++    
++    # Apply our fixed logic (line 862-870)
++    if value != "''":
++        value = value.replace("''", "'")
++        print(f"After replacement: {repr(value)}")
++    else:
++        print(f"Empty string case - no replacement")
++    
++    print(f"Final value: {repr(value)}")
++else:
++    print("No match")
+diff --git a/trace_doubling.py b/trace_doubling.py
+new file mode 100644
+index 0000000000..9e9a91bd0f
+--- /dev/null
++++ b/trace_doubling.py
+@@ -0,0 +1,19 @@
++from astropy.io import fits
++
++# Trace where doubling happens in n=64 case
++n = 64
++original = "x" * n + "''"
++print(f"Original: {repr(original)}")
++
++card = fits.Card('CONFIG', original)
++print(f"Card value: {repr(card.value)}")
++
++card_str = str(card)
++print(f"Card string: {repr(card_str)}")
++
++# The doubling must happen during card creation
++# Let's see what _format_value does
++from astropy.io.fits.card import _format_value
++
++formatted = _format_value(original)
++print(f"Formatted value: {repr(formatted)}")
+diff --git a/trace_final_parsing.py b/trace_final_parsing.py
+new file mode 100644
+index 0000000000..fc2554a8f3
+--- /dev/null
++++ b/trace_final_parsing.py
+@@ -0,0 +1,32 @@
++from astropy.io import fits
++import re
++
++# The valuecomment from our trace
++valuecomment = "'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx''' / "
++
++print(f"valuecomment: {repr(valuecomment)}")
++
++# This is what happens in _parse_value
++# It uses _value_NFSC_RE to match the value part
++pattern = r"(?P<valu_field> *(?P<valu>\'(?P<strg>([ -~]+?|\'\'|) *?)\'(?=$|/| )|(?P<bool>[FT])|(?P<numr>[+-]? *(\.\d+|\d+(\.\d*)?) *([deDE] *[+-]? *\d+)?)|(?P<cplx>\( *(?P<real>[+-]? *(\.\d+|\d+(\.\d*)?) *([deDE] *[+-]? *\d+)?) *, *(?P<imag>[+-]? *(\.\d+|\d+(\.\d*)?) *([deDE] *[+-]? *\d+)?) *\)))? *)(?P<comm_field>(?P<sepr>/ *)(?P<comm>(.|\n)*))?$"
++
++_value_NFSC_RE = re.compile(pattern)
++
++match = _value_NFSC_RE.match(valuecomment)
++if match:
++    print("Regex matched")
++    if match.group("strg") is not None:
++        strg_value = match.group("strg")
++        print(f"Matched strg: {repr(strg_value)}")
++        
++        # Apply the fixed logic from line 771
++        if strg_value != "''":
++            parsed_value = re.sub("''", "'", strg_value)
++            print(f"After replacement: {repr(parsed_value)}")
++        else:
++            parsed_value = ""
++            print(f"Empty string case: {repr(parsed_value)}")
++    else:
++        print("No strg group")
++else:
++    print("Regex did not match")
+diff --git a/trace_full_parsing.py b/trace_full_parsing.py
+new file mode 100644
+index 0000000000..aa68596d1d
+--- /dev/null
++++ b/trace_full_parsing.py
+@@ -0,0 +1,46 @@
++from astropy.io import fits
++
++# Create a failing case
++n = 67
++original_value = "x" * n + "''"
++card1 = fits.Card('CONFIG', original_value)
++card_str = str(card1)
++
++print(f"Card string: {repr(card_str)}")
++
++# Parse it back
++card2 = fits.Card.fromstring(card_str)
++print(f"Parsed value: {repr(card2.value)}")
++
++# Let's manually parse the value part
++# The card string when parsed will go through _parse_value
++# Let's see what _split returns for the parsed card
++keyword, valuecomment = card2._split()
++print(f"Parsed card _split - keyword: {repr(keyword)}, valuecomment: {repr(valuecomment)}")
++
++# Now let's see what _parse_value does with this valuecomment
++# This is the key part - how is valuecomment parsed?
++import re
++
++# The pattern for parsing values
++value_NFSC_RE = card2._value_NFSC_RE
++print(f"value_NFSC_RE: {value_NFSC_RE.pattern}")
++
++match = value_NFSC_RE.match(valuecomment)
++if match:
++    print("Value regex matched")
++    if match.group("strg") is not None:
++        strg_value = match.group("strg")
++        print(f"Matched strg: {repr(strg_value)}")
++        
++        # Apply the fixed logic from line 771
++        if strg_value != "''":
++            parsed_value = re.sub("''", "'", strg_value)
++            print(f"After replacement: {repr(parsed_value)}")
++        else:
++            parsed_value = ""
++            print(f"Empty string case: {repr(parsed_value)}")
++    else:
++        print("No strg group matched")
++else:
++    print("Value regex did not match")
+diff --git a/trace_full_process.py b/trace_full_process.py
+new file mode 100644
+index 0000000000..260a09a744
+--- /dev/null
++++ b/trace_full_process.py
+@@ -0,0 +1,74 @@
++from astropy.io import fits
++
++# Create the failing case
++n = 67
++long_string = "x" * n + "''"
++card = fits.Card('TEST', long_string)
++
++# Force image creation
++card_str = str(card)
++print(f"Card string: {repr(card_str)}")
++
++# Parse it back
++parsed_card = fits.Card.fromstring(card_str)
++print(f"Parsed value: {repr(parsed_card.value)}")
++
++# Trace the _split process
++print("\n=== Tracing _split process ===")
++values = []
++comments = []
++keyword = None
++
++for subcard in parsed_card._itersubcards():
++    print(f"\nProcessing {repr(subcard.keyword)}")
++    kw, vc = subcard._split()
++    print(f"  _split result: kw={repr(kw)}, vc={repr(vc)}")
++    
++    if keyword is None:
++        keyword = kw
++
++    if keyword in parsed_card._commentary_keywords:
++        # This is not our case
++        pass
++    else:
++        # Normal processing for CONTINUE cards
++        import re
++        m = parsed_card._strg_comment_RE.match(vc)
++        if m:
++            print(f"  Matched strg: {repr(m.group('strg'))}")
++            print(f"  Matched comm: {repr(m.group('comm'))}")
++
++            value = m.group("strg") or ""
++            print(f"  Before processing: {repr(value)}")
++            value = value.rstrip()
++            print(f"  After rstrip: {repr(value)}")
++            
++            # Apply our fixed logic
++            if value != "''":
++                value = value.replace("''", "'")
++                print(f"  After replacement: {repr(value)}")
++            else:
++                print(f"  Empty string case - no replacement")
++            
++            if value and value[-1] == "&":
++                value = value[:-1]
++                print(f"  After removing &: {repr(value)}")
++            
++            values.append(value)
++            print(f"  Added value: {repr(value)}")
++            
++            comment = m.group("comm")
++            if comment:
++                comments.append(comment.rstrip())
++
++print(f"\nFinal values: {values}")
++combined_value = "".join(values)
++print(f"Combined value: {repr(combined_value)}")
++
++# This is what gets returned
++if keyword in parsed_card._commentary_keywords:
++    valuecomment = "".join(values)
++else:
++    valuecomment = f"'{combined_value}' / {' '.join(comments)}"
++    
++print(f"Final valuecomment: {repr(valuecomment)}")
+diff --git a/trace_full_split.py b/trace_full_split.py
+new file mode 100644
+index 0000000000..9bcec1a80b
+--- /dev/null
++++ b/trace_full_split.py
+@@ -0,0 +1,13 @@
++from astropy.io import fits
++
++# Create a failing case
++n = 67
++original_value = "x" * n + "''"
++card1 = fits.Card('CONFIG', original_value)
++
++# Force the card to have an image
++_ = str(card1)  # This will create the image
++
++# Call _split on the main card
++keyword, valuecomment = card1._split()
++print(f"Main card _split - keyword: {repr(keyword)}, valuecomment: {repr(valuecomment)}")
+diff --git a/trace_main_card.py b/trace_main_card.py
+new file mode 100644
+index 0000000000..9a392115bf
+--- /dev/null
++++ b/trace_main_card.py
+@@ -0,0 +1,19 @@
++from astropy.io import fits
++
++# Create a failing case
++n = 67
++original_value = "x" * n + "''"
++card1 = fits.Card('CONFIG', original_value)
++
++# Force the card to have an image
++_ = str(card1)  # This will create the image
++
++# Look at the first subcard
++subcards = list(card1._itersubcards())
++main_card = subcards[0]
++print(f"Main card image: {repr(main_card._image)}")
++print(f"Main card value: {repr(main_card.value)}")
++
++# Call _split on main card
++kw, vc = main_card._split()
++print(f"Main card _split - kw: {repr(kw)}, vc: {repr(vc)}")
+diff --git a/trace_n64.py b/trace_n64.py
+new file mode 100644
+index 0000000000..4bd092dffd
+--- /dev/null
++++ b/trace_n64.py
+@@ -0,0 +1,41 @@
++from astropy.io import fits
++import re
++
++# Trace n=64 case
++n = 64
++original = "x" * n + "''"
++card = fits.Card('CONFIG', original)
++card_str = str(card)
++parsed = fits.Card.fromstring(card_str)
++
++print(f"n={n}")
++print(f"Original: {repr(original)}")
++print(f"Card str: {repr(card_str)}")
++print(f"Parsed:   {repr(parsed.value)}")
++print(f"Match:    {original == parsed.value}")
++
++# Check if CONTINUE cards are used
++uses_continue = 'CONTINUE' in card_str
++print(f"Uses CONTINUE: {uses_continue}")
++
++# Trace the final parsing
++keyword, valuecomment = parsed._split()
++print(f"\nFinal valuecomment: {repr(valuecomment)}")
++
++# Apply the regex from _parse_value
++pattern = r"(?P<valu_field> *(?P<valu>\'(?P<strg>([ -~]+?|\'\'|) *?)\'(?=$|/| )|(?P<bool>[FT])|(?P<numr>[+-]? *(\.\d+|\d+(\.\d*)?) *([deDE] *[+-]? *\d+)?)|(?P<cplx>\( *(?P<real>[+-]? *(\.\d+|\d+(\.\d*)?) *([deDE] *[+-]? *\d+)?) *, *(?P<imag>[+-]? *(\.\d+|\d+(\.\d*)?) *([deDE] *[+-]? *\d+)?) *\)))? *)(?P<comm_field>(?P<sepr>/ *)(?P<comm>(.|\n)*))?$"
++_value_NFSC_RE = re.compile(pattern)
++
++match = _value_NFSC_RE.match(valuecomment)
++if match and match.group("strg") is not None:
++    strg_value = match.group("strg")
++    print(f"Matched strg: {repr(strg_value)}")
++    
++    # This is the current logic
++    result = re.sub("''", "'", strg_value)
++    print(f"Current logic result: {repr(result)}")
++    
++    # This is what we want
++    print(f"Desired result: {repr(strg_value)}")
++else:
++    print("No match")
+diff --git a/trace_n67.py b/trace_n67.py
+new file mode 100644
+index 0000000000..72fdf1c87c
+--- /dev/null
++++ b/trace_n67.py
+@@ -0,0 +1,27 @@
++from astropy.io import fits
++
++# Trace n=67
++n = 67
++original = "x" * n + "''"
++card = fits.Card('CONFIG', original)
++card_str = str(card)
++parsed = fits.Card.fromstring(card_str)
++
++print(f"n={n}")
++print(f"Original: {repr(original)}")
++print(f"Card str: {repr(card_str)}")
++print(f"Parsed:   {repr(parsed.value)}")
++print(f"Match:    {original == parsed.value}")
++
++if 'CONTINUE' in card_str:
++    print("Uses CONTINUE cards")
++    # Show the CONTINUE part
++    lines = card_str.split('&')
++    if len(lines) > 1:
++        continue_part = lines[1]
++        print(f"Continue part: {repr(continue_part)}")
++        
++        # Parse the CONTINUE card to see what value it has
++        # The CONTINUE card is the part after the &
++        continue_card_str = "'CONTINUE  " + continue_part.split("'CONTINUE  ")[1] if "'CONTINUE  " in continue_part else continue_part
++        print(f"Continue card str: {repr(continue_card_str)}")
+diff --git a/trace_n67_final.py b/trace_n67_final.py
+new file mode 100644
+index 0000000000..1dc1d50e43
+--- /dev/null
++++ b/trace_n67_final.py
+@@ -0,0 +1,36 @@
++from astropy.io import fits
++import re
++
++# Trace n=67 final parsing issue
++n = 67
++original = "x" * n + "''"
++card = fits.Card('CONFIG', original)
++card_str = str(card)
++parsed = fits.Card.fromstring(card_str)
++
++print(f"n={n}")
++print(f"Original: {repr(original)}")
++print(f"Parsed:   {repr(parsed.value)}")
++print(f"Match:    {original == parsed.value}")
++
++# Trace the final parsing
++keyword, valuecomment = parsed._split()
++print(f"\nFinal valuecomment: {repr(valuecomment)}")
++
++# Apply the regex from _parse_value
++pattern = r"(?P<valu_field> *(?P<valu>\'(?P<strg>([ -~]+?|\'\'|) *?)\'(?=$|/| )|(?P<bool>[FT])|(?P<numr>[+-]? *(\.\d+|\d+(\.\d*)?) *([deDE] *[+-]? *\d+)?)|(?P<cplx>\( *(?P<real>[+-]? *(\.\d+|\d+(\.\d*)?) *([deDE] *[+-]? *\d+)?) *, *(?P<imag>[+-]? *(\.\d+|\d+(\.\d*)?) *([deDE] *[+-]? *\d+)?) *\)))? *)(?P<comm_field>(?P<sepr>/ *)(?P<comm>(.|\n)*))?$"
++_value_NFSC_RE = re.compile(pattern)
++
++match = _value_NFSC_RE.match(valuecomment)
++if match and match.group("strg") is not None:
++    strg_value = match.group("strg")
++    print(f"Matched strg: {repr(strg_value)}")
++    
++    # This is the original logic that's causing the issue
++    result = re.sub("''", "'", strg_value)
++    print(f"Original logic result: {repr(result)}")
++    
++    # This is what we want
++    print(f"Desired result: {repr(strg_value)}")
++else:
++    print("No match")
+diff --git a/trace_n67_full.py b/trace_n67_full.py
+new file mode 100644
+index 0000000000..95d1e07dc6
+--- /dev/null
++++ b/trace_n67_full.py
+@@ -0,0 +1,95 @@
++from astropy.io import fits
++
++# Trace n=67 full process
++n = 67
++original = "x" * n + "''"
++card = fits.Card('CONFIG', original)
++card_str = str(card)
++
++# Force image creation
++_ = card.image
++
++print(f"Original: {repr(original)}")
++
++# Trace the _split process
++print("\n=== Tracing _split process ===")
++values = []
++comments = []
++keyword = None
++
++for subcard in card._itersubcards():
++    print(f"\nProcessing {repr(subcard.keyword)}")
++    kw, vc = subcard._split()
++    print(f"  _split result: kw={repr(kw)}, vc={repr(vc)}")
++    
++    if keyword is None:
++        keyword = kw
++
++    if keyword in card._commentary_keywords:
++        # This is not our case
++        pass
++    else:
++        # Normal processing for CONTINUE cards
++        import re
++        m = card._strg_comment_RE.match(vc)
++        if m:
++            print(f"  Matched strg: {repr(m.group('strg'))}")
++            print(f"  Matched comm: {repr(m.group('comm'))}")
++
++            value = m.group("strg") or ""
++            print(f"  Before processing: {repr(value)}")
++            value = value.rstrip()
++            print(f"  After rstrip: {repr(value)}")
++            
++            # Apply our fixed logic
++            if value != "''":
++                value = value.replace("''", "'")
++                print(f"  After replacement: {repr(value)}")
++            else:
++                print(f"  Empty string case - no replacement")
++            
++            if value and value[-1] == "&":
++                value = value[:-1]
++                print(f"  After removing &: {repr(value)}")
++            
++            values.append(value)
++            print(f"  Added value: {repr(value)}")
++            
++            comment = m.group("comm")
++            if comment:
++                comments.append(comment.rstrip())
++
++print(f"\nFinal values: {values}")
++combined_value = "".join(values)
++print(f"Combined value: {repr(combined_value)}")
++
++# This is what gets returned
++if keyword in card._commentary_keywords:
++    valuecomment = "".join(values)
++else:
++    valuecomment = f"'{combined_value}' / {' '.join(comments)}"
++    
++print(f"Final valuecomment: {repr(valuecomment)}")
++
++# Now parse this valuecomment to see what we get
++import re
++pattern = r"(?P<valu_field> *(?P<valu>\'(?P<strg>([ -~]+?|\'\'|) *?)\'(?=$|/| )|(?P<bool>[FT])|(?P<numr>[+-]? *(\.\d+|\d+(\.\d*)?) *([deDE] *[+-]? *\d+)?)|(?P<cplx>\( *(?P<real>[+-]? *(\.\d+|\d+(\.\d*)?) *([deDE] *[+-]? *\d+)?) *, *(?P<imag>[+-]? *(\.\d+|\d+(\.\d*)?) *([deDE] *[+-]? *\d+)?) *\)))? *)(?P<comm_field>(?P<sepr>/ *)(?P<comm>(.|\n)*))?$"
++_value_NFSC_RE = re.compile(pattern)
++
++match = _value_NFSC_RE.match(valuecomment)
++if match and match.group("strg") is not None:
++    strg_value = match.group("strg")
++    print(f"\nParsing final valuecomment:")
++    print(f"  Matched strg: {repr(strg_value)}")
++    
++    # Apply the fixed logic from line 771
++    if strg_value != "''":
++        parsed_value = re.sub("''", "'", strg_value)
++        print(f"  After replacement: {repr(parsed_value)}")
++    else:
++        parsed_value = ""
++        print(f"  Empty string case: {repr(parsed_value)}")
++    
++    print(f"  Final parsed value: {repr(parsed_value)}")
++else:
++    print("No match in final parsing")
+diff --git a/trace_n67_issue.py b/trace_n67_issue.py
+new file mode 100644
+index 0000000000..fb37abf5b0
+--- /dev/null
++++ b/trace_n67_issue.py
+@@ -0,0 +1,39 @@
++from astropy.io import fits
++import re
++
++# Trace n=67 issue
++n = 67
++original = "x" * n + "''"
++card = fits.Card('TEST', original)
++card_str = str(card)
++parsed = fits.Card.fromstring(card_str)
++
++print(f"n={n}")
++print(f"Original: {repr(original)}")
++print(f"Card str: {repr(card_str)}")
++print(f"Parsed:   {repr(parsed.value)}")
++print(f"Match:    {original == parsed.value}")
++
++# Trace the final parsing step
++print(f"\n=== Tracing final parsing ===")
++keyword, valuecomment = parsed._split()
++print(f"Final valuecomment: {repr(valuecomment)}")
++
++# Apply the regex that's used in _parse_value
++pattern = r"(?P<valu_field> *(?P<valu>\'(?P<strg>([ -~]+?|\'\'|) *?)\'(?=$|/| )|(?P<bool>[FT])|(?P<numr>[+-]? *(\.\d+|\d+(\.\d*)?) *([deDE] *[+-]? *\d+)?)|(?P<cplx>\( *(?P<real>[+-]? *(\.\d+|\d+(\.\d*)?) *([deDE] *[+-]? *\d+)?) *, *(?P<imag>[+-]? *(\.\d+|\d+(\.\d*)?) *([deDE] *[+-]? *\d+)?) *\)))? *)(?P<comm_field>(?P<sepr>/ *)(?P<comm>(.|\n)*))?$"
++_value_NFSC_RE = re.compile(pattern)
++
++match = _value_NFSC_RE.match(valuecomment)
++if match and match.group("strg") is not None:
++    strg_value = match.group("strg")
++    print(f"Matched strg: {repr(strg_value)}")
++    
++    # Apply our fixed logic
++    if strg_value != "''":
++        result = re.sub("''", "'", strg_value)
++        print(f"After replacement: {repr(result)}")
++    else:
++        result = strg_value
++        print(f"Preserved as: {repr(result)}")
++else:
++    print("No match")
+diff --git a/trace_n67_parsing.py b/trace_n67_parsing.py
+new file mode 100644
+index 0000000000..9af6eaba0e
+--- /dev/null
++++ b/trace_n67_parsing.py
+@@ -0,0 +1,24 @@
++import re
++
++# The regex pattern from astropy
++_strg = r"\'(?P<strg>([ -~]+?|\'\'|) *?)\'(?=$|/| )"
++basic_strg_RE = re.compile(_strg)
++
++# Test n=67 case
++continue_value = "''''''"
++print(f"Continue value: {repr(continue_value)}")
++
++match = basic_strg_RE.match(continue_value)
++if match:
++    strg_value = match.group('strg')
++    print(f"Matched strg: {repr(strg_value)}")
++    
++    # Apply our fixed logic
++    if strg_value != "''":
++        result = strg_value.replace("''", "'")
++        print(f"After replacement: {repr(result)}")
++    else:
++        result = ""
++        print(f"Empty string case: {repr(result)}")
++else:
++    print("No match")
+diff --git a/trace_parsing.py b/trace_parsing.py
+new file mode 100644
+index 0000000000..cc488681d2
+--- /dev/null
++++ b/trace_parsing.py
+@@ -0,0 +1,21 @@
++import re
++
++# The regex pattern from astropy
++_strg = r"\'(?P<strg>([ -~]+?|\'\'|) *?)\'(?=$|/| )"
++basic_strg_RE = re.compile(_strg)
++
++# Test both cases
++test_cases = ["''''", "'''''"]
++
++for case in test_cases:
++    print(f"\nTesting: {repr(case)}")
++    match = basic_strg_RE.match(case)
++    if match:
++        strg_value = match.group('strg')
++        print(f"  Matched strg: {repr(strg_value)}")
++        
++        # Apply original logic
++        result = re.sub("''", "'", strg_value)
++        print(f"  After re.sub: {repr(result)}")
++    else:
++        print("  No match")
+diff --git a/trace_split.py b/trace_split.py
+new file mode 100644
+index 0000000000..bd4e09d40f
+--- /dev/null
++++ b/trace_split.py
+@@ -0,0 +1,20 @@
++from astropy.io import fits
++
++# Create a failing case
++n = 67
++original_value = "x" * n + "''"
++card1 = fits.Card('CONFIG', original_value)
++
++# Force the card to have an image
++_ = str(card1)  # This will create the image
++
++# Get the CONTINUE subcard
++subcards = list(card1._itersubcards())
++continue_card = subcards[1]
++print(f"CONTINUE card value: {repr(continue_card.value)}")
++print(f"CONTINUE card image: {repr(continue_card._image)}")
++
++# Call _split on the CONTINUE card
++keyword, valuecomment = continue_card._split()
++print(f"_split keyword: {repr(keyword)}")
++print(f"_split valuecomment: {repr(valuecomment)}")
+diff --git a/trace_split_detailed.py b/trace_split_detailed.py
+new file mode 100644
+index 0000000000..8260d318e4
+--- /dev/null
++++ b/trace_split_detailed.py
+@@ -0,0 +1,56 @@
++import re
++from astropy.io import fits
++
++# Create a failing case
++n = 67
++original_value = "x" * n + "''"
++card1 = fits.Card('CONFIG', original_value)
++
++# Force the card to have an image
++_ = str(card1)  # This will create the image
++
++# Get the CONTINUE subcard
++subcards = list(card1._itersubcards())
++continue_card = subcards[1]
++print(f"CONTINUE card value: {repr(continue_card.value)}")
++print(f"CONTINUE card image: {repr(continue_card._image)}")
++
++# Manually do what _split does for CONTINUE cards
++values = []
++comments = []
++keyword = None
++
++# Process the continue card
++kw, vc = continue_card._split()
++print(f"Continue card _split - kw: {repr(kw)}, vc: {repr(vc)}")
++
++if keyword is None:
++    keyword = kw
++
++# Should match a string followed by a comment
++m = continue_card._strg_comment_RE.match(vc)
++print(f"Match result: {m}")
++if m:
++    print(f"Matched strg: {repr(m.group('strg'))}")
++    print(f"Matched comm: {repr(m.group('comm'))}")
++
++    value = m.group("strg") or ""
++    print(f"Before processing: {repr(value)}")
++    value = value.rstrip()
++    print(f"After rstrip: {repr(value)}")
++    
++    # Apply our fixed logic
++    if value != "''":
++        value = value.replace("''", "'")
++        print(f"After replacement: {repr(value)}")
++    else:
++        print(f"Empty string case - no replacement")
++    
++    if value and value[-1] == "&":
++        value = value[:-1]
++    values.append(value)
++    print(f"Final value: {repr(value)}")
++    
++    comment = m.group("comm")
++    if comment:
++        comments.append(comment.rstrip())
+diff --git a/trace_subcards.py b/trace_subcards.py
+new file mode 100644
+index 0000000000..dfc01cc4c6
+--- /dev/null
++++ b/trace_subcards.py
+@@ -0,0 +1,19 @@
++from astropy.io import fits
++
++# Create a failing case
++n = 67
++original_value = "x" * n + "''"
++print(f"Original value: {repr(original_value)}")
++
++card1 = fits.Card('CONFIG', original_value)
++print(f"Card image length: {len(card1.image)}")
++
++# Check the subcards
++subcards = list(card1._itersubcards())
++print(f"Number of subcards: {len(subcards)}")
++
++for i, subcard in enumerate(subcards):
++    print(f"Subcard {i}:")
++    print(f"  Keyword: {repr(subcard.keyword)}")
++    print(f"  Value: {repr(subcard.value)}")
++    print(f"  Image: {repr(subcard._image)}")

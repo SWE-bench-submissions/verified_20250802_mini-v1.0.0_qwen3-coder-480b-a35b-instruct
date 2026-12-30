@@ -1,0 +1,495 @@
+diff --git a/better_debug.py b/better_debug.py
+new file mode 100644
+index 0000000000..d438aff6c0
+--- /dev/null
++++ b/better_debug.py
+@@ -0,0 +1,25 @@
++import re
++
++# Test different regex patterns
++patterns = [
++    r'(?:\S+(?::\S*)?@)?',  # Original (too permissive)
++    r'(?:[^:@/\s]+(?::[^@/\s]*)?@)?',  # Our current attempt
++]
++
++test_cases = [
++    "foo/bar@",  # Should be rejected (unencoded / in username part)
++    "user:p@ss@",  # Should be rejected (unencoded @ in password part)
++    "us:er:pass@",  # Should be valid (us=username, er:pass=password)
++    "user:pass@",  # Should be valid
++    "user@",  # Should be valid
++]
++
++for pattern in patterns:
++    print("Pattern: {}".format(pattern))
++    regex = re.compile(pattern)
++    for test in test_cases:
++        match = regex.search(test)
++        result = "MATCH" if match else "NO MATCH"
++        group = match.group() if match else ""
++        print("  {:<15} -> {} {}".format(test, result, group))
++    print()
+diff --git a/check_original_behavior.py b/check_original_behavior.py
+new file mode 100644
+index 0000000000..746d4e3149
+--- /dev/null
++++ b/check_original_behavior.py
+@@ -0,0 +1,36 @@
++# Let's temporarily revert our change to see original behavior
++with open('django/core/validators.py', 'r') as f:
++    content = f.read()
++
++# Temporarily revert to original regex
++content = content.replace(
++    "r'(?:[^:@/\\s]+(?::[^:@/\\s]*)?@)?'  # user:pass authentication",
++    "r'(?:\\S+(?::\\S*)?@)?'  # user:pass authentication"
++)
++
++with open('django/core/validators.py', 'w') as f:
++    f.write(content)
++
++# Test the URL
++from django.core.validators import URLValidator
++from django.core.exceptions import ValidationError
++
++validator = URLValidator()
++test_url = "http://-.~_!$&'()*+,;=:%40:80%2f::::::@example.com"
++
++try:
++    validator(test_url)
++    result = "VALID"
++except ValidationError:
++    result = "INVALID"
++
++print("Original behavior for {}: {}".format(test_url, result))
++
++# Restore our fix
++content = content.replace(
++    "r'(?:\\S+(?::\\S*)?@)?'  # user:pass authentication",
++    "r'(?:[^:@/\\s]+(?::[^:@/\\s]*)?@)?'  # user:pass authentication"
++)
++
++with open('django/core/validators.py', 'w') as f:
++    f.write(content)
+diff --git a/debug_new_regex.py b/debug_new_regex.py
+new file mode 100644
+index 0000000000..06c76ebf56
+--- /dev/null
++++ b/debug_new_regex.py
+@@ -0,0 +1,22 @@
++import re
++
++# Our new regex pattern for user:pass
++pattern = r'(?:[^:@/\s]+(?:[^@/\s]*)?@)?'
++
++# Test cases
++test_cases = [
++    "us:er:pass@",
++    "user:pass@",
++    "user@",
++    "user:p@ss@"
++]
++
++regex = re.compile(pattern)
++
++for test_string in test_cases:
++    match = regex.search(test_string)
++    print("Test string: {:<15} Match: {} {}".format(
++        test_string, 
++        match is not None,
++        "Group: '{}'".format(match.group()) if match else ""
++    ))
+diff --git a/debug_query_string.py b/debug_query_string.py
+new file mode 100644
+index 0000000000..3ff426670d
+--- /dev/null
++++ b/debug_query_string.py
+@@ -0,0 +1,11 @@
++from urllib.parse import urlsplit
++
++# Check how the URL is parsed
++url = "http://example.com?m=foo@example.com"
++scheme, netloc, path, query, fragment = urlsplit(url)
++print("URL: {}".format(url))
++print("Scheme: {}".format(scheme))
++print("Netloc: {}".format(netloc))
++print("Path: {}".format(path))
++print("Query: {}".format(query))
++print("Fragment: {}".format(fragment))
+diff --git a/debug_regex.py b/debug_regex.py
+new file mode 100644
+index 0000000000..6d5af5d19b
+--- /dev/null
++++ b/debug_regex.py
+@@ -0,0 +1,17 @@
++import re
++
++# Our current regex pattern for user:pass
++pattern = r'(?:[^:@/\s]+(?::[^@/\s]*)?@)?'
++
++# Test the problematic URL
++test_string = "http://us:er:pass@example.com"
++# Extract just the user:pass part for testing
++user_pass_part = "us:er:pass@"
++
++regex = re.compile(pattern)
++match = regex.search(user_pass_part)
++print("Pattern: {}".format(pattern))
++print("Test string: {}".format(user_pass_part))
++print("Match found: {}".format(match is not None))
++if match:
++    print("Matched group: '{}'".format(match.group()))
+diff --git a/debug_url_validator.py b/debug_url_validator.py
+new file mode 100644
+index 0000000000..49618759f1
+--- /dev/null
++++ b/debug_url_validator.py
+@@ -0,0 +1,28 @@
++from django.core.validators import URLValidator
++import re
++
++# Get the regex from the URLValidator
++validator = URLValidator()
++regex_pattern = validator.regex.pattern
++print("Regex pattern: {}".format(regex_pattern))
++
++# Test the specific URL
++test_url = "http://us:er:pass@example.com"
++print("Testing: {}".format(test_url))
++
++try:
++    validator(test_url)
++    print("Result: VALID")
++except Exception as e:
++    print("Result: INVALID")
++
++# Let's also test just the user:pass part with the regex directly
++user_pass_part = "us:er:pass@"
++print("User:pass part: {}".format(user_pass_part))
++
++# Extract the user:pass regex part and test it
++match = re.search(r'(?:[^:@/\s]+(?::[^@/\s]*)?@)', user_pass_part)
++if match:
++    print("Regex match: '{}'".format(match.group()))
++else:
++    print("Regex match: None")
+diff --git a/django/core/validators.py b/django/core/validators.py
+index 92394a7eae..6e6caeb575 100644
+--- a/django/core/validators.py
++++ b/django/core/validators.py
+@@ -94,7 +94,7 @@ class URLValidator(RegexValidator):
+ 
+     regex = _lazy_re_compile(
+         r'^(?:[a-z0-9\.\-\+]*)://'  # scheme is validated separately
+-        r'(?:\S+(?::\S*)?@)?'  # user:pass authentication
++        r'(?:[^:@/\s]+(?::[^:@/\s]*)?@)?'  # user:pass authentication
+         r'(?:' + ipv4_re + '|' + ipv6_re + '|' + host_re + ')'
+         r'(?::\d{2,5})?'  # port
+         r'(?:[/?#][^\s]*)?'  # resource path
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..89693e5eec
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,34 @@
++from django.core.validators import URLValidator
++from django.core.exceptions import ValidationError
++
++def test_url(url, should_be_valid, description):
++    validator = URLValidator()
++    try:
++        validator(url)
++        result = "valid"
++    except ValidationError as e:
++        result = "invalid"
++    
++    status = "PASS" if (result == "valid") == should_be_valid else "FAIL"
++    print("{}: {} is {} ({})".format(status, url, result, description))
++
++print("=== Testing RFC 1738 compliance ===")
++# Test cases from the PR description
++test_url("http://foo/bar@example.com", False, "unencoded / and @ in username (should be invalid)")
++
++print("\n=== Testing valid cases ===")
++test_url("http://example.com", True, "basic URL")
++test_url("http://user:pass@example.com", True, "normal user:pass")
++test_url("http://user:p%40ss@example.com", True, "%-encoded @ in password")
++test_url("http://user%3Apass@example.com", True, "%-encoded : in username")
++test_url("http://f%6f%6f:bar@example.com", True, "%-encoded characters")
++
++print("\n=== Testing invalid cases ===")
++test_url("http://user:p@ss@example.com", False, "unencoded @ in password")
++test_url("http://user:p/ss@example.com", False, "unencoded / in password")
++test_url("http://us:er:pass@example.com", False, "unencoded : in username")
++
++print("\n=== Testing existing valid test cases ===")
++# Some examples from the valid_urls.txt
++test_url("http://userid:password@example.com:8080", True, "from valid_urls.txt")
++test_url("http://-.~_!$&'()*+,;=:%40:80%2f::::::@example.com", True, "complex encoded URL from valid_urls.txt")
+diff --git a/fix_colon_issue.py b/fix_colon_issue.py
+new file mode 100644
+index 0000000000..dfd61dc515
+--- /dev/null
++++ b/fix_colon_issue.py
+@@ -0,0 +1,11 @@
++with open('django/core/validators.py', 'r') as f:
++    content = f.read()
++
++# Fix the regex to also reject unencoded ":" in username
++content = content.replace(
++    "r'(?:[^:@/\\s]+(?::[^@/\\s]*)?@)?'  # user:pass authentication",
++    "r'(?:[^:@/\\s]+(?::[^:@/\\s]*)?@)?'  # user:pass authentication"
++)
++
++with open('django/core/validators.py', 'w') as f:
++    f.write(content)
+diff --git a/fix_password_colon.py b/fix_password_colon.py
+new file mode 100644
+index 0000000000..35a1d186e6
+--- /dev/null
++++ b/fix_password_colon.py
+@@ -0,0 +1,11 @@
++with open('django/core/validators.py', 'r') as f:
++    content = f.read()
++
++# Allow ":" in password part but not in username part
++content = content.replace(
++    "r'(?:[^:@/\\s]+(?::[^:@/\\s]*)?@)?'  # user:pass authentication",
++    "r'(?:[^:@/\\s]+(?::[^@/\\s]*)?@)?'  # user:pass authentication"
++)
++
++with open('django/core/validators.py', 'w') as f:
++    f.write(content)
+diff --git a/fix_password_regex.py b/fix_password_regex.py
+new file mode 100644
+index 0000000000..91ae23c282
+--- /dev/null
++++ b/fix_password_regex.py
+@@ -0,0 +1,12 @@
++with open('django/core/validators.py', 'r') as f:
++    content = f.read()
++
++# Fix to properly reject unencoded : in password part
++# Password part cannot contain unencoded :, @, /, or whitespace
++content = content.replace(
++    "r'(?:[^:@/\\s]+(?::[^@/\\s]*)?@)?'  # user:pass authentication",
++    "r'(?:[^:@/\\s]+(?::[^:@/\\s]*)?@)?'  # user:pass authentication"
++)
++
++with open('django/core/validators.py', 'w') as f:
++    f.write(content)
+diff --git a/fix_regex.py b/fix_regex.py
+new file mode 100644
+index 0000000000..b6f27b450b
+--- /dev/null
++++ b/fix_regex.py
+@@ -0,0 +1,13 @@
++with open('django/core/validators.py', 'r') as f:
++    content = f.read()
++
++# Fix the regex to properly handle username:password structure
++# Username cannot contain :, @, /, or whitespace
++# Password (after first :) cannot contain @, /, or whitespace
++content = content.replace(
++    "r'(?:[^:@/\\s]+(?::[^@/\\s]*)?@)?'  # user:pass authentication",
++    "r'(?:[^:@/\\s]+(?:[^@/\\s]*)?@)?'  # user:pass authentication"
++)
++
++with open('django/core/validators.py', 'w') as f:
++    f.write(content)
+diff --git a/fix_regex_properly.py b/fix_regex_properly.py
+new file mode 100644
+index 0000000000..52f7e3b252
+--- /dev/null
++++ b/fix_regex_properly.py
+@@ -0,0 +1,14 @@
++with open('django/core/validators.py', 'r') as f:
++    content = f.read()
++
++# Fix the regex to properly validate user:pass structure
++# The structure is: [username][:password]@
++# Both username and password cannot contain unencoded @, /, or whitespace
++# Username also cannot contain unencoded :
++content = content.replace(
++    "r'(?:[^:@/\\s]+(?:[^@/\\s]*)?@)?'  # user:pass authentication",
++    "r'(?:[^:@/\\s]+(?::[^@/\\s]*)?@)?'  # user:pass authentication"
++)
++
++with open('django/core/validators.py', 'w') as f:
++    f.write(content)
+diff --git a/fix_validator.py b/fix_validator.py
+new file mode 100644
+index 0000000000..67c1b76c63
+--- /dev/null
++++ b/fix_validator.py
+@@ -0,0 +1,11 @@
++with open('django/core/validators.py', 'r') as f:
++    content = f.read()
++
++# Replace the problematic regex part
++content = content.replace(
++    "r'(?:\\S+(?::\\S*)?@)?'  # user:pass authentication",
++    "r'(?:[^:@/\\s]+(?::[^@/\\s]*)?@)?'  # user:pass authentication"
++)
++
++with open('django/core/validators.py', 'w') as f:
++    f.write(content)
+diff --git a/simple_debug.py b/simple_debug.py
+new file mode 100644
+index 0000000000..49b61b77d5
+--- /dev/null
++++ b/simple_debug.py
+@@ -0,0 +1,18 @@
++from django.core.validators import URLValidator
++from django.core.exceptions import ValidationError
++
++validator = URLValidator()
++
++test_cases = [
++    "http://us:er:pass@example.com",
++    "http://user:p@ss@example.com",
++    "http://foo/bar@example.com"
++]
++
++for url in test_cases:
++    try:
++        validator(url)
++        result = "VALID"
++    except ValidationError:
++        result = "INVALID"
++    print("{}: {}".format(result, url))
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..c2ea7a5c5e
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,25 @@
++from django.core.validators import URLValidator
++from django.core.exceptions import ValidationError
++
++# Test cases that should be invalid with our fix
++test_cases = [
++    ("http://foo/bar@example.com", False),  # unencoded / and @ in username
++    ("http://user:p@ss@example.com", False),  # unencoded @ in password
++    ("http://user:p/ss@example.com", False),  # unencoded / in password
++    ("http://user:p%40ss@example.com", True),  # %-encoded @ in password (should be valid)
++    ("http://f%6f%6f:bar@example.com", True),  # %-encoded characters (should be valid)
++    ("http://user%3Apass@example.com", True),  # %-encoded : in username (should be valid)
++    ("http://user:pass%2Fword@example.com", True),  # %-encoded / in password (should be valid)
++]
++
++validator = URLValidator()
++
++for url, should_be_valid in test_cases:
++    try:
++        validator(url)
++        result = "valid"
++    except ValidationError as e:
++        result = "invalid"
++    
++    status = "PASS" if (result == "valid") == should_be_valid else "FAIL"
++    print("{}: {} is {}".format(status, url, result))
+diff --git a/test_problematic_urls.py b/test_problematic_urls.py
+new file mode 100644
+index 0000000000..3c645cced5
+--- /dev/null
++++ b/test_problematic_urls.py
+@@ -0,0 +1,22 @@
++from django.core.validators import URLValidator
++from django.core.exceptions import ValidationError
++
++validator = URLValidator()
++
++# Test the exact examples from the PR description
++test_cases = [
++    ("http://foo/bar@example.com", False),  # Should be invalid
++    ("http://example.com?m=foo@example.com", False),  # Should be invalid (mentioned in PR)
++    ("http://example.com", True),  # Should be valid
++    ("http://user:pass@example.com", True),  # Should be valid
++]
++
++for url, should_be_valid in test_cases:
++    try:
++        validator(url)
++        result = "valid"
++    except ValidationError:
++        result = "invalid"
++    
++    status = "PASS" if (result == "valid") == should_be_valid else "FAIL"
++    print("{}: {} is {}".format(status, url, result))
+diff --git a/test_url_validator.py b/test_url_validator.py
+new file mode 100644
+index 0000000000..2a1f26db5b
+--- /dev/null
++++ b/test_url_validator.py
+@@ -0,0 +1,21 @@
++from django.core.validators import URLValidator
++from django.core.exceptions import ValidationError
++
++def test_url(url, should_be_valid):
++    validator = URLValidator()
++    try:
++        validator(url)
++        result = "valid"
++    except ValidationError:
++        result = "invalid"
++    
++    status = "PASS" if (result == "valid") == should_be_valid else "FAIL"
++    print("{}: {} is {}".format(status, url, result))
++
++# Test cases
++test_url("http://example.com", True)  # Should be valid
++test_url("http://foo/bar@example.com", False)  # Should be invalid (unencoded / and @ in username)
++test_url("http://user:pass@example.com", True)  # Should be valid
++test_url("http://user:p@ss@example.com", False)  # Should be invalid (unencoded @ in password)
++test_url("http://user:p%40ss@example.com", True)  # Should be valid (%-encoded @ in password)
++test_url("http://f%6f%6f:bar@example.com", True)  # Should be valid (%-encoded characters)
+diff --git a/validate_test_urls.py b/validate_test_urls.py
+new file mode 100644
+index 0000000000..d051fb8606
+--- /dev/null
++++ b/validate_test_urls.py
+@@ -0,0 +1,43 @@
++from django.core.validators import URLValidator
++from django.core.exceptions import ValidationError
++
++# Test some URLs from the valid_urls.txt file
++valid_urls = [
++    "http://www.djangoproject.com/",
++    "http://localhost/",
++    "http://example.com/",
++    "http://userid:password@example.com:8080",
++    "http://userid:password@example.com:8080/",
++    "http://userid@example.com",
++    "http://userid@example.com/",
++    "http://userid@example.com:8080",
++    "http://userid@example.com:8080/",
++    "http://userid:password@example.com",
++    "http://userid:password@example.com/",
++    "http://-.~_!$&'()*+,;=:%40:80%2f::::::@example.com"
++]
++
++# Test some URLs from the invalid_urls.txt file
++invalid_urls = [
++    "foo",
++    "http://",
++    "http://example"
++]
++
++validator = URLValidator()
++
++print("Testing valid URLs:")
++for url in valid_urls:
++    try:
++        validator(url)
++        print("PASS: {} is valid".format(url))
++    except ValidationError as e:
++        print("FAIL: {} is invalid, but should be valid".format(url))
++
++print("\nTesting invalid URLs:")
++for url in invalid_urls:
++    try:
++        validator(url)
++        print("FAIL: {} is valid, but should be invalid".format(url))
++    except ValidationError as e:
++        print("PASS: {} is invalid".format(url))

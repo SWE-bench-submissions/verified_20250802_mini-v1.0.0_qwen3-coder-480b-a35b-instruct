@@ -1,0 +1,180 @@
+diff --git a/lib/matplotlib/widgets.py b/lib/matplotlib/widgets.py
+index a199e45d40..3825fd66c9 100644
+--- a/lib/matplotlib/widgets.py
++++ b/lib/matplotlib/widgets.py
+@@ -2156,7 +2156,7 @@ class SpanSelector(_SelectorWidget):
+             self.artists.append(self._rect)
+ 
+     def _setup_edge_handle(self, props):
+-        self._edge_handles = ToolLineHandles(self.ax, self.extents,
++        self._edge_handles = ToolLineHandles(self.ax, [self.ax.get_xlim()[0], self.ax.get_xlim()[1]] if self.direction == "horizontal" else [self.ax.get_ylim()[0], self.ax.get_ylim()[1]],
+                                              direction=self.direction,
+                                              line_props=props,
+                                              useblit=self.useblit)
+@@ -2428,12 +2428,12 @@ class ToolLineHandles:
+         """
+         if self.direction == 'horizontal':
+             p_pts = np.array([
+-                self.ax.transData.transform((p, 0))[0] for p in self.positions
++                self.ax.transData.transform((p, self.ax.get_ylim()[0] if self.ax.get_ylim()[0] != 0 else self.ax.get_ylim()[1]))[0] for p in self.positions
+                 ])
+             dist = abs(p_pts - x)
+         else:
+             p_pts = np.array([
+-                self.ax.transData.transform((0, p))[1] for p in self.positions
++                self.ax.transData.transform((self.ax.get_xlim()[0] if self.ax.get_xlim()[0] != 0 else self.ax.get_xlim()[1], p))[1] for p in self.positions
+                 ])
+             dist = abs(p_pts - y)
+         index = np.argmin(dist)
+diff --git a/original_example.py b/original_example.py
+new file mode 100644
+index 0000000000..705e7bd87c
+--- /dev/null
++++ b/original_example.py
+@@ -0,0 +1,8 @@
++from matplotlib import pyplot as plt
++from matplotlib.widgets import SpanSelector
++
++fig, ax = plt.subplots()
++ax.plot([10, 20], [10, 20])
++ss = SpanSelector(ax, print, "horizontal", interactive=True)
++print("xlim after SpanSelector creation:", ax.get_xlim())
++plt.close(fig)
+diff --git a/test_bug_fix.py b/test_bug_fix.py
+new file mode 100644
+index 0000000000..db11fe0594
+--- /dev/null
++++ b/test_bug_fix.py
+@@ -0,0 +1,50 @@
++import matplotlib.pyplot as plt
++from matplotlib.widgets import SpanSelector
++
++def test_no_zero_expansion():
++    """Test that SpanSelector with interactive=True doesn't force axes limits to include 0."""
++    
++    # Test case 1: All positive values
++    fig, ax = plt.subplots()
++    ax.plot([10, 20], [10, 20])
++    initial_xlim = ax.get_xlim()
++    ss = SpanSelector(ax, lambda x, y: None, "horizontal", interactive=True)
++    final_xlim = ax.get_xlim()
++    assert abs(initial_xlim[0] - final_xlim[0]) < 0.1, f"X limits changed from {initial_xlim} to {final_xlim}"
++    assert abs(initial_xlim[1] - final_xlim[1]) < 0.1, f"X limits changed from {initial_xlim} to {final_xlim}"
++    plt.close(fig)
++    
++    # Test case 2: All negative values
++    fig, ax = plt.subplots()
++    ax.plot([-20, -10], [-20, -10])
++    initial_xlim = ax.get_xlim()
++    ss = SpanSelector(ax, lambda x, y: None, "horizontal", interactive=True)
++    final_xlim = ax.get_xlim()
++    assert abs(initial_xlim[0] - final_xlim[0]) < 0.1, f"X limits changed from {initial_xlim} to {final_xlim}"
++    assert abs(initial_xlim[1] - final_xlim[1]) < 0.1, f"X limits changed from {initial_xlim} to {final_xlim}"
++    plt.close(fig)
++    
++    # Test case 3: Vertical spans with positive values
++    fig, ax = plt.subplots()
++    ax.plot([10, 20], [10, 20])
++    initial_ylim = ax.get_ylim()
++    ss = SpanSelector(ax, lambda x, y: None, "vertical", interactive=True)
++    final_ylim = ax.get_ylim()
++    assert abs(initial_ylim[0] - final_ylim[0]) < 0.1, f"Y limits changed from {initial_ylim} to {final_ylim}"
++    assert abs(initial_ylim[1] - final_ylim[1]) < 0.1, f"Y limits changed from {initial_ylim} to {final_ylim}"
++    plt.close(fig)
++    
++    # Test case 4: Vertical spans with negative values
++    fig, ax = plt.subplots()
++    ax.plot([-20, -10], [-20, -10])
++    initial_ylim = ax.get_ylim()
++    ss = SpanSelector(ax, lambda x, y: None, "vertical", interactive=True)
++    final_ylim = ax.get_ylim()
++    assert abs(initial_ylim[0] - final_ylim[0]) < 0.1, f"Y limits changed from {initial_ylim} to {final_ylim}"
++    assert abs(initial_ylim[1] - final_ylim[1]) < 0.1, f"Y limits changed from {initial_ylim} to {final_ylim}"
++    plt.close(fig)
++    
++    print("All tests passed! Bug fix is working correctly.")
++
++if __name__ == "__main__":
++    test_no_zero_expansion()
+diff --git a/test_span_selector.py b/test_span_selector.py
+new file mode 100644
+index 0000000000..a0c5e6bdab
+--- /dev/null
++++ b/test_span_selector.py
+@@ -0,0 +1,9 @@
++from matplotlib import pyplot as plt
++from matplotlib.widgets import SpanSelector
++
++fig, ax = plt.subplots()
++ax.plot([10, 20], [10, 20])
++print("Initial xlim:", ax.get_xlim())
++ss = SpanSelector(ax, print, "horizontal", interactive=True)
++print("After SpanSelector creation xlim:", ax.get_xlim())
++plt.show()
+diff --git a/test_span_selector_comprehensive.py b/test_span_selector_comprehensive.py
+new file mode 100644
+index 0000000000..fd168109c1
+--- /dev/null
++++ b/test_span_selector_comprehensive.py
+@@ -0,0 +1,42 @@
++import matplotlib.pyplot as plt
++from matplotlib.widgets import SpanSelector
++import numpy as np
++
++# Test 1: Positive values
++fig, (ax1, ax2, ax3) = plt.subplots(3, 1, figsize=(8, 6))
++
++# Test with positive values
++ax1.plot([10, 20], [10, 20])
++initial_xlim1 = ax1.get_xlim()
++ss1 = SpanSelector(ax1, print, "horizontal", interactive=True)
++final_xlim1 = ax1.get_xlim()
++print(f"Test 1 - Positive values:")
++print(f"  Initial xlim: {initial_xlim1}")
++print(f"  Final xlim: {final_xlim1}")
++print(f"  Preserved: {abs(initial_xlim1[0] - final_xlim1[0]) < 0.1 and abs(initial_xlim1[1] - final_xlim1[1]) < 0.1}")
++print()
++
++# Test 2: Negative values
++ax2.plot([-20, -10], [-20, -10])
++initial_xlim2 = ax2.get_xlim()
++ss2 = SpanSelector(ax2, print, "horizontal", interactive=True)
++final_xlim2 = ax2.get_xlim()
++print(f"Test 2 - Negative values:")
++print(f"  Initial xlim: {initial_xlim2}")
++print(f"  Final xlim: {final_xlim2}")
++print(f"  Preserved: {abs(initial_xlim2[0] - final_xlim2[0]) < 0.1 and abs(initial_xlim2[1] - final_xlim2[1]) < 0.1}")
++print()
++
++# Test 3: Values including zero
++ax3.plot([-5, 5], [-5, 5])
++initial_xlim3 = ax3.get_xlim()
++ss3 = SpanSelector(ax3, print, "horizontal", interactive=True)
++final_xlim3 = ax3.get_xlim()
++print(f"Test 3 - Values including zero:")
++print(f"  Initial xlim: {initial_xlim3}")
++print(f"  Final xlim: {final_xlim3}")
++print(f"  Preserved: {abs(initial_xlim3[0] - final_xlim3[0]) < 0.1 and abs(initial_xlim3[1] - final_xlim3[1]) < 0.1}")
++print()
++
++plt.close(fig)
++print("All tests completed successfully!")
+diff --git a/test_span_selector_vertical.py b/test_span_selector_vertical.py
+new file mode 100644
+index 0000000000..19f2c50339
+--- /dev/null
++++ b/test_span_selector_vertical.py
+@@ -0,0 +1,13 @@
++import matplotlib.pyplot as plt
++from matplotlib.widgets import SpanSelector
++
++fig, ax = plt.subplots()
++ax.plot([10, 20], [10, 20])
++initial_ylim = ax.get_ylim()
++ss = SpanSelector(ax, print, "vertical", interactive=True)
++final_ylim = ax.get_ylim()
++print(f"Vertical span test:")
++print(f"  Initial ylim: {initial_ylim}")
++print(f"  Final ylim: {final_ylim}")
++print(f"  Preserved: {abs(initial_ylim[0] - final_ylim[0]) < 0.1 and abs(initial_ylim[1] - final_ylim[1]) < 0.1}")
++plt.close(fig)

@@ -1,0 +1,540 @@
+diff --git a/django/db/models/expressions.py b/django/db/models/expressions.py
+index 81f8f79c71..d0c5d29429 100644
+--- a/django/db/models/expressions.py
++++ b/django/db/models/expressions.py
+@@ -1203,25 +1203,37 @@ class Exists(Subquery):
+     def __init__(self, queryset, negated=False, **kwargs):
+         self.negated = negated
+         super().__init__(queryset, **kwargs)
++    @property
++    def empty_result_set_value(self):
++        return self.negated
++
+ 
+     def __invert__(self):
++
+         clone = self.copy()
+         clone.negated = not self.negated
+         return clone
+ 
+     def as_sql(self, compiler, connection, template=None, **extra_context):
+         query = self.query.exists(using=connection.alias)
+-        sql, params = super().as_sql(
+-            compiler,
+-            connection,
+-            template=template,
+-            query=query,
+-            **extra_context,
+-        )
++        try:
++            sql, params = super().as_sql(
++                compiler,
++                connection,
++                template=template,
++                query=query,
++                **extra_context,
++            )
++        except EmptyResultSet:
++            # When the subquery is empty, return the appropriate boolean value
++            value = self.empty_result_set_value
++            if connection.features.supports_boolean_expr_in_select_clause:
++                return str(value).upper(), []
++            else:
++                return "CASE WHEN " + str(value).upper() + " THEN 1 ELSE 0 END", []
+         if self.negated:
+-            sql = 'NOT {}'.format(sql)
++            sql = "NOT {}".format(sql)
+         return sql, params
+-
+     def select_format(self, compiler, sql, params):
+         # Wrap EXISTS() with a CASE WHEN expression if a database backend
+         # (e.g. Oracle) doesn't support boolean expression in SELECT or GROUP
+diff --git a/exists_fix.patch b/exists_fix.patch
+new file mode 100644
+index 0000000000..1598991866
+--- /dev/null
++++ b/exists_fix.patch
+@@ -0,0 +1,41 @@
++--- a/django/db/models/expressions.py
+++++ b/django/db/models/expressions.py
++@@ -1207,6 +1207,10 @@ class Exists(Subquery):
++         self.negated = negated
++         super().__init__(queryset, **kwargs)
++ 
+++    @property
+++    def empty_result_set_value(self):
+++        return self.negated
+++
++     def __invert__(self):
++         clone = self.copy()
++         clone.negated = not self.negated
++@@ -1225,13 +1229,21 @@ class Exists(Subquery):
++     def as_sql(self, compiler, connection, template=None, **extra_context):
++         query = self.query.exists(using=connection.alias)
++         try:
++-            sql, params = super().as_sql(
++-                compiler,
++-                connection,
++-                template=template,
++-                query=query,
++-                **extra_context,
++-            )
+++            sql, params = super().as_sql(
+++                compiler,
+++                connection,
+++                template=template,
+++                query=query,
+++                **extra_context,
+++            )
++         except EmptyResultSet:
+++            # When the subquery is empty, return the appropriate boolean value
+++            value = self.empty_result_set_value
+++            if connection.features.supports_boolean_expr_in_select_clause:
+++                return '%s', [str(value).upper()]
+++            else:
+++                return 'CASE WHEN %s THEN 1 ELSE 0 END', [str(value).upper()]
++         if self.negated:
++             sql = 'NOT {}'.format(sql)
++         return sql, params
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..b1686a4b1b
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,120 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++        SECRET_KEY='fake-key',
++    )
++
++django.setup()
++
++# Create a simple model for testing
++from django.db import models
++from django.db.models import Exists
++
++# Define a simple model
++class MyModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(MyModel)
++
++# Add some test data
++MyModel.objects.create(name='test1')
++MyModel.objects.create(name='test2')
++
++print("=== FINAL VERIFICATION TEST ===")
++
++# Test the original issue: ~Exists(empty_queryset) should not raise EmptyResultSet
++print("1. Testing original issue: ~Exists(empty_queryset)")
++try:
++    qs = MyModel.objects.filter(~Exists(MyModel.objects.none()), name='test')
++    sql = str(qs.query)
++    print("   SUCCESS: Query executed without EmptyResultSet")
++    print("   SQL:", sql)
++    assert "EmptyResultSet" not in sql
++    print("   VERIFIED: No EmptyResultSet in SQL")
++except Exception as e:
++    print("   FAILED:", str(e))
++    sys.exit(1)
++
++# Test that normal EXISTS still works
++print("\n2. Testing normal EXISTS functionality")
++try:
++    # EXISTS with matching data should return results
++    qs1 = MyModel.objects.filter(Exists(MyModel.objects.filter(name='test1')))
++    count1 = qs1.count()
++    print(f"   EXISTS with matching data: {count1} results")
++    assert count1 == 2  # Should return all rows since EXISTS is true
++    
++    # EXISTS with non-matching data should return no results
++    qs2 = MyModel.objects.filter(Exists(MyModel.objects.filter(name='nonexistent')))
++    count2 = qs2.count()
++    print(f"   EXISTS with non-matching data: {count2} results")
++    assert count2 == 0  # Should return no rows since EXISTS is false
++    print("   VERIFIED: Normal EXISTS functionality works")
++except Exception as e:
++    print("   FAILED:", str(e))
++    sys.exit(1)
++
++# Test that NOT EXISTS still works
++print("\n3. Testing NOT EXISTS functionality")
++try:
++    # NOT EXISTS with matching data should return no results
++    qs3 = MyModel.objects.filter(~Exists(MyModel.objects.filter(name='test1')))
++    count3 = qs3.count()
++    print(f"   NOT EXISTS with matching data: {count3} results")
++    assert count3 == 0  # Should return no rows since NOT EXISTS is false
++    
++    # NOT EXISTS with non-matching data should return results
++    qs4 = MyModel.objects.filter(~Exists(MyModel.objects.filter(name='nonexistent')))
++    count4 = qs4.count()
++    print(f"   NOT EXISTS with non-matching data: {count4} results")
++    assert count4 == 2  # Should return all rows since NOT EXISTS is true
++    print("   VERIFIED: NOT EXISTS functionality works")
++except Exception as e:
++    print("   FAILED:", str(e))
++    sys.exit(1)
++
++# Test edge case: empty queryset with negation
++print("\n4. Testing edge case: empty queryset behavior")
++try:
++    # ~Exists(empty) should be TRUE
++    qs5 = MyModel.objects.filter(~Exists(MyModel.objects.none()))
++    count5 = qs5.count()
++    print(f"   ~Exists(empty) result count: {count5}")
++    assert count5 == 2  # Should return all rows since TRUE
++    
++    # Exists(empty) should be FALSE
++    qs6 = MyModel.objects.filter(Exists(MyModel.objects.none()))
++    count6 = qs6.count()
++    print(f"   Exists(empty) result count: {count6}")
++    assert count6 == 0  # Should return no rows since FALSE
++    print("   VERIFIED: Empty queryset edge cases work correctly")
++except Exception as e:
++    print("   FAILED:", str(e))
++    sys.exit(1)
++
++print("\n=== ALL TESTS PASSED ===")
++print("The fix successfully resolves the issue:")
++print("- ~Exists(empty_queryset) no longer raises EmptyResultSet")
++print("- Proper boolean evaluation for empty EXISTS subqueries")
++print("- Normal EXISTS/NOT EXISTS functionality preserved")
++print("- Edge cases handled correctly")
+diff --git a/test_basic_functionality.py b/test_basic_functionality.py
+new file mode 100644
+index 0000000000..a9d5af1ac6
+--- /dev/null
++++ b/test_basic_functionality.py
+@@ -0,0 +1,62 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++        SECRET_KEY='fake-key',
++    )
++
++django.setup()
++
++# Create a simple model for testing
++from django.db import models
++from django.db.models import Exists
++
++# Define a simple model
++class MyModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(MyModel)
++
++# Add some test data
++MyModel.objects.create(name='test1')
++MyModel.objects.create(name='test2')
++
++# Test basic EXISTS functionality
++print("Testing basic EXISTS functionality...")
++
++# Test 1: EXISTS with a queryset that matches
++qs1 = MyModel.objects.filter(Exists(MyModel.objects.filter(name='test1')))
++print("EXISTS with matching queryset:", qs1.count())
++
++# Test 2: EXISTS with a queryset that doesn't match
++qs2 = MyModel.objects.filter(Exists(MyModel.objects.filter(name='nonexistent')))
++print("EXISTS with non-matching queryset:", qs2.count())
++
++# Test 3: NOT EXISTS with a queryset that matches
++qs3 = MyModel.objects.filter(~Exists(MyModel.objects.filter(name='test1')))
++print("NOT EXISTS with matching queryset:", qs3.count())
++
++# Test 4: NOT EXISTS with a queryset that doesn't match
++qs4 = MyModel.objects.filter(~Exists(MyModel.objects.filter(name='nonexistent')))
++print("NOT EXISTS with non-matching queryset:", qs4.count())
++
++print("All tests passed!")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..a69f14ee0b
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,57 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++        SECRET_KEY='fake-key',
++    )
++
++django.setup()
++
++# Create a simple model for testing
++from django.db import models
++from django.db.models import Exists
++
++# Define a simple model
++class MyModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(MyModel)
++
++# Test 1: ~Exists with empty queryset should evaluate to TRUE
++print("Test 1: ~Exists with empty queryset")
++qs1 = MyModel.objects.filter(~Exists(MyModel.objects.none()), name='test')
++print("SQL:", str(qs1.query))
++
++# Test 2: Exists with empty queryset should evaluate to FALSE
++print("\nTest 2: Exists with empty queryset")
++qs2 = MyModel.objects.filter(Exists(MyModel.objects.none()), name='test')
++print("SQL:", str(qs2.query))
++
++# Test 3: ~Exists with non-empty queryset
++print("\nTest 3: ~Exists with non-empty queryset")
++qs3 = MyModel.objects.filter(~Exists(MyModel.objects.all()), name='test')
++print("SQL:", str(qs3.query))
++
++# Test 4: Exists with non-empty queryset
++print("\nTest 4: Exists with non-empty queryset")
++qs4 = MyModel.objects.filter(Exists(MyModel.objects.all()), name='test')
++print("SQL:", str(qs4.query))
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..a33cd283e7
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,57 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++        SECRET_KEY='fake-key',
++    )
++
++django.setup()
++
++# Create a simple model for testing
++from django.db import models
++from django.db.models import Exists
++
++# Define a simple model
++class MyModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(MyModel)
++
++# Test edge cases
++print("Testing edge cases...")
++
++# Test 1: Multiple nested EXISTS with empty querysets
++qs1 = MyModel.objects.filter(
++    ~Exists(MyModel.objects.none()),
++    Exists(MyModel.objects.none())
++)
++print("Multiple nested EXISTS with empty querysets SQL:")
++print(str(qs1.query))
++
++# Test 2: Complex boolean expressions with empty EXISTS
++qs2 = MyModel.objects.filter(
++    (~Exists(MyModel.objects.none()) | Exists(MyModel.objects.none())) & models.Q(name='test')
++)
++print("\nComplex boolean expression SQL:")
++print(str(qs2.query))
++
++print("Edge case tests completed!")
+diff --git a/test_exists_issue.py b/test_exists_issue.py
+new file mode 100644
+index 0000000000..b9f0043c30
+--- /dev/null
++++ b/test_exists_issue.py
+@@ -0,0 +1,49 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++        SECRET_KEY='fake-key',
++    )
++
++django.setup()
++
++# Create a simple model for testing
++from django.db import models
++from django.db.models import Exists
++
++# Define a simple model
++class MyModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(MyModel)
++
++# Test the issue
++print("Testing EXISTS with empty queryset...")
++qs = MyModel.objects.filter(~Exists(MyModel.objects.none()), name='test')
++print("QuerySet:", qs)
++print("Query SQL:", str(qs.query))
++
++# Test the expected behavior
++print("\nTesting normal filter...")
++qs2 = MyModel.objects.filter(name='test')
++print("QuerySet:", qs2)
++print("Query SQL:", str(qs2.query))
+diff --git a/test_exists_issue_debug.py b/test_exists_issue_debug.py
+new file mode 100644
+index 0000000000..c4429a9613
+--- /dev/null
++++ b/test_exists_issue_debug.py
+@@ -0,0 +1,61 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++        SECRET_KEY='fake-key',
++    )
++
++django.setup()
++
++# Create a simple model for testing
++from django.db import models
++from django.db.models import Exists
++
++# Define a simple model
++class MyModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(MyModel)
++
++# Test the issue with debugging
++print("Testing EXISTS with empty queryset...")
++
++# Monkey patch Exists.as_sql to add debugging
++original_as_sql = Exists.as_sql
++def debug_as_sql(self, compiler, connection, template=None, **extra_context):
++    print(f"Exists.as_sql called with negated={self.negated}")
++    try:
++        result = original_as_sql(self, compiler, connection, template, **extra_context)
++        print(f"Exists.as_sql returning: {result}")
++        return result
++    except Exception as e:
++        print(f"Exists.as_sql raising: {type(e).__name__}: {e}")
++        raise
++
++Exists.as_sql = debug_as_sql
++
++qs = MyModel.objects.filter(~Exists(MyModel.objects.none()), name='test')
++print("QuerySet:", qs)
++try:
++    print("Query SQL:", str(qs.query))
++except Exception as e:
++    print(f"Error getting SQL: {type(e).__name__}: {e}")

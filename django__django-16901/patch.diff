@@ -1,0 +1,153 @@
+diff --git a/django/db/models/sql/where.py b/django/db/models/sql/where.py
+index aaab1730b7..4950ae4566 100644
+--- a/django/db/models/sql/where.py
++++ b/django/db/models/sql/where.py
+@@ -6,6 +6,7 @@ from functools import reduce
+ 
+ from django.core.exceptions import EmptyResultSet, FullResultSet
+ from django.db.models.expressions import Case, When
++from django.db.models.functions import Mod
+ from django.db.models.lookups import Exact
+ from django.utils import tree
+ from django.utils.functional import cached_property
+@@ -128,14 +129,15 @@ class WhereNode(tree.Node):
+         if self.connector == XOR and not connection.features.supports_logical_xor:
+             # Convert if the database doesn't support XOR:
+             #   a XOR b XOR c XOR ...
+-            # to:
+-            #   (a OR b OR c OR ...) AND (a + b + c + ...) == 1
++            # to: (odd parity - true when an odd number of operands are true)
++            #   (a OR b OR c OR ...) AND MOD((a + b + c + ...), 2) = 1
+             lhs = self.__class__(self.children, OR)
+             rhs_sum = reduce(
+                 operator.add,
+                 (Case(When(c, then=1), default=0) for c in self.children),
+             )
+-            rhs = Exact(1, rhs_sum)
++            rhs_mod = Mod(rhs_sum, 2)
++            rhs = Exact(1, rhs_mod)
+             return self.__class__([lhs, rhs], AND, self.negated).as_sql(
+                 compiler, connection
+             )
+diff --git a/test_xor_complex.py b/test_xor_complex.py
+new file mode 100644
+index 0000000000..57c7f463a3
+--- /dev/null
++++ b/test_xor_complex.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import Q
++
++# Minimal Django settings for testing
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Define a simple model for testing
++class TestModel(models.Model):
++    value = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Create test data
++TestModel.objects.create(value=1)
++TestModel.objects.create(value=2)
++TestModel.objects.create(value=3)
++TestModel.objects.create(value=4)
++
++# Test more complex XOR behavior
++print("Testing complex XOR behavior:")
++# Test with three conditions where two match the same record
++# Q(value=1) ^ Q(value=2) ^ Q(value=1) should be false (2 trues = even)
++result1 = TestModel.objects.filter(Q(value=1) ^ Q(value=2) ^ Q(value=1)).count()
++print("Q(value=1) ^ Q(value=2) ^ Q(value=1) count:", result1)
++
++# Test with five conditions where three match the same record
++# Q(value=1) ^ Q(value=2) ^ Q(value=1) ^ Q(value=3) ^ Q(value=1) should be true (3 trues = odd)
++result2 = TestModel.objects.filter(Q(value=1) ^ Q(value=2) ^ Q(value=1) ^ Q(value=3) ^ Q(value=1)).count()
++print("Q(value=1) ^ Q(value=2) ^ Q(value=1) ^ Q(value=3) ^ Q(value=1) count:", result2)
++
++# Expected:
++# First case: 0 (even number of trues for each record)
++# Second case: 2 (odd number of trues for records with value=2 and value=3)
+diff --git a/test_xor_fix.py b/test_xor_fix.py
+new file mode 100644
+index 0000000000..c5b80b0201
+--- /dev/null
++++ b/test_xor_fix.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import Q
++
++# Minimal Django settings for testing
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Define a simple model for testing
++class TestModel(models.Model):
++    value = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Create test data
++TestModel.objects.create(value=1)
++TestModel.objects.create(value=2)
++TestModel.objects.create(value=3)
++
++# Test XOR behavior
++print("Testing XOR behavior:")
++print("Q(value=1) count:", TestModel.objects.filter(Q(value=1)).count())
++print("Q(value=1) ^ Q(value=1) count:", TestModel.objects.filter(Q(value=1) ^ Q(value=1)).count())
++print("Q(value=1) ^ Q(value=1) ^ Q(value=1) count:", TestModel.objects.filter(Q(value=1) ^ Q(value=1) ^ Q(value=1)).count())
++print("Q(value=1) ^ Q(value=1) ^ Q(value=1) ^ Q(value=1) count:", TestModel.objects.filter(Q(value=1) ^ Q(value=1) ^ Q(value=1) ^ Q(value=1)).count())
++print("Q(value=1) ^ Q(value=2) count:", TestModel.objects.filter(Q(value=1) ^ Q(value=2)).count())
++print("Q(value=1) ^ Q(value=2) ^ Q(value=3) count:", TestModel.objects.filter(Q(value=1) ^ Q(value=2) ^ Q(value=3)).count())
++
++# Expected results:
++# Q(value=1) count: 1
++# Q(value=1) ^ Q(value=1) count: 0  (even number of trues)
++# Q(value=1) ^ Q(value=1) ^ Q(value=1) count: 1  (odd number of trues)
++# Q(value=1) ^ Q(value=1) ^ Q(value=1) ^ Q(value=1) count: 0  (even number of trues)
++# Q(value=1) ^ Q(value=2) count: 2  (exactly one true for each record)
++# Q(value=1) ^ Q(value=2) ^ Q(value=3) count: 3  (exactly one true for each record)

@@ -1,0 +1,442 @@
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index caa03665ea..1c919bd3a1 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -21,7 +21,7 @@ from django.utils.dateparse import (
+     parse_date, parse_datetime, parse_duration, parse_time,
+ )
+ from django.utils.duration import duration_microseconds, duration_string
+-from django.utils.functional import Promise, cached_property
++from django.utils.functional import Promise, cached_property, LazyObject, empty
+ from django.utils.ipv6 import clean_ipv6_address
+ from django.utils.itercompat import is_iterable
+ from django.utils.text import capfirst
+@@ -1676,8 +1676,17 @@ class FloatField(Field):
+         'invalid': _('“%(value)s” value must be a float.'),
+     }
+     description = _("Floating point number")
+-
+     def get_prep_value(self, value):
++        if isinstance(value, LazyObject):
++            if value._wrapped is empty:
++                value._setup()
++            value = value._wrapped
++        value = super().get_prep_value(value)
++    def get_prep_value(self, value):
++        if isinstance(value, LazyObject):
++            if value._wrapped is empty:
++                value._setup()
++            value = value._wrapped
+         value = super().get_prep_value(value)
+         if value is None:
+             return None
+@@ -1685,7 +1694,7 @@ class FloatField(Field):
+             return float(value)
+         except (TypeError, ValueError) as e:
+             raise e.__class__(
+-                "Field '%s' expected a number but got %r." % (self.name, value),
++                "Field \%s expected a number but got %r." % (self.name, value),
+             ) from e
+ 
+     def get_internal_type(self):
+@@ -1765,6 +1774,10 @@ class IntegerField(Field):
+         return validators_
+ 
+     def get_prep_value(self, value):
++        if isinstance(value, LazyObject):
++            if value._wrapped is empty:
++                value._setup()
++            value = value._wrapped
+         value = super().get_prep_value(value)
+         if value is None:
+             return None
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..ee66fa19ca
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.utils.functional import SimpleLazyObject
++
++# Test all the field types we've fixed
++def test_all_field_fixes():
++    success = True
++    
++    try:
++        # Test IntegerField
++        from django.db.models.fields import IntegerField
++        int_field = IntegerField()
++        lazy_int = SimpleLazyObject(lambda: 42)
++        result = int_field.get_prep_value(lazy_int)
++        assert result == 42
++        print("SUCCESS: IntegerField.get_prep_value handles SimpleLazyObject")
++    except Exception as e:
++        print(f"FAILURE: IntegerField test failed: {e}")
++        success = False
++    
++    try:
++        # Test FloatField
++        from django.db.models.fields import FloatField
++        float_field = FloatField()
++        lazy_float = SimpleLazyObject(lambda: 3.14)
++        result = float_field.get_prep_value(lazy_float)
++        assert result == 3.14
++        print("SUCCESS: FloatField.get_prep_value handles SimpleLazyObject")
++    except Exception as e:
++        print(f"FAILURE: FloatField test failed: {e}")
++        success = False
++        
++    try:
++        # Test AutoField (inherits from IntegerField)
++        from django.db.models.fields import AutoField
++        auto_field = AutoField()
++        lazy_int = SimpleLazyObject(lambda: 123)
++        result = auto_field.get_prep_value(lazy_int)
++        assert result == 123
++        print("SUCCESS: AutoField.get_prep_value handles SimpleLazyObject")
++    except Exception as e:
++        print(f"FAILURE: AutoField test failed: {e}")
++        success = False
++        
++    try:
++        # Test PositiveIntegerField (inherits from IntegerField)
++        from django.db.models.fields import PositiveIntegerField
++        pos_field = PositiveIntegerField()
++        lazy_int = SimpleLazyObject(lambda: 456)
++        result = pos_field.get_prep_value(lazy_int)
++        assert result == 456
++        print("SUCCESS: PositiveIntegerField.get_prep_value handles SimpleLazyObject")
++    except Exception as e:
++        print(f"FAILURE: PositiveIntegerField test failed: {e}")
++        success = False
++        
++    return success
++
++if __name__ == "__main__":
++    success = test_all_field_fixes()
++    print("All tests passed!" if success else "Some tests failed!")
++    sys.exit(0 if success else 1)
+diff --git a/test_field_prep_value.py b/test_field_prep_value.py
+new file mode 100644
+index 0000000000..9c40f7c57f
+--- /dev/null
++++ b/test_field_prep_value.py
+@@ -0,0 +1,73 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.contrib.auth.models import User
++from django.db import models
++from django.utils.functional import SimpleLazyObject
++
++# Test that our fix works for field prep_value methods
++def test_field_prep_value_with_lazyobject():
++    try:
++        # Test IntegerField
++        from django.db.models.fields import IntegerField
++        int_field = IntegerField()
++        
++        # Create a SimpleLazyObject that wraps an integer
++        lazy_int = SimpleLazyObject(lambda: 42)
++        
++        # This should work now with our fix
++        result = int_field.get_prep_value(lazy_int)
++        if result == 42:
++            print("SUCCESS: IntegerField.get_prep_value handles SimpleLazyObject correctly")
++        else:
++            print(f"FAILURE: IntegerField.get_prep_value returned {result}, expected 42")
++            return False
++            
++        # Test FloatField
++        from django.db.models.fields import FloatField
++        float_field = FloatField()
++        
++        # Create a SimpleLazyObject that wraps a float
++        lazy_float = SimpleLazyObject(lambda: 3.14)
++        
++        # This should work now with our fix
++        result = float_field.get_prep_value(lazy_float)
++        if result == 3.14:
++            print("SUCCESS: FloatField.get_prep_value handles SimpleLazyObject correctly")
++        else:
++            print(f"FAILURE: FloatField.get_prep_value returned {result}, expected 3.14")
++            return False
++            
++        return True
++    except Exception as e:
++        print(f"FAILURE: Exception raised: {e}")
++        import traceback
++        traceback.print_exc()
++        return False
++
++if __name__ == "__main__":
++    success = test_field_prep_value_with_lazyobject()
++    sys.exit(0 if success else 1)
+diff --git a/test_lazyobject_fix.py b/test_lazyobject_fix.py
+new file mode 100644
+index 0000000000..de9ec03acc
+--- /dev/null
++++ b/test_lazyobject_fix.py
+@@ -0,0 +1,113 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.contrib.auth.models import User
++from django.db import models
++from django.db.models import OuterRef, Subquery
++from django.test import TestCase
++from django.utils.functional import SimpleLazyObject
++
++# Define models
++class A(models.Model):
++    class Meta:
++        app_label = 'test'
++
++class B(models.Model):
++    a = models.ForeignKey(A, on_delete=models.CASCADE)
++    class Meta:
++        app_label = 'test'
++
++class C(models.Model):
++    owner = models.ForeignKey(User, on_delete=models.CASCADE)
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++
++# Create all tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(User)
++    schema_editor.create_model(A)
++    schema_editor.create_model(B)
++    schema_editor.create_model(C)
++
++# Test case
++def test_lazyobject_with_integer_field():
++    try:
++        # Create test data
++        user = User.objects.create_user("testuser")
++        
++        # Test direct integer field usage with SimpleLazyObject
++        from django.db.models import IntegerField
++        
++        # Create a SimpleLazyObject that wraps an integer
++        lazy_int = SimpleLazyObject(lambda: user.id)
++        
++        # Create an IntegerField instance and test get_prep_value
++        field = IntegerField()
++        result = field.get_prep_value(lazy_int)
++        
++        if result == user.id:
++            print("SUCCESS: IntegerField.get_prep_value correctly handles SimpleLazyObject")
++            return True
++        else:
++            print(f"FAILURE: Expected {user.id}, got {result}")
++            return False
++    except Exception as e:
++        print(f"FAILURE: Exception raised: {e}")
++        import traceback
++        traceback.print_exc()
++        return False
++
++def test_lazyobject_with_float_field():
++    try:
++        # Test direct float field usage with SimpleLazyObject
++        from django.db.models import FloatField
++        
++        # Create a SimpleLazyObject that wraps a float
++        lazy_float = SimpleLazyObject(lambda: 3.14)
++        
++        # Create a FloatField instance and test get_prep_value
++        field = FloatField()
++        result = field.get_prep_value(lazy_float)
++        
++        if result == 3.14:
++            print("SUCCESS: FloatField.get_prep_value correctly handles SimpleLazyObject")
++            return True
++        else:
++            print(f"FAILURE: Expected 3.14, got {result}")
++            return False
++    except Exception as e:
++        print(f"FAILURE: Exception raised: {e}")
++        import traceback
++        traceback.print_exc()
++        return False
++
++if __name__ == "__main__":
++    success1 = test_lazyobject_with_integer_field()
++    success2 = test_lazyobject_with_float_field()
++    sys.exit(0 if success1 and success2 else 1)
+diff --git a/test_subquery_lazyobject.py b/test_subquery_lazyobject.py
+new file mode 100644
+index 0000000000..c3fd4ea0f5
+--- /dev/null
++++ b/test_subquery_lazyobject.py
+@@ -0,0 +1,94 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.contrib.auth.models import User
++from django.db import models
++from django.db.models import OuterRef, Subquery
++from django.test import TestCase
++from django.utils.functional import SimpleLazyObject
++
++# Define models
++class A(models.Model):
++    class Meta:
++        app_label = 'test'
++
++class B(models.Model):
++    a = models.ForeignKey(A, on_delete=models.CASCADE)
++    class Meta:
++        app_label = 'test'
++
++class C(models.Model):
++    owner = models.ForeignKey(User, on_delete=models.CASCADE)
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++
++# Create all tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(User)
++    schema_editor.create_model(A)
++    schema_editor.create_model(B)
++    schema_editor.create_model(C)
++
++# Test case that matches the bug report more closely
++def test_original_bug_scenario():
++    try:
++        # Create test data
++        user = User.objects.create_user("testuser")
++        
++        a_instance = A.objects.create()
++        b_instance = B.objects.create(a=a_instance)
++        c_instance = C.objects.create(owner=user)
++        
++        # Create the subquery as in the bug report
++        owner_user = (
++            B.objects.filter(a=OuterRef("pk"))
++            .annotate(owner_user=Subquery(C.objects.values("owner")))
++            .values("owner_user")
++        )
++        
++        # Create SimpleLazyObject as in the bug report
++        lazy_user = SimpleLazyObject(lambda: user)
++        
++        # This was the line that caused the TypeError in the bug report
++        # We're testing that it now works correctly
++        result = A.objects.annotate(owner_user=Subquery(owner_user)).filter(
++            owner_user=lazy_user
++        )
++        
++        print("SUCCESS: Original bug scenario now works correctly")
++        return True
++    except Exception as e:
++        print(f"FAILURE: Exception raised: {e}")
++        import traceback
++        traceback.print_exc()
++        return False
++
++if __name__ == "__main__":
++    success = test_original_bug_scenario()
++    sys.exit(0 if success else 1)

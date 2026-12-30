@@ -1,0 +1,173 @@
+diff --git a/requests/sessions.py b/requests/sessions.py
+index cc72f65d..c2f36ac0 100644
+--- a/requests/sessions.py
++++ b/requests/sessions.py
+@@ -254,7 +254,7 @@ class Session(SessionRedirectMixin):
+ 
+         p = PreparedRequest()
+         p.prepare(
+-            method=request.method.upper(),
++            str(request.method.upper()),
+             url=request.url,
+             files=request.files,
+             data=request.data,
+@@ -311,7 +311,7 @@ class Session(SessionRedirectMixin):
+         """
+         # Create the Request.
+         req = Request(
+-            method = method.upper(),
++            method = str(method.upper()),
+             url = url,
+             headers = headers,
+             files = files,
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 00000000..22b30409
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,28 @@
++#!/usr/bin/env python
++# -*- coding: utf-8 -*-
++import sys
++sys.path.insert(0, '.')
++
++import requests
++
++# Test various method names
++test_methods = [
++    'GET',
++    u'GET',
++    'POST',
++    u'POST',
++    'PUT',
++    u'PUT',
++    'DELETE',
++    u'DELETE',
++]
++
++print("Testing various method name types...")
++for method in test_methods:
++    try:
++        response = requests.request(method=method, url=u'http://httpbin.org/get')
++        print("Method {}: SUCCESS".format(repr(method)))
++    except Exception as e:
++        print("Method {}: FAILED - {}".format(repr(method), e))
++
++print("All tests completed.")
+diff --git a/test_unicode_fix.py b/test_unicode_fix.py
+new file mode 100644
+index 00000000..7a208242
+--- /dev/null
++++ b/test_unicode_fix.py
+@@ -0,0 +1,63 @@
++#!/usr/bin/env python
++# -*- coding: utf-8 -*-
++import sys
++import os
++
++# Add the current directory to the path so we can import requests
++sys.path.insert(0, '.')
++
++try:
++    import requests
++    print("Testing Unicode method names fix with requests...")
++    
++    # Test with a binary file that might trigger the issue
++    print("Testing with Unicode method and binary file...")
++    try:
++        # Create a temporary binary file with non-ASCII content
++        with open('test_binary_file', 'wb') as f:
++            f.write(b'\xcf\x80' * 100)  # Pi symbol repeated - byte 0xcf should trigger the original error
++        
++        files = {'file': open('test_binary_file', 'rb')}
++        response = requests.request(method=u'POST', url=u'http://httpbin.org/post', files=files)
++        print("Unicode method with binary file: SUCCESS")
++        files['file'].close()
++        os.remove('test_binary_file')
++    except UnicodeDecodeError as e:
++        print("Unicode method with binary file: FAILED with UnicodeDecodeError - {}".format(e))
++        try:
++            files['file'].close()
++        except:
++            pass
++        try:
++            os.remove('test_binary_file')
++        except:
++            pass
++    except Exception as e:
++        print("Unicode method with binary file: FAILED with other error - {}".format(e))
++        try:
++            files['file'].close()
++        except:
++            pass
++        try:
++            os.remove('test_binary_file')
++        except:
++            pass
++    
++    # Test the basic case from the PR
++    print("Testing basic case from PR...")
++    try:
++        files = {u'file': open(u'/usr/bin/env', u'rb')}  # Using a common file that should exist
++        response = requests.request(method=u'POST', url=u'http://httpbin.org/post', files=files)
++        print("Basic Unicode method case: SUCCESS")
++        files[u'file'].close()
++    except UnicodeDecodeError as e:
++        print("Basic Unicode method case: FAILED with UnicodeDecodeError - {}".format(e))
++        if u'file' in files:
++            files[u'file'].close()
++    except Exception as e:
++        print("Basic Unicode method case: FAILED with other error - {}".format(e))
++        if u'file' in files:
++            files[u'file'].close()
++            
++except ImportError as e:
++    print("Could not import requests: {}".format(e))
+diff --git a/test_unicode_method.py b/test_unicode_method.py
+new file mode 100644
+index 00000000..3ca42681
+--- /dev/null
++++ b/test_unicode_method.py
+@@ -0,0 +1,42 @@
++#!/usr/bin/env python
++# -*- coding: utf-8 -*-
++import sys
++import os
++
++# Add the current directory to the path so we can import requests
++sys.path.insert(0, '.')
++
++try:
++    import requests
++    print("Testing Unicode method names with requests...")
++    
++    # This should work fine
++    print("Testing with regular string method...")
++    try:
++        files = {u'file': open(u'/usr/bin/env', u'rb')}  # Using a common file that should exist
++        response = requests.request(method='POST', url=u'http://httpbin.org/post', files=files)
++        print("Regular string method: SUCCESS")
++        files[u'file'].close()
++    except Exception as e:
++        print("Regular string method: FAILED - {}".format(e))
++        if u'file' in files:
++            files[u'file'].close()
++    
++    # This should fail with UnicodeDecodeError in the original code
++    print("Testing with Unicode method...")
++    try:
++        files = {u'file': open(u'/usr/bin/env', u'rb')}  # Using a common file that should exist
++        response = requests.request(method=u'POST', url=u'http://httpbin.org/post', files=files)
++        print("Unicode method: SUCCESS")
++        files[u'file'].close()
++    except UnicodeDecodeError as e:
++        print("Unicode method: FAILED with UnicodeDecodeError - {}".format(e))
++        if u'file' in files:
++            files[u'file'].close()
++    except Exception as e:
++        print("Unicode method: FAILED with other error - {}".format(e))
++        if u'file' in files:
++            files[u'file'].close()
++            
++except ImportError as e:
++    print("Could not import requests: {}".format(e))

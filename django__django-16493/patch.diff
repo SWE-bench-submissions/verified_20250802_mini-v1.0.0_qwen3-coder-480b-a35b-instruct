@@ -1,0 +1,146 @@
+diff --git a/django/db/models/fields/files.py b/django/db/models/fields/files.py
+index 7a99b12691..bcf150516b 100644
+--- a/django/db/models/fields/files.py
++++ b/django/db/models/fields/files.py
+@@ -295,7 +295,7 @@ class FileField(Field):
+         if kwargs.get("max_length") == 100:
+             del kwargs["max_length"]
+         kwargs["upload_to"] = self.upload_to
+-        if self.storage is not default_storage:
++        if hasattr(self, "_storage_callable") or self.storage is not default_storage:
+             kwargs["storage"] = getattr(self, "_storage_callable", self.storage)
+         return name, path, args, kwargs
+ 
+diff --git a/test_default_storage.py b/test_default_storage.py
+new file mode 100644
+index 0000000000..39edeaa898
+--- /dev/null
++++ b/test_default_storage.py
+@@ -0,0 +1,56 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++        STORAGES={
++            "default": {
++                "BACKEND": "django.core.files.storage.FileSystemStorage",
++            },
++            "staticfiles": {
++                "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
++            },
++        }
++    )
++
++django.setup()
++
++from django.core.files.storage import default_storage
++from django.db.models.fields.files import FileField
++
++# Create a FileField with default_storage directly
++field = FileField(storage=default_storage)
++
++# Test the deconstruct method
++name, path, args, kwargs = field.deconstruct()
++
++# Check if storage is included in kwargs - it should NOT be included
++print("Storage in kwargs:", "storage" in kwargs)
++if "storage" in kwargs:
++    print("Storage value:", kwargs["storage"])
++
++# Create a FileField with no storage (should use default_storage internally)
++field2 = FileField()
++
++# Test the deconstruct method
++name, path, args, kwargs = field2.deconstruct()
++
++# Check if storage is included in kwargs - it should NOT be included
++print("Default field - Storage in kwargs:", "storage" in kwargs)
++if "storage" in kwargs:
++    print("Storage value:", kwargs["storage"])
+diff --git a/test_filefield_storage.py b/test_filefield_storage.py
+new file mode 100644
+index 0000000000..1a524824ee
+--- /dev/null
++++ b/test_filefield_storage.py
+@@ -0,0 +1,65 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++        STORAGES={
++            "default": {
++                "BACKEND": "django.core.files.storage.FileSystemStorage",
++            },
++            "staticfiles": {
++                "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
++            },
++        }
++    )
++
++django.setup()
++
++from django.core.files.storage import default_storage, FileSystemStorage
++from django.db.models.fields.files import FileField
++import random
++
++# Create a test storage
++other_storage = FileSystemStorage(location='/media/other')
++
++# Define a callable storage that randomly returns default_storage or other_storage
++def get_storage():
++    return random.choice([default_storage, other_storage])
++
++# Create a FileField with the callable storage
++field = FileField(storage=get_storage)
++
++# Test the deconstruct method
++name, path, args, kwargs = field.deconstruct()
++
++# Check if storage is included in kwargs
++print("Storage in kwargs:", "storage" in kwargs)
++if "storage" in kwargs:
++    print("Storage value:", kwargs["storage"])
++    print("Storage is callable:", callable(kwargs["storage"]))
++
++# Test multiple deconstructions to ensure consistency
++print("\nTesting multiple deconstructions:")
++for i in range(5):
++    name, path, args, kwargs = field.deconstruct()
++    has_storage = "storage" in kwargs
++    print(f"Deconstruction {i+1}: storage included = {has_storage}")
++    
++    # Also check that the storage parameter is consistently the callable
++    if has_storage:
++        print(f"  Storage is the original callable: {kwargs['storage'] is get_storage}")

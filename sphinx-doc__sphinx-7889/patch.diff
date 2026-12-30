@@ -1,0 +1,121 @@
+diff --git a/setup.py b/setup.py
+index 3d499983f..e07b2fd4f 100644
+--- a/setup.py
++++ b/setup.py
+@@ -15,22 +15,22 @@ if sys.version_info < (3, 5):
+     sys.exit(1)
+ 
+ install_requires = [
+-    'sphinxcontrib-applehelp',
+-    'sphinxcontrib-devhelp',
++    'sphinxcontrib-applehelp<=1.0.7',
++    'sphinxcontrib-devhelp<=1.0.5',
+     'sphinxcontrib-jsmath',
+-    'sphinxcontrib-htmlhelp',
+-    'sphinxcontrib-serializinghtml',
+-    'sphinxcontrib-qthelp',
+-    'Jinja2>=2.3',
++    'sphinxcontrib-htmlhelp<=2.0.4',
++    'sphinxcontrib-serializinghtml<=1.1.9',
++    'sphinxcontrib-qthelp<=1.0.6',
++    'Jinja2<3.0',
+     'Pygments>=2.0',
+     'docutils>=0.12',
+     'snowballstemmer>=1.1',
+     'babel>=1.3',
+-    'alabaster>=0.7,<0.8',
++    'alabaster>=0.7,<0.7.12',
+     'imagesize',
+     'requests>=2.5.0',
+     'setuptools',
+-    'packaging',
++    'packaging', 'markupsafe<=2.0.1',
+ ]
+ 
+ extras_require = {
+diff --git a/sphinx/ext/autodoc/mock.py b/sphinx/ext/autodoc/mock.py
+index 98a3a3a96..1cc8b01f2 100644
+--- a/sphinx/ext/autodoc/mock.py
++++ b/sphinx/ext/autodoc/mock.py
+@@ -70,7 +70,7 @@ class _MockObject:
+ 
+ def _make_subclass(name: str, module: str, superclass: Any = _MockObject,
+                    attributes: Any = None) -> Any:
+-    attrs = {'__module__': module, '__display_name__': module + '.' + name}
++    attrs = {'__module__': module, '__display_name__': str(module) + '.' + name}
+     attrs.update(attributes or {})
+ 
+     return type(name, (superclass,), attrs)
+diff --git a/test_generic_class.py b/test_generic_class.py
+new file mode 100644
+index 000000000..75e1bebb7
+--- /dev/null
++++ b/test_generic_class.py
+@@ -0,0 +1,22 @@
++from typing import TypeVar, Generic
++from sphinx.ext.autodoc.mock import _MockObject
++
++# Simulate a generic-typed class similar to what might cause the issue
++T = TypeVar('T')
++
++class GenericClass(Generic[T]):
++    """A generic class that might cause issues with autodoc mock."""
++    def __init__(self, value: T):
++        self.value = value
++
++# Test that our fix handles this scenario
++try:
++    # This simulates what happens in autodoc when it encounters a generic class
++    # The _MockObject.__getattr__ method calls _make_subclass with a TypeVar as module
++    mock_obj = _MockObject()
++    # This should trigger _make_subclass with a TypeVar
++    result = getattr(mock_obj, '__some_attr__')
++    print("SUCCESS: Generic class handling works")
++    print(f"Result type: {type(result)}")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
+diff --git a/test_typevar_fix.py b/test_typevar_fix.py
+new file mode 100644
+index 000000000..64d00f8c8
+--- /dev/null
++++ b/test_typevar_fix.py
+@@ -0,0 +1,26 @@
++from typing import TypeVar
++from sphinx.ext.autodoc.mock import _make_subclass
++
++# Test with a TypeVar as module parameter
++T = TypeVar('T')
++try:
++    # This should not raise a TypeError anymore
++    result = _make_subclass('TestClass', T)
++    print("SUCCESS: _make_subclass works with TypeVar")
++    print(f"Result: {result}")
++    instance = result()
++    print(f"Instance: {instance}")
++    print(f"Instance __display_name__: {instance.__display_name__}")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++
++# Test with a regular string as module parameter (should still work)
++try:
++    result2 = _make_subclass('TestClass2', 'mymodule')
++    print("SUCCESS: _make_subclass works with string module")
++    print(f"Result: {result2}")
++    instance2 = result2()
++    print(f"Instance: {instance2}")
++    print(f"Instance __display_name__: {instance2.__display_name__}")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
+diff --git a/tox.ini b/tox.ini
+index d9f040544..bf39854b6 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -28,7 +28,7 @@ extras =
+ setenv =
+     PYTHONWARNINGS = all,ignore::ImportWarning:importlib._bootstrap_external,ignore::DeprecationWarning:site,ignore::DeprecationWarning:distutils
+ commands=
+-    pytest --durations 25 {posargs}
++    pytest -rA --durations 25 {posargs}
+ 
+ [testenv:flake8]
+ basepython = python3

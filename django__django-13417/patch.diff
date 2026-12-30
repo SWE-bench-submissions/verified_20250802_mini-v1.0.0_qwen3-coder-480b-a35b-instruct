@@ -1,0 +1,233 @@
+diff --git a/django/db/models/query.py b/django/db/models/query.py
+index 85cd8311a7..e2ee3a3730 100644
+--- a/django/db/models/query.py
++++ b/django/db/models/query.py
+@@ -1224,11 +1224,13 @@ class QuerySet:
+             return True
+         if self.query.extra_order_by or self.query.order_by:
+             return True
++        # If there is a GROUP BY clause, the query is not ordered by default
++        elif self.query.group_by is not None:
++            return False
+         elif self.query.default_ordering and self.query.get_meta().ordering:
+             return True
+         else:
+             return False
+-
+     @property
+     def db(self):
+         """Return the database used if this query is executed now."""
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..84ec30e331
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,53 @@
++#!/usr/bin/env python
++"""
++Test edge cases for the QuerySet.ordered property fix.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.contrib.auth.models import User, Group
++from django.db.models import Count
++
++def test_edge_cases():
++    """Test edge cases for the ordered property."""
++    print("Testing edge cases for QuerySet.ordered property...")
++    
++    # 1. Model with no default ordering
++    qs = User.objects.all()
++    print(f"User (no default ordering).ordered = {qs.ordered}")
++    assert qs.ordered == False, "User QuerySet should not be ordered"
++    
++    # 2. Explicit ordering should override GROUP BY
++    qs2 = User.objects.annotate(Count("id")).order_by("username")
++    print(f"User with annotation and explicit ordering.ordered = {qs2.ordered}")
++    assert qs2.ordered == True, "QuerySet with explicit ordering should be ordered"
++    
++    # 3. Empty QuerySet should be ordered
++    from django.db.models.query import EmptyQuerySet
++    empty_qs = EmptyQuerySet(User)
++    print(f"EmptyQuerySet.ordered = {empty_qs.ordered}")
++    assert empty_qs.ordered == True, "EmptyQuerySet should be ordered"
++    
++    print("All edge case tests passed!")
++
++if __name__ == "__main__":
++    test_edge_cases()
+diff --git a/test_groupby_ordered.py b/test_groupby_ordered.py
+new file mode 100644
+index 0000000000..c7871e5744
+--- /dev/null
++++ b/test_groupby_ordered.py
+@@ -0,0 +1,57 @@
++#!/usr/bin/env python
++"""
++Test for the fix of the issue where QuerySet.ordered property is incorrect 
++for GROUP BY queries on models with Meta.ordering.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import Count
++
++class Foo(models.Model):
++    uuid = models.CharField(max_length=36, primary_key=True)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        ordering = ['name']
++        app_label = '__main__'
++
++def test_groupby_ordered():
++    """Test that QuerySet.ordered is False when there's a GROUP BY clause."""
++    print("Testing QuerySet.ordered property with GROUP BY...")
++    
++    # Before annotation - should be ordered due to Meta.ordering
++    qs = Foo.objects.all()
++    print(f"Before annotation: qs.ordered = {qs.ordered}")
++    assert qs.ordered == True, "QuerySet should be ordered before annotation"
++    
++    # After annotation - should not be ordered due to GROUP BY
++    qs2 = Foo.objects.annotate(Count("pk"))
++    print(f"After annotation: qs2.ordered = {qs2.ordered}")
++    assert qs2.ordered == False, "QuerySet should not be ordered after annotation (GROUP BY)"
++    
++    print("All tests passed!")
++
++if __name__ == "__main__":
++    test_groupby_ordered()
+diff --git a/test_ordered.py b/test_ordered.py
+new file mode 100644
+index 0000000000..f1e003ff37
+--- /dev/null
++++ b/test_ordered.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import Count
++
++class Foo(models.Model):
++    uuid = models.CharField(max_length=36, primary_key=True)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        ordering = ['name']
++        app_label = '__main__'
++
++# Test the ordered property
++print("Testing ordered property with Foo model (has default ordering)...")
++
++# Create a queryset
++qs = Foo.objects.all()
++print("\nBefore annotation:")
++print("qs.ordered:", qs.ordered)
++print("qs.query.default_ordering:", qs.query.default_ordering)
++print("qs.query.group_by:", qs.query.group_by)
++print("Foo._meta.ordering:", Foo._meta.ordering)
++
++# Create a queryset with annotation
++qs2 = Foo.objects.annotate(Count("pk"))
++print("\nAfter annotation:")
++print("qs2.ordered:", qs2.ordered)
++print("qs2.query.default_ordering:", qs2.query.default_ordering)
++print("qs2.query.group_by:", qs2.query.group_by)
++
++# Let's also check what happens when we explicitly set group by
++from django.db.models.query import QuerySet
++from django.db.models.sql.query import Query
++
++query = Query(Foo)
++queryset = QuerySet(Foo, query)
++
++print("\nManual test:")
++print("Before GROUP BY:")
++print("query.extra_order_by:", query.extra_order_by)
++print("query.order_by:", query.order_by)
++print("query.default_ordering:", query.default_ordering)
++print("query.group_by:", query.group_by)
++print("query.get_meta().ordering:", query.get_meta().ordering)
++print("queryset.ordered:", queryset.ordered)
++
++# Add annotation and set group by
++query.add_annotation(Count('pk'), 'pk__count')
++query.set_group_by()
++
++print("\nAfter GROUP BY:")
++print("query.extra_order_by:", query.extra_order_by)
++print("query.order_by:", query.order_by)
++print("query.default_ordering:", query.default_ordering)
++print("query.group_by:", query.group_by)
++print("query.get_meta().ordering:", query.get_meta().ordering)
++print("queryset.ordered:", queryset.ordered)
++
++# Let's manually check the logic
++print("\nManual logic check:")
++print("query.extra_order_by or query.order_by:", bool(query.extra_order_by or query.order_by))
++print("query.group_by is not None:", bool(query.group_by is not None))
++print("query.default_ordering and query.get_meta().ordering:", bool(query.default_ordering and query.get_meta().ordering))

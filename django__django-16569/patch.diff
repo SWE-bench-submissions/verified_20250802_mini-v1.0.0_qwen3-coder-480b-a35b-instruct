@@ -1,0 +1,129 @@
+diff --git a/django/forms/formsets.py b/django/forms/formsets.py
+index 235aaf844c..02d040ee03 100644
+--- a/django/forms/formsets.py
++++ b/django/forms/formsets.py
+@@ -490,7 +490,7 @@ class BaseFormSet(RenderableFormMixin):
+                     required=False,
+                     widget=self.get_ordering_widget(),
+                 )
+-        if self.can_delete and (self.can_delete_extra or index < initial_form_count):
++        if self.can_delete and (self.can_delete_extra or (index is not None and index < initial_form_count)):
+             form.fields[DELETION_FIELD_NAME] = BooleanField(
+                 label=_("Delete"),
+                 required=False,
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..be583e35ae
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,36 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django import forms
++
++class MyForm(forms.Form):
++    my_field = forms.CharField()
++
++if __name__ == "__main__":
++    # Configure Django settings
++    if not django.conf.settings.configured:
++        django.conf.settings.configure(
++            DEBUG=True,
++            MIDDLEWARE_CLASSES=[],
++            ROOT_URLCONF="",
++        )
++    django.setup()
++    
++    # Create formset as described in the issue
++    MyFormSet = forms.formset_factory(
++        form=MyForm,
++        can_delete=True,
++        can_delete_extra=False,
++    )
++    my_formset = MyFormSet(
++        initial=None,
++    )
++    
++    # This should trigger the error
++    try:
++        print(my_formset.empty_form)
++        print("SUCCESS: No error occurred")
++    except Exception as e:
++        print(f"ERROR: {type(e).__name__}: {e}")
++        sys.exit(1)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..d6caf02928
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,68 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django import forms
++
++class MyForm(forms.Form):
++    my_field = forms.CharField()
++
++def test_formset_with_none_index():
++    """Test that formset with can_delete=True and can_delete_extra=False works with None index"""
++    if not django.conf.settings.configured:
++        django.conf.settings.configure(
++            DEBUG=True,
++            MIDDLEWARE_CLASSES=[],
++            ROOT_URLCONF="",
++        )
++    django.setup()
++    
++    # Test case from the issue
++    MyFormSet = forms.formset_factory(
++        form=MyForm,
++        can_delete=True,
++        can_delete_extra=False,
++    )
++    my_formset = MyFormSet(initial=None)
++    
++    # This should not raise an error
++    try:
++        empty_form = my_formset.empty_form
++        print("SUCCESS: empty_form created without error")
++    except Exception as e:
++        print(f"ERROR: {type(e).__name__}: {e}")
++        return False
++    
++    # Test with initial data
++    try:
++        my_formset_with_initial = MyFormSet(initial=[{'my_field': 'test'}])
++        empty_form2 = my_formset_with_initial.empty_form
++        print("SUCCESS: empty_form with initial data created without error")
++    except Exception as e:
++        print(f"ERROR with initial data: {type(e).__name__}: {e}")
++        return False
++    
++    # Test other combinations
++    try:
++        # can_delete=True, can_delete_extra=True
++        MyFormSet2 = forms.formset_factory(
++            form=MyForm,
++            can_delete=True,
++            can_delete_extra=True,
++        )
++        my_formset2 = MyFormSet2(initial=None)
++        empty_form3 = my_formset2.empty_form
++        print("SUCCESS: empty_form with can_delete_extra=True created without error")
++    except Exception as e:
++        print(f"ERROR with can_delete_extra=True: {type(e).__name__}: {e}")
++        return False
++        
++    return True
++
++if __name__ == "__main__":
++    if test_formset_with_none_index():
++        print("All tests passed!")
++        sys.exit(0)
++    else:
++        print("Some tests failed!")
++        sys.exit(1)

@@ -1,0 +1,150 @@
+diff --git a/sklearn/metrics/cluster/supervised.py b/sklearn/metrics/cluster/supervised.py
+index a987778ae..9bcca75a2 100644
+--- a/sklearn/metrics/cluster/supervised.py
++++ b/sklearn/metrics/cluster/supervised.py
+@@ -856,7 +856,7 @@ def fowlkes_mallows_score(labels_true, labels_pred, sparse=False):
+     tk = np.dot(c.data, c.data) - n_samples
+     pk = np.sum(np.asarray(c.sum(axis=0)).ravel() ** 2) - n_samples
+     qk = np.sum(np.asarray(c.sum(axis=1)).ravel() ** 2) - n_samples
+-    return tk / np.sqrt(pk * qk) if tk != 0. else 0.
++    return np.sqrt(tk / pk) * np.sqrt(tk / qk) if tk != 0. else 0.
+ 
+ 
+ def entropy(labels):
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..cb96d48fc
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,29 @@
++import numpy as np
++from sklearn.metrics.cluster import fowlkes_mallows_score
++
++# Test edge case where one clustering has all points in one cluster
++labels_true_all_one = [0, 0, 0, 0, 0]
++labels_pred_normal = [0, 0, 1, 1, 1]
++try:
++    score = fowlkes_mallows_score(labels_true_all_one, labels_pred_normal)
++    print(f"One cluster case score: {score}")
++except Exception as e:
++    print(f"One cluster case error: {e}")
++
++# Test edge case where both clusterings have all points in one cluster
++labels_true_all_one = [0, 0, 0, 0, 0]
++labels_pred_all_one = [0, 0, 0, 0, 0]
++try:
++    score = fowlkes_mallows_score(labels_true_all_one, labels_pred_all_one)
++    print(f"Both all one cluster case score: {score}")
++except Exception as e:
++    print(f"Both all one cluster case error: {e}")
++
++# Test with completely mismatched clusterings
++labels_true = [0, 0, 1, 1]
++labels_pred = [0, 1, 0, 1]
++try:
++    score = fowlkes_mallows_score(labels_true, labels_pred)
++    print(f"Mismatched case score: {score}")
++except Exception as e:
++    print(f"Mismatched case error: {e}")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 000000000..72c423dd3
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,22 @@
++import numpy as np
++from sklearn.metrics.cluster import fowlkes_mallows_score
++
++# Test with normal data
++labels_true = [0, 0, 1, 1, 2, 2]
++labels_pred = [0, 0, 1, 1, 2, 2]
++score = fowlkes_mallows_score(labels_true, labels_pred)
++print(f"Normal case score: {score}")
++
++# Test with large numbers that might cause overflow in the original implementation
++# Create large arrays to simulate the overflow condition
++n = 100000
++labels_true_large = np.concatenate([np.full(n//2, 0), np.full(n//2, 1)])
++labels_pred_large = np.concatenate([np.full(n//2, 0), np.full(n//2, 1)])
++score_large = fowlkes_mallows_score(labels_true_large, labels_pred_large)
++print(f"Large case score: {score_large}")
++
++# Test with no matches
++labels_true_nomatch = [0, 0, 1, 1]
++labels_pred_nomatch = [0, 1, 0, 1]
++score_nomatch = fowlkes_mallows_score(labels_true_nomatch, labels_pred_nomatch)
++print(f"No match case score: {score_nomatch}")
+diff --git a/test_overflow.py b/test_overflow.py
+new file mode 100644
+index 000000000..e2a77829f
+--- /dev/null
++++ b/test_overflow.py
+@@ -0,0 +1,31 @@
++import numpy as np
++from sklearn.metrics.cluster import fowlkes_mallows_score
++
++# Create a test case that would cause overflow in the original implementation
++# We need pk and qk to be large enough that pk * qk overflows int32
++# int32 max is 2,147,483,647
++
++# Let's create clusterings that would result in large pk and qk values
++# For example, if we have many points in a few large clusters
++
++# Create a test with large clusters that should trigger the overflow condition
++n_large = 50000  # This should be large enough
++labels_true = np.concatenate([
++    np.full(n_large//2, 0),  # First half in cluster 0
++    np.full(n_large//2, 1)   # Second half in cluster 1
++])
++
++labels_pred = np.concatenate([
++    np.full(n_large//2, 0),  # Same clustering
++    np.full(n_large//2, 1)
++])
++
++print(f"Testing with {n_large} samples...")
++try:
++    score = fowlkes_mallows_score(labels_true, labels_pred)
++    print(f"Large dataset FMI score: {score}")
++    print("No overflow error - fix is working!")
++except RuntimeWarning as w:
++    print(f"RuntimeWarning: {w}")
++except Exception as e:
++    print(f"Error: {e}")
+diff --git a/test_overflow_fix.py b/test_overflow_fix.py
+new file mode 100644
+index 000000000..b12cfce20
+--- /dev/null
++++ b/test_overflow_fix.py
+@@ -0,0 +1,31 @@
++import numpy as np
++import warnings
++from sklearn.metrics.cluster import fowlkes_mallows_score
++
++# Test to verify that the overflow issue is fixed
++def test_overflow_fix():
++    # Create large arrays that would cause overflow in the original implementation
++    n = 100000  # Large enough to potentially cause overflow
++    
++    # Create two identical clusterings with large clusters
++    labels_true = np.concatenate([np.full(n//2, 0), np.full(n//2, 1)])
++    labels_pred = np.concatenate([np.full(n//2, 0), np.full(n//2, 1)])
++    
++    # Capture warnings
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        score = fowlkes_mallows_score(labels_true, labels_pred)
++        
++        # Check that no overflow warnings were raised
++        overflow_warnings = [warning for warning in w if "overflow" in str(warning.message).lower()]
++        assert len(overflow_warnings) == 0, f"Overflow warnings detected: {overflow_warnings}"
++        
++        # Check that we get a valid result
++        assert not np.isnan(score), "Score should not be NaN"
++        assert 0 <= score <= 1, f"Score should be between 0 and 1, got {score}"
++        
++        print(f"Large dataset test passed. FMI score: {score}")
++        print("No overflow warnings detected. Fix is working correctly!")
++
++if __name__ == "__main__":
++    test_overflow_fix()

@@ -1,0 +1,166 @@
+diff --git a/astropy/io/fits/connect.py b/astropy/io/fits/connect.py
+index 4b6150f4ac..1f51fe4835 100644
+--- a/astropy/io/fits/connect.py
++++ b/astropy/io/fits/connect.py
+@@ -69,7 +69,7 @@ def is_fits(origin, filepath, fileobj, *args, **kwargs):
+             (".fits", ".fits.gz", ".fit", ".fit.gz", ".fts", ".fts.gz")
+         ):
+             return True
+-    return isinstance(args[0], (HDUList, TableHDU, BinTableHDU, GroupsHDU))
++    return len(args) > 0 and isinstance(args[0], (HDUList, TableHDU, BinTableHDU, GroupsHDU))
+ 
+ 
+ def _decode_mixins(tbl):
+diff --git a/astropy/io/misc/hdf5.py b/astropy/io/misc/hdf5.py
+index 13e86bd5f7..6be73d505b 100644
+--- a/astropy/io/misc/hdf5.py
++++ b/astropy/io/misc/hdf5.py
+@@ -57,7 +57,7 @@ def is_hdf5(origin, filepath, fileobj, *args, **kwargs):
+     except ImportError:
+         return False
+     else:
+-        return isinstance(args[0], (h5py.File, h5py.Group, h5py.Dataset))
++        return len(args) > 0 and isinstance(args[0], (h5py.File, h5py.Group, h5py.Dataset))
+ 
+ 
+ def read_table_hdf5(input, path=None, character_as_bytes=True):
+diff --git a/astropy/io/votable/connect.py b/astropy/io/votable/connect.py
+index 86f48f6ccf..3131ebf81d 100644
+--- a/astropy/io/votable/connect.py
++++ b/astropy/io/votable/connect.py
+@@ -39,7 +39,7 @@ def is_votable(origin, filepath, fileobj, *args, **kwargs):
+             return result
+         elif filepath is not None:
+             return is_votable(filepath)
+-        return isinstance(args[0], (VOTableFile, VOTable))
++        return len(args) > 0 and isinstance(args[0], (VOTableFile, VOTable))
+ 
+     else:
+         return False
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..b20d03c3b2
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,31 @@
++import tempfile
++import os
++from astropy.table import Table
++from astropy.io.registry import identify_format
++
++# Create a simple table
++t = Table()
++t['a'] = [1, 2, 3]
++t['b'] = [4.0, 5.0, 6.0]
++
++# Test with a temporary FITS file
++with tempfile.NamedTemporaryFile(suffix='.fits', delete=False) as tmp:
++    tmp_name = tmp.name
++
++try:
++    # Write table to FITS
++    t.write(tmp_name, overwrite=True)
++    
++    # Try to identify the format
++    result = identify_format("read", Table, tmp_name, None, [], {})
++    print(f"FITS file identification: {result}")
++    
++    # Read it back
++    t2 = Table.read(tmp_name)
++    print(f"Successfully read back table with {len(t2)} rows")
++    
++finally:
++    if os.path.exists(tmp_name):
++        os.unlink(tmp_name)
++
++print("Final test completed successfully!")
+diff --git a/pyproject.toml b/pyproject.toml
+index 41865a87d1..922d14bf49 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,5 +1,5 @@
+ [build-system]
+-requires = ["setuptools",
++requires = ["setuptools==68.0.0",
+             "setuptools_scm>=6.2",
+             "wheel",
+             "cython==0.29.30",
+diff --git a/test_all_fixes.py b/test_all_fixes.py
+new file mode 100644
+index 0000000000..40d7837131
+--- /dev/null
++++ b/test_all_fixes.py
+@@ -0,0 +1,25 @@
++from astropy.io.registry import identify_format
++from astropy.table import Table
++
++print("Testing FITS fix...")
++try:
++    result = identify_format("write", Table, "bububu.ecsv", None, [], {})
++    print("✓ FITS fix successful")
++except Exception as e:
++    print(f"✗ FITS fix failed: {e}")
++
++print("Testing HDF5 fix...")
++try:
++    result = identify_format("write", Table, "test.h5", None, [], {})
++    print("✓ HDF5 fix successful")
++except Exception as e:
++    print(f"✗ HDF5 fix failed: {e}")
++
++print("Testing VOTable fix...")
++try:
++    result = identify_format("write", Table, "test.xml", None, [], {})
++    print("✓ VOTable fix successful")
++except Exception as e:
++    print(f"✗ VOTable fix failed: {e}")
++
++print("All tests completed!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..c8d0fc33d3
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,24 @@
++from astropy.io.registry import identify_format
++from astropy.table import Table
++
++# Test cases
++test_cases = [
++    ("bububu.ecsv", "Non-FITS file with args empty"),
++    ("data.fits", "FITS file with args empty"),
++    ("test.txt", "Non-FITS file with args empty"),
++]
++
++for filename, description in test_cases:
++    try:
++        result = identify_format("write", Table, filename, None, [], {})
++        print(f"Success for {description} ({filename}): {result}")
++    except Exception as e:
++        print(f"Error for {description} ({filename}): {type(e).__name__}: {e}")
++
++# Test with actual data in args (should still work)
++try:
++    # This simulates having actual data to check
++    result = identify_format("write", Table, "test.dat", None, [None], {})
++    print(f"Success with args: {result}")
++except Exception as e:
++    print(f"Error with args: {type(e).__name__}: {e}")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..f95b6e6b7e
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,12 @@
++from astropy.io.registry import identify_format
++from astropy.table import Table
++
++# This should not raise an IndexError anymore
++try:
++    result = identify_format("write", Table, "bububu.ecsv", None, [], {})
++    print("Success: No IndexError raised")
++    print(f"Result: {result}")
++except IndexError as e:
++    print(f"Error: IndexError still occurs: {e}")
++except Exception as e:
++    print(f"Other error: {e}")

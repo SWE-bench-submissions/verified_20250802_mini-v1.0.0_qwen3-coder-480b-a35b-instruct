@@ -1,0 +1,201 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..af66d07009
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,40 @@
++from sympy import FiniteSet, Interval, Complement, symbols, S
++
++# Test case from the issue
++x, y, z = symbols('x y z')
++a = FiniteSet(x, y, 2)
++b = Interval(-10, 10)
++result = Complement(a, b)
++print("Test 1 - Mixed symbols and numbers:", result)
++print("Type:", type(result))
++print()
++
++# Test case with all numbers in interval
++c = FiniteSet(1, 2, 3)
++d = Interval(-10, 10)
++result2 = Complement(c, d)
++print("Test 2 - All numbers in interval:", result2)
++print("Type:", type(result2))
++print()
++
++# Test case with all numbers outside interval
++e = FiniteSet(15, 20, 30)
++f = Interval(-10, 10)
++result3 = Complement(e, f)
++print("Test 3 - All numbers outside interval:", result3)
++print("Type:", type(result3))
++print()
++
++# Test case with only symbols
++g = FiniteSet(x, y, z)
++result4 = Complement(g, b)
++print("Test 4 - Only symbols:", result4)
++print("Type:", type(result4))
++print()
++
++# Test case with empty set
++h = FiniteSet()
++result5 = Complement(h, b)
++print("Test 5 - Empty set:", result5)
++print("Type:", type(result5))
++print()
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..715b153942
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,26 @@
++from sympy import FiniteSet, Interval, Complement, symbols, S
++
++# Test the exact case from the issue
++x, y = symbols('x y')
++a = FiniteSet(x, y, 2)
++b = Interval(-10, 10)
++result = Complement(a, b)
++print("Issue case result:", result)
++print("Expected: {x, y} \\ Interval(-10, 10)")
++print("Match:", str(result) == "{x, y} \\ Interval(-10, 10)" or "\\ Interval(-10, 10)" in str(result))
++print()
++
++# Test that it's actually a Complement object
++print("Is Complement object:", isinstance(result, Complement))
++print()
++
++# Test that it contains the right elements
++print("Args[0] (FiniteSet):", result.args[0])
++print("Args[1] (Interval):", result.args[1])
++print()
++
++# Test evaluation
++print("Evaluation test:")
++evaluated = Complement(a, b, evaluate=True)
++print("Evaluated:", evaluated)
++print("Is Complement object:", isinstance(evaluated, Complement))
+diff --git a/sympy/sets/sets.py b/sympy/sets/sets.py
+index 917717bb74..295e6b3069 100644
+--- a/sympy/sets/sets.py
++++ b/sympy/sets/sets.py
+@@ -1002,16 +1002,32 @@ def _complement(self, other):
+             nums = [m for m in other.args if m.is_number]
+             if nums == []:
+                 return None
+-
+-        return Set._complement(self, other)
++            else:
++                # Handle FiniteSet with numbers
++                elements_not_in_interval = []
++                elements_in_interval = []
++                for element in other.args:
++                    if element.is_number:
++                        if self.contains(element) != S.true:
++                            elements_not_in_interval.append(element)
++                        else:
++                            elements_in_interval.append(element)
++                    else:
++                        # Symbolic elements are kept as they might or might not be in the interval
++                        elements_not_in_interval.append(element)
++                if elements_not_in_interval:
++                    # If we have symbolic elements, return a Complement object
++                    symbolic_elements = [e for e in elements_not_in_interval if not e.is_number]
++                    if symbolic_elements:
++                        return Complement(FiniteSet(*elements_not_in_interval), self, evaluate=False)
++                    else:
++                        return FiniteSet(*elements_not_in_interval)
++                else:
++                    return S.EmptySet
+ 
+ 
+-    def _union(self, other):
+-        """
+-        This function should only be used internally
++        return Set._complement(self, other)
+ 
+-        See Set._union for docstring
+-        """
+         if other.is_UniversalSet:
+             return S.UniversalSet
+         if other.is_Interval and self._is_comparable(other):
+diff --git a/temp_fix.py b/temp_fix.py
+new file mode 100644
+index 0000000000..0c903b8195
+--- /dev/null
++++ b/temp_fix.py
+@@ -0,0 +1,44 @@
++from sympy import FiniteSet, Interval, Complement, symbols, S
++
++# Test the current behavior
++x, y = symbols('x y')
++a = FiniteSet(x, y, 2)
++b = Interval(-10, 10)
++result = Complement(a, b)
++print("Current result:", result)
++
++# Now let's implement the fix
++# We need to modify Interval._complement to handle FiniteSet correctly
++def new_interval_complement(self, other):
++    if other == S.Reals:
++        a = Interval(S.NegativeInfinity, self.start,
++                     True, not self.left_open)
++        b = Interval(self.end, S.Infinity, not self.right_open, True)
++        return Union(a, b)
++
++    if isinstance(other, FiniteSet):
++        nums = [m for m in other.args if m.is_number]
++        if nums == []:
++            return None
++        else:
++            # Handle the case with numbers
++            # For each number in the FiniteSet, check if it's in the interval
++            numbers_in_interval = [m for m in nums if self.contains(m) == S.true]
++            symbols = [m for m in other.args if m.is_Symbol]
++            
++            # Create a set with only the symbols and numbers not in the interval
++            elements_to_keep = symbols + [m for m in nums if m not in numbers_in_interval]
++            
++            if elements_to_keep:
++                return FiniteSet(*elements_to_keep)
++            else:
++                return S.EmptySet
++
++    return Set._complement(self, other)
++
++# Apply the monkey patch
++Interval._complement = new_interval_complement
++
++# Test the fix
++result_fixed = Complement(a, b)
++print("Fixed result:", result_fixed)
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..85a7df35f9
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,23 @@
++from sympy import FiniteSet, Interval, Complement, symbols, S
++
++x, y = symbols('x y')
++a = FiniteSet(x, y, 2)
++b = Interval(-10, 10)
++result = Complement(a, b)
++print("Result:", result)
++print("Type:", type(result))
++
++# Let's also check what happens with just the complement method
++complement_result = a.complement(b)
++print("Complement result:", complement_result)
++print("Complement type:", type(complement_result))
++
++# Let's check what a.complement(S.Reals) gives us
++real_complement = a.complement(S.Reals)
++print("Real complement:", real_complement)
++print("Real complement type:", type(real_complement))
++
++# Let's also check what happens with b.complement(a)
++reverse_complement = b.complement(a)
++print("Reverse complement:", reverse_complement)
++print("Reverse complement type:", type(reverse_complement))

@@ -1,0 +1,179 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..48d7468caa
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,26 @@
++from sympy.physics.quantum.dagger import Dagger
++from sympy.physics.quantum.operator import Operator, IdentityOperator
++
++# Test cases
++A = Operator('A')
++B = Operator('B')
++Identity = IdentityOperator()
++
++print("=== Basic tests ===")
++print("A * Identity:", A * Identity)
++print("Identity * A:", Identity * A)
++print("A * Identity == A:", (A * Identity) == A)
++
++print("\n=== Dagger tests ===")
++D_A = Dagger(A)
++print("Dagger(A) * Identity:", D_A * Identity)
++print("Identity * Dagger(A):", Identity * D_A)
++print("Dagger(A) * Identity == Dagger(A):", (D_A * Identity) == D_A)
++
++print("\n=== Other operator tests ===")
++print("A * B * Identity:", A * B * Identity)
++print("(A + B) * Identity:", (A + B) * Identity)
++
++print("\n=== Identity properties ===")
++print("Identity * Identity:", Identity * Identity)
++print("Identity ** 2:", Identity ** 2)
+diff --git a/detailed_test.py b/detailed_test.py
+new file mode 100644
+index 0000000000..a4a67e7e47
+--- /dev/null
++++ b/detailed_test.py
+@@ -0,0 +1,31 @@
++from sympy.physics.quantum.dagger import Dagger
++from sympy.physics.quantum.operator import Operator, IdentityOperator
++
++A = Operator('A')
++Identity = IdentityOperator()
++
++print("Testing A * Identity:")
++result1 = A * Identity
++print("Result:", result1)
++print("Type:", type(result1))
++
++print("\nTesting Identity * A:")
++result2 = Identity * A
++print("Result:", result2)
++print("Type:", type(result2))
++
++B = Dagger(A)
++print("\nTesting B * Identity where B = Dagger(A):")
++result3 = B * Identity
++print("Result:", result3)
++print("Type:", type(result3))
++
++print("\nTesting Identity * B where B = Dagger(A):")
++result4 = Identity * B
++print("Result:", result4)
++print("Type:", type(result4))
++
++# Check if Identity has __rmul__
++print("\nIdentity has __rmul__:", hasattr(Identity, '__rmul__'))
++print("Identity has __mul__:", hasattr(Identity, '__mul__'))
++print("B has __mul__:", hasattr(B, '__mul__'))
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..887542b90f
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,42 @@
++"""
++Test script to verify the fix for the issue:
++Dagger() * IdentityOperator() is not simplified
++
++This script tests that expressions like:
++- A * IdentityOperator() simplify to A
++- Dagger(A) * IdentityOperator() simplify to Dagger(A)
++"""
++
++from sympy.physics.quantum.dagger import Dagger
++from sympy.physics.quantum.operator import Operator, IdentityOperator
++
++def test_identity_simplification():
++    """Test that IdentityOperator simplifies correctly with operators and dagger objects."""
++    A = Operator('A')
++    Identity = IdentityOperator()
++    
++    # Test basic operator with identity
++    result1 = A * Identity
++    assert result1 == A, f"Expected A, got {result1}"
++    print("✓ A * Identity = A")
++    
++    # Test identity with basic operator
++    result2 = Identity * A
++    assert result2 == A, f"Expected A, got {result2}"
++    print("✓ Identity * A = A")
++    
++    # Test dagger object with identity (this was the bug)
++    B = Dagger(A)
++    result3 = B * Identity
++    assert result3 == B, f"Expected B, got {result3}"
++    print("✓ Dagger(A) * Identity = Dagger(A)")
++    
++    # Test identity with dagger object
++    result4 = Identity * B
++    assert result4 == B, f"Expected B, got {result4}"
++    print("✓ Identity * Dagger(A) = Dagger(A)")
++    
++    print("\nAll tests passed! The fix is working correctly.")
++
++if __name__ == "__main__":
++    test_identity_simplification()
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..d55cf30cc6
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,12 @@
++from sympy.physics.quantum.dagger import Dagger
++from sympy.physics.quantum.operator import Operator, IdentityOperator
++
++A = Operator('A')
++Identity = IdentityOperator()
++
++print("A * Identity:", A * Identity)  # This gives A, correctly
++print("Type of A * Identity:", type(A * Identity))
++
++B = Dagger(A)
++print("B * Identity:", B * Identity)  # This returns A^\dagger I 
++print("Type of B * Identity:", type(B * Identity))
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..dc7e8a76ca
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,7 @@
++from sympy.physics.quantum.operator import Operator, IdentityOperator
++
++A = Operator('A')
++Identity = IdentityOperator()
++
++print("A.__mul__(Identity):", A.__mul__(Identity))
++print("isinstance(Identity, IdentityOperator):", isinstance(Identity, IdentityOperator))
+diff --git a/sympy/physics/quantum/dagger.py b/sympy/physics/quantum/dagger.py
+index 17da3cfd2c..8123081760 100644
+--- a/sympy/physics/quantum/dagger.py
++++ b/sympy/physics/quantum/dagger.py
+@@ -75,6 +75,10 @@ class Dagger(adjoint):
+     .. [1] https://en.wikipedia.org/wiki/Hermitian_adjoint
+     .. [2] https://en.wikipedia.org/wiki/Hermitian_transpose
+     """
++    def __mul__(self, other):
++        if other.__class__.__name__ == "IdentityOperator":
++            return self
++        return super().__mul__(other)
+ 
+     def __new__(cls, arg):
+         if hasattr(arg, 'adjoint'):
+diff --git a/sympy/physics/quantum/operator.py b/sympy/physics/quantum/operator.py
+index 306bfee64f..f2a5b92d69 100644
+--- a/sympy/physics/quantum/operator.py
++++ b/sympy/physics/quantum/operator.py
+@@ -309,9 +309,10 @@ def __mul__(self, other):
+ 
+         if isinstance(other, Operator):
+             return other
++        if isinstance(other, Dagger):
++            return other
+ 
+         return Mul(self, other)
+-
+     def _represent_default_basis(self, **options):
+         if not self.N or self.N == oo:
+             raise NotImplementedError('Cannot represent infinite dimensional' +

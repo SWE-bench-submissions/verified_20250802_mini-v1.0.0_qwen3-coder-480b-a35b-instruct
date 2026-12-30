@@ -1,0 +1,149 @@
+diff --git a/requests/sessions.py b/requests/sessions.py
+index d701ff2e..adcfbac7 100644
+--- a/requests/sessions.py
++++ b/requests/sessions.py
+@@ -425,7 +425,7 @@ class Session(SessionRedirectMixin):
+             If Tuple, ('cert', 'key') pair.
+         """
+ 
+-        method = builtin_str(method)
++        method = to_native_string(method)
+ 
+         # Create the Request.
+         req = Request(
+diff --git a/test_compatibility.py b/test_compatibility.py
+new file mode 100644
+index 00000000..49307203
+--- /dev/null
++++ b/test_compatibility.py
+@@ -0,0 +1,38 @@
++import sys
++import os
++sys.path.insert(0, os.path.abspath('.'))
++
++# Test that our fix maintains backward compatibility
++from requests.sessions import Session
++from requests.utils import to_native_string
++
++# Test that to_native_string works as expected for various inputs
++test_cases = [
++    "GET",
++    b"POST", 
++    "PUT",
++    b"DELETE"
++]
++
++print("Testing to_native_string function:")
++for case in test_cases:
++    result = to_native_string(case)
++    print("  {} -> {} (type: {})".format(case, result, type(result)))
++
++# Test that Session.request still works with string methods
++print("\nTesting Session.request with string methods:")
++session = Session()
++try:
++    resp = session.request("GET", "http://httpbin.org/get")
++    print("  String method 'GET': Status {}".format(resp.status_code))
++except Exception as e:
++    print("  String method 'GET' failed: {}".format(e))
++
++# Test that Session.request now also works with bytes methods
++try:
++    resp = session.request(b"GET", "http://httpbin.org/get")
++    print("  Bytes method b'GET': Status {}".format(resp.status_code))
++except Exception as e:
++    print("  Bytes method b'GET' failed: {}".format(e))
++
++print("\nAll tests completed successfully!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 00000000..fd88e6b3
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,24 @@
++import sys
++import os
++sys.path.insert(0, os.path.abspath('.'))
++
++# Test edge cases for the fix
++from requests.sessions import to_native_string
++
++# Test with different HTTP methods
++methods = ["GET", b"POST", "PUT", b"DELETE", "HEAD", b"OPTIONS"]
++
++for method in methods:
++    try:
++        result = to_native_string(method)
++        print("Input: {} ({}) -> Output: {} ({})".format(method, type(method), result, type(result)))
++    except Exception as e:
++        print("Error with {}: {}".format(method, e))
++
++# Test with non-ASCII characters (if applicable)
++try:
++    test_bytes = b"\xc3\xa9"  # UTF-8 encoded 'é'
++    result = to_native_string(test_bytes)
++    print("Non-ASCII bytes: {} -> Output: {}".format(test_bytes, result))
++except Exception as e:
++    print("Error with non-ASCII bytes: {}".format(e))
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 00000000..536e4dfc
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,23 @@
++import sys
++import os
++sys.path.insert(0, os.path.abspath('.'))
++
++# Test the fix for the binary string method issue
++from requests.sessions import to_native_string
++
++# Test with regular string (should work as before)
++method_str = "GET"
++result_str = to_native_string(method_str)
++print(f"String input: {method_str} -> Output: {result_str}")
++
++# Test with binary string (this was the issue)
++method_bytes = b"GET"
++result_bytes = to_native_string(method_bytes)
++print(f"Bytes input: {method_bytes} -> Output: {result_bytes}")
++
++# Verify they are both regular strings now
++print(f"String result type: {type(result_str)}")
++print(f"Bytes result type: {type(result_bytes)}")
++
++# Verify they are equal
++print(f"Results are equal: {result_str == result_bytes}")
+diff --git a/test_session_fix.py b/test_session_fix.py
+new file mode 100644
+index 00000000..107cd4c7
+--- /dev/null
++++ b/test_session_fix.py
+@@ -0,0 +1,27 @@
++import sys
++import os
++sys.path.insert(0, os.path.abspath('.'))
++
++# Test the fix in the context of Session.request method
++from requests.sessions import Session
++
++# Create a mock session object
++session = Session()
++
++# Test with regular string method (should work as before)
++method_str = "GET"
++print(f"Testing with string method: {method_str}")
++try:
++    result_str = session.request(method_str, "http://httpbin.org/get")
++    print(f"String method works: {result_str.status_code}")
++except Exception as e:
++    print(f"String method failed: {e}")
++
++# Test with binary string method (this was the issue)
++method_bytes = b"GET"
++print(f"Testing with bytes method: {method_bytes}")
++try:
++    result_bytes = session.request(method_bytes, "http://httpbin.org/get")
++    print(f"Bytes method works: {result_bytes.status_code}")
++except Exception as e:
++    print(f"Bytes method failed: {e}")

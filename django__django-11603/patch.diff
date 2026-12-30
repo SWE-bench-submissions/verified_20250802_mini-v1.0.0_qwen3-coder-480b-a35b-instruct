@@ -1,0 +1,115 @@
+diff --git a/django/db/models/aggregates.py b/django/db/models/aggregates.py
+index da4ff928aa..beaeb84387 100644
+--- a/django/db/models/aggregates.py
++++ b/django/db/models/aggregates.py
+@@ -98,6 +98,7 @@ class Aggregate(Func):
+ 
+ class Avg(FixDurationInputMixin, NumericOutputFieldMixin, Aggregate):
+     function = 'AVG'
++    allow_distinct = True
+     name = 'Avg'
+ 
+ 
+@@ -120,11 +121,13 @@ class Count(Aggregate):
+ 
+ class Max(Aggregate):
+     function = 'MAX'
++    allow_distinct = True
+     name = 'Max'
+ 
+ 
+ class Min(Aggregate):
+     function = 'MIN'
++    allow_distinct = True
+     name = 'Min'
+ 
+ 
+@@ -141,6 +144,7 @@ class StdDev(NumericOutputFieldMixin, Aggregate):
+ 
+ class Sum(FixDurationInputMixin, Aggregate):
+     function = 'SUM'
++    allow_distinct = True
+     name = 'Sum'
+ 
+ 
+diff --git a/test_distinct_aggregates.py b/test_distinct_aggregates.py
+new file mode 100644
+index 0000000000..380cd5afa3
+--- /dev/null
++++ b/test_distinct_aggregates.py
+@@ -0,0 +1,75 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Create a simple model for testing
++from django.db import models
++from django.db.models import Avg, Sum, Min, Max, Count
++
++class TestModel(models.Model):
++    value = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Add some test data
++TestModel.objects.create(value=1)
++TestModel.objects.create(value=2)
++TestModel.objects.create(value=2)
++TestModel.objects.create(value=3)
++
++# Test that Avg and Sum with distinct work without throwing exceptions
++try:
++    avg_result = TestModel.objects.aggregate(avg_distinct=Avg('value', distinct=True))
++    print("Avg with distinct works:", avg_result)
++except Exception as e:
++    print("Error with Avg distinct:", e)
++
++try:
++    sum_result = TestModel.objects.aggregate(sum_distinct=Sum('value', distinct=True))
++    print("Sum with distinct works:", sum_result)
++except Exception as e:
++    print("Error with Sum distinct:", e)
++
++# Test Min and Max with distinct as well
++try:
++    min_result = TestModel.objects.aggregate(min_distinct=Min('value', distinct=True))
++    print("Min with distinct works:", min_result)
++except Exception as e:
++    print("Error with Min distinct:", e)
++
++try:
++    max_result = TestModel.objects.aggregate(max_distinct=Max('value', distinct=True))
++    print("Max with distinct works:", max_result)
++except Exception as e:
++    print("Error with Max distinct:", e)
++
++# Test Count with distinct for comparison
++try:
++    count_result = TestModel.objects.aggregate(count_distinct=Count('value', distinct=True))
++    print("Count with distinct works:", count_result)
++except Exception as e:
++    print("Error with Count distinct:", e)
++
++print("Test completed successfully!")

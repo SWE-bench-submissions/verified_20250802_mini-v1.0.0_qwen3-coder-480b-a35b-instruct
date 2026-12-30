@@ -1,0 +1,153 @@
+diff --git a/debug_lognorm.py b/debug_lognorm.py
+new file mode 100644
+index 0000000000..e95d876a6f
+--- /dev/null
++++ b/debug_lognorm.py
+@@ -0,0 +1,28 @@
++import numpy as np
++import matplotlib.colors as colors
++
++# Reproduce the exact failing test scenario
++data = np.full((5, 5), -1, dtype=np.float64)
++data[0:2, :] = 1E20
++
++print(f"Data min: {data.min()}, max: {data.max()}")
++print(f"Data sample: {data[0, 0]}, {data[4, 0]}")
++
++# Create the norm exactly as in the test
++norm = colors.LogNorm(vmin=100, vmax=data.max())
++print(f"Initial norm vmin: {norm.vmin}, vmax: {norm.vmax}")
++
++# Check if vmin/vmax are positive
++print(f"Initial vmin > 0: {norm.vmin > 0}")
++print(f"Initial vmax > 0: {norm.vmax > 0}")
++
++# Apply the norm to see what happens
++try:
++    print("Applying norm...")
++    result = norm(data)
++    print("Success!")
++except Exception as e:
++    print(f"Error: {e}")
++    print(f"Final norm vmin: {norm.vmin}, vmax: {norm.vmax}")
++    print(f"Final vmin > 0: {norm.vmin > 0}")
++    print(f"Final vmax > 0: {norm.vmax > 0}")
+diff --git a/lib/matplotlib/colors.py b/lib/matplotlib/colors.py
+index e0c42c5b69..6fbbbffe3a 100644
+--- a/lib/matplotlib/colors.py
++++ b/lib/matplotlib/colors.py
+@@ -1473,6 +1473,9 @@ def _make_norm_from_scale(scale_cls, base_norm_cls=None, *, init=None):
+                 value = np.clip(value, self.vmin, self.vmax)
+             t_value = self._trf.transform(value).reshape(np.shape(value))
+             t_vmin, t_vmax = self._trf.transform([self.vmin, self.vmax])
++            # Check if transform produced non-finite values for LogNorm
++            if type(self).__name__ == "LogNorm" and (self.vmin <= 0 or self.vmax <= 0):
++                raise ValueError("vmin and vmax must be positive for logarithmic scaling")
+             if not np.isfinite([t_vmin, t_vmax]).all():
+                 raise ValueError("Invalid vmin or vmax")
+             t_value -= t_vmin
+@@ -1486,6 +1489,10 @@ def _make_norm_from_scale(scale_cls, base_norm_cls=None, *, init=None):
+             if self.vmin > self.vmax:
+                 raise ValueError("vmin must be less or equal to vmax")
+             t_vmin, t_vmax = self._trf.transform([self.vmin, self.vmax])
++            # Check if transform produced non-finite values for LogNorm
++            if type(self).__name__ == "LogNorm" and (self.vmin <= 0 or self.vmax <= 0):
++                raise ValueError("vmin and vmax must be positive for logarithmic scaling")
++
+             if not np.isfinite([t_vmin, t_vmax]).all():
+                 raise ValueError("Invalid vmin or vmax")
+             value, is_scalar = self.process_value(value)
+diff --git a/lib/matplotlib/image.py b/lib/matplotlib/image.py
+index 95bb42d75c..f9d0e6a594 100644
+--- a/lib/matplotlib/image.py
++++ b/lib/matplotlib/image.py
+@@ -533,8 +533,9 @@ class _ImageBase(martist.Artist, cm.ScalarMappable):
+                 # that may have moved input values in/out of range
+                 s_vmin, s_vmax = vrange
+                 if isinstance(self.norm, mcolors.LogNorm):
+-                    if s_vmin < 0:
++                    if s_vmin <= 0 or s_vmax <= 0:
+                         s_vmin = max(s_vmin, np.finfo(scaled_dtype).eps)
++                        s_vmax = max(s_vmax, np.finfo(scaled_dtype).eps * 10)
+                 with cbook._setattr_cm(self.norm,
+                                        vmin=s_vmin,
+                                        vmax=s_vmax,
+diff --git a/test_huge_range_log_fix.py b/test_huge_range_log_fix.py
+new file mode 100644
+index 0000000000..dc79c3a82f
+--- /dev/null
++++ b/test_huge_range_log_fix.py
+@@ -0,0 +1,25 @@
++import numpy as np
++import matplotlib.colors as colors
++import matplotlib.pyplot as plt
++
++# Reproduce the failing test scenario
++print("Reproducing the failing test scenario...")
++data = np.full((5, 5), -1, dtype=np.float64)
++data[0:2, :] = 1E20
++
++print(f"Data min: {data.min()}, max: {data.max()}")
++
++try:
++    # This is the exact norm from the failing test
++    norm = colors.LogNorm(vmin=100, vmax=data.max())
++    print(f"Norm vmin: {norm.vmin}, vmax: {norm.vmax}")
++    
++    # Apply the norm
++    normalized = norm(data)
++    print("Success: LogNorm applied successfully")
++    print(f"Normalized data shape: {normalized.shape}")
++    print(f"Normalized data min: {normalized.min()}, max: {normalized.max()}")
++except Exception as e:
++    print(f"Error: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_lognorm_fix.py b/test_lognorm_fix.py
+new file mode 100644
+index 0000000000..acf7539d67
+--- /dev/null
++++ b/test_lognorm_fix.py
+@@ -0,0 +1,42 @@
++import numpy as np
++import matplotlib.colors as colors
++
++# Test case 1: Normal case with positive vmin and vmax
++print("Test 1: Normal case with positive vmin and vmax")
++try:
++    norm = colors.LogNorm(vmin=1, vmax=100)
++    data = np.array([10, 20, 30])
++    result = norm(data)
++    print("Success: Normal case works")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Test case 2: Edge case with vmin=0
++print("\nTest 2: Edge case with vmin=0")
++try:
++    norm = colors.LogNorm(vmin=0, vmax=100)
++    data = np.array([10, 20, 30])
++    result = norm(data)
++    print("Success: vmin=0 case works")
++except Exception as e:
++    print(f"Error (expected): {e}")
++
++# Test case 3: Edge case with negative vmin
++print("\nTest 3: Edge case with negative vmin")
++try:
++    norm = colors.LogNorm(vmin=-1, vmax=100)
++    data = np.array([10, 20, 30])
++    result = norm(data)
++    print("Success: negative vmin case works")
++except Exception as e:
++    print(f"Error (expected): {e}")
++
++# Test case 4: Edge case with negative vmax
++print("\nTest 4: Edge case with negative vmax")
++try:
++    norm = colors.LogNorm(vmin=1, vmax=-100)
++    data = np.array([10, 20, 30])
++    result = norm(data)
++    print("Success: negative vmax case works")
++except Exception as e:
++    print(f"Error (expected): {e}")

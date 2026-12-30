@@ -1,0 +1,215 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 000000000..b5cab3e8c
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,67 @@
++import pandas as pd
++import numpy as np
++from sklearn.base import BaseEstimator, TransformerMixin
++from sklearn import set_config
++from sklearn.pipeline import make_union
++
++# Test case 1: Original issue - transformer that aggregates data
++index = pd.date_range(start="2020-01-01", end="2020-01-05", inclusive="left", freq="H")
++data = pd.DataFrame(index=index, data=[10] * len(index), columns=["value"])
++data["date"] = index.date
++
++class AggregatingTransformer(BaseEstimator, TransformerMixin):
++    def fit(self, X: pd.DataFrame, y=None, **kwargs):
++        return self
++
++    def transform(self, X: pd.DataFrame, y=None) -> pd.DataFrame:
++        return X["value"].groupby(X["date"]).sum()
++
++# Test case 2: Transformer that doesn't change shape
++class IdentityTransformer(BaseEstimator, TransformerMixin):
++    def fit(self, X: pd.DataFrame, y=None, **kwargs):
++        return self
++
++    def transform(self, X: pd.DataFrame, y=None) -> pd.DataFrame:
++        return X[["value"]]
++
++# Test case 3: Transformer that changes shape but not index
++class ShapeChangingTransformer(BaseEstimator, TransformerMixin):
++    def fit(self, X: pd.DataFrame, y=None, **kwargs):
++        return self
++
++    def transform(self, X: pd.DataFrame, y=None) -> pd.DataFrame:
++        # Return only first 10 rows
++        return X[["value"]].iloc[:10]
++
++print("=== Test Case 1: Aggregating Transformer ===")
++set_config(transform_output="pandas")
++try:
++    result = make_union(AggregatingTransformer()).fit_transform(data)
++    print("SUCCESS: Aggregating transformer works")
++    print(result)
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print("\n=== Test Case 2: Identity Transformer ===")
++try:
++    result = make_union(IdentityTransformer()).fit_transform(data)
++    print("SUCCESS: Identity transformer works")
++    print(result.head())
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print("\n=== Test Case 3: Shape Changing Transformer ===")
++try:
++    result = make_union(ShapeChangingTransformer()).fit_transform(data)
++    print("SUCCESS: Shape changing transformer works")
++    print(result)
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print("\n=== Test Case 4: Multiple Transformers ===")
++try:
++    result = make_union(AggregatingTransformer(), IdentityTransformer()).fit_transform(data)
++    print("SUCCESS: Multiple transformers work")
++    print(result)
++except Exception as e:
++    print(f"FAILED: {e}")
+diff --git a/original_issue_test.py b/original_issue_test.py
+new file mode 100644
+index 000000000..3e193b9c3
+--- /dev/null
++++ b/original_issue_test.py
+@@ -0,0 +1,30 @@
++import pandas as pd
++from sklearn.base import BaseEstimator, TransformerMixin
++from sklearn import set_config
++from sklearn.pipeline import make_union
++
++# Exact reproduction of the original issue
++index = pd.date_range(start="2020-01-01", end="2020-01-05", inclusive="left", freq="H")
++data = pd.DataFrame(index=index, data=[10] * len(index), columns=["value"])
++data["date"] = index.date
++
++class MyTransformer(BaseEstimator, TransformerMixin):
++    def fit(self, X: pd.DataFrame, y=None, **kwargs):
++        return self
++
++    def transform(self, X: pd.DataFrame, y=None) -> pd.DataFrame:
++        return X["value"].groupby(X["date"]).sum()
++
++# This should work now
++set_config(transform_output="pandas")
++try:
++    result = make_union(MyTransformer()).fit_transform(data)
++    print("SUCCESS: Original issue is fixed!")
++    print("Result type:", type(result))
++    print("Result shape:", result.shape)
++    print("Result:")
++    print(result)
++except Exception as e:
++    print(f"FAILED: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..2e7b491d3
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,35 @@
++import pandas as pd
++from sklearn.base import BaseEstimator, TransformerMixin
++from sklearn import set_config
++from sklearn.pipeline import make_union
++
++index = pd.date_range(start="2020-01-01", end="2020-01-05", inclusive="left", freq="H")
++data = pd.DataFrame(index=index, data=[10] * len(index), columns=["value"])
++data["date"] = index.date
++
++
++class MyTransformer(BaseEstimator, TransformerMixin):
++    def fit(self, X: pd.DataFrame, y=None, **kwargs):
++        return self
++
++    def transform(self, X: pd.DataFrame, y=None) -> pd.DataFrame:
++        return X["value"].groupby(X["date"]).sum()
++
++
++# This works.
++print("Testing with default output:")
++set_config(transform_output="default")
++result = make_union(MyTransformer()).fit_transform(data)
++print(result)
++print()
++
++# This does not work.
++print("Testing with pandas output:")
++set_config(transform_output="pandas")
++try:
++    result = make_union(MyTransformer()).fit_transform(data)
++    print(result)
++except Exception as e:
++    print(f"Error: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/sklearn/utils/_set_output.py b/sklearn/utils/_set_output.py
+index 335773c6a..7a6e5f8e9 100644
+--- a/sklearn/utils/_set_output.py
++++ b/sklearn/utils/_set_output.py
+@@ -56,7 +56,11 @@ def _wrap_in_pandas_container(
+         if columns is not None:
+             data_to_wrap.columns = columns
+         if index is not None:
+-            data_to_wrap.index = index
++            try:
++                if len(data_to_wrap) == len(index):
++                    data_to_wrap.index = index
++            except (TypeError, AttributeError):
++                pass
+         return data_to_wrap
+ 
+     return pd.DataFrame(data_to_wrap, index=index, columns=columns)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 000000000..55bcf8314
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,42 @@
++import pytest
++import pandas as pd
++import numpy as np
++from sklearn.base import BaseEstimator, TransformerMixin
++from sklearn import set_config
++from sklearn.pipeline import make_union
++
++class AggregatingTransformer(BaseEstimator, TransformerMixin):
++    def fit(self, X, y=None):
++        return self
++
++    def transform(self, X):
++        # This transformer aggregates data, changing the shape and index
++        return X.sum(axis=1).to_frame('sum')
++
++def test_feature_union_with_aggregating_transformer_pandas_output():
++    """Test that FeatureUnion works with aggregating transformers when using pandas output."""
++    # Create test data
++    df = pd.DataFrame({
++        'a': [1, 2, 3, 4],
++        'b': [5, 6, 7, 8]
++    })
++    
++    # Test with pandas output
++    set_config(transform_output="pandas")
++    
++    # This should not raise an exception
++    union = make_union(AggregatingTransformer())
++    result = union.fit_transform(df)
++    
++    # Check that result is a DataFrame
++    assert isinstance(result, pd.DataFrame)
++    
++    # Check shape
++    assert result.shape == (4, 1)
++    
++    # Check column name
++    assert result.columns.tolist() == ['sum']
++
++if __name__ == "__main__":
++    test_feature_union_with_aggregating_transformer_pandas_output()
++    print("Test passed!")

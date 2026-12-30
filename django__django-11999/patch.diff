@@ -1,0 +1,224 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..b2a185e561
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,87 @@
++import sys
++import os
++
++# Add the current directory to the path so we can import django
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal settings module
++import django
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Test the fix
++from django.db import models
++
++# Test 1: Custom get_FOO_display method should be preserved
++class FooBarCustom(models.Model):
++    foo_bar = models.CharField("foo", choices=[(1, 'foo'), (2, 'bar')])
++    
++    def get_foo_bar_display(self):
++        return "custom_value"
++    
++    class Meta:
++        app_label = 'test'
++
++# Test 2: Default behavior should still work
++class FooBarDefault(models.Model):
++    foo_bar = models.CharField("foo", choices=[(1, 'foo'), (2, 'bar')])
++    
++    class Meta:
++        app_label = 'test'
++
++# Test 3: Multiple fields with choices
++class MultiFieldModel(models.Model):
++    field1 = models.CharField("field1", choices=[(1, 'one'), (2, 'two')])
++    field2 = models.IntegerField("field2", choices=[(3, 'three'), (4, 'four')])
++    
++    def get_field1_display(self):
++        return "custom_one"
++    
++    class Meta:
++        app_label = 'test'
++
++print("Running comprehensive tests...")
++
++# Test 1
++instance1 = FooBarCustom(foo_bar=1)
++result1 = instance1.get_foo_bar_display()
++print(f"Test 1 - Custom method: {result1}")
++assert result1 == "custom_value", f"Expected 'custom_value', got '{result1}'"
++print("[PASS] Test 1 passed: Custom get_FOO_display method is preserved")
++
++# Test 2
++instance2 = FooBarDefault(foo_bar=1)
++result2 = instance2.get_foo_bar_display()
++print(f"Test 2 - Default method: {result2}")
++assert result2 == "foo", f"Expected 'foo', got '{result2}'"
++print("[PASS] Test 2 passed: Default get_FOO_display method works correctly")
++
++# Test 3
++instance3 = MultiFieldModel(field1=1, field2=3)
++result3a = instance3.get_field1_display()
++result3b = instance3.get_field2_display()
++print(f"Test 3a - Custom field1 method: {result3a}")
++print(f"Test 3b - Default field2 method: {result3b}")
++assert result3a == "custom_one", f"Expected 'custom_one', got '{result3a}'"
++assert result3b == "three", f"Expected 'three', got '{result3b}'"
++print("[PASS] Test 3 passed: Mixed custom/default methods work correctly")
++
++print("\nAll tests passed! The fix is working correctly.")
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index ee45bb941e..aa86ec326e 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -763,7 +763,8 @@ class Field(RegisterLookupMixin):
+             if not getattr(cls, self.attname, None):
+                 setattr(cls, self.attname, self.descriptor_class(self))
+         if self.choices is not None:
+-            setattr(cls, 'get_%s_display' % self.name,
++            if not getattr(cls, 'get_%s_display' % self.name, None):
++                setattr(cls, 'get_%s_display' % self.name,
+                     partialmethod(cls._get_FIELD_display, field=self))
+ 
+     def get_filter_kwargs_for_object(self, obj):
+diff --git a/test_default.py b/test_default.py
+new file mode 100644
+index 0000000000..30afb8b3b6
+--- /dev/null
++++ b/test_default.py
+@@ -0,0 +1,51 @@
++import sys
++import os
++
++# Add the current directory to the path so we can import django
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal settings module
++import django
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Now test the default behavior
++from django.db import models
++
++class FooBarDefault(models.Model):
++    foo_bar = models.CharField("foo", choices=[(1, 'foo'), (2, 'bar')])
++    
++    def __str__(self):
++        return self.get_foo_bar_display()
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the model
++instance = FooBarDefault(foo_bar=1)
++result = instance.get_foo_bar_display()
++print(f"Result: {result}")
++
++# Check if the default method works correctly
++if result == "foo":
++    print("SUCCESS: Default get_foo_bar_display method works correctly")
++else:
++    print("FAILURE: Default get_foo_bar_display method is not working")
+diff --git a/test_override.py b/test_override.py
+new file mode 100644
+index 0000000000..f1022f4bdd
+--- /dev/null
++++ b/test_override.py
+@@ -0,0 +1,54 @@
++import sys
++import os
++
++# Add the current directory to the path so we can import django
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal settings module
++import django
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Now test the fix
++from django.db import models
++
++class FooBar(models.Model):
++    foo_bar = models.CharField("foo", choices=[(1, 'foo'), (2, 'bar')])
++    
++    def __str__(self):
++        return self.get_foo_bar_display()
++    
++    def get_foo_bar_display(self):
++        return "something"
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the model
++instance = FooBar(foo_bar=1)
++result = instance.get_foo_bar_display()
++print(f"Result: {result}")
++
++# Check if the method is correctly overridden
++if result == "something":
++    print("SUCCESS: Custom get_foo_bar_display method is preserved")
++else:
++    print("FAILURE: Custom get_foo_bar_display method was overridden")

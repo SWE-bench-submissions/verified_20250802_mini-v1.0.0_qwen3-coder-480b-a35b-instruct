@@ -1,0 +1,84 @@
+diff --git a/django/contrib/auth/forms.py b/django/contrib/auth/forms.py
+index d73d1c8495..ffa9109be8 100644
+--- a/django/contrib/auth/forms.py
++++ b/django/contrib/auth/forms.py
+@@ -141,6 +141,7 @@ class UserCreationForm(forms.ModelForm):
+         user.set_password(self.cleaned_data["password1"])
+         if commit:
+             user.save()
++            self._save_m2m()
+         return user
+ 
+ 
+diff --git a/test_user_creation_form.py b/test_user_creation_form.py
+new file mode 100644
+index 0000000000..fcb3bbf600
+--- /dev/null
++++ b/test_user_creation_form.py
+@@ -0,0 +1,66 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django import forms
++from django.contrib.auth.models import User, Group
++from django.contrib.auth.forms import UserCreationForm
++
++# Create a custom User model with a ManyToManyField for testing
++from django.db import models
++
++# Add a ManyToManyField to the User model for testing
++User.add_to_class('groups_test', models.ManyToManyField(Group, blank=True))
++
++# Create a custom form that includes the ManyToManyField
++class CustomUserCreationForm(UserCreationForm):
++    groups_test = forms.ModelMultipleChoiceField(queryset=Group.objects.all(), required=False)
++    
++    class Meta(UserCreationForm.Meta):
++        fields = UserCreationForm.Meta.fields + ('groups_test',)
++
++# Test the fix
++if __name__ == "__main__":
++    # Create some test groups
++    group1 = Group.objects.create(name='Group 1')
++    group2 = Group.objects.create(name='Group 2')
++    
++    # Create form data with ManyToManyField values
++    form_data = {
++        'username': 'testuser',
++        'password1': 'testpassword123',
++        'password2': 'testpassword123',
++        'groups_test': [group1.pk, group2.pk],
++    }
++    
++    # Test the form
++    form = CustomUserCreationForm(data=form_data)
++    if form.is_valid():
++        user = form.save()
++        print(f"User created: {user.username}")
++        print(f"User groups: {list(user.groups_test.all())}")
++        print("Test passed!")
++    else:
++        print("Form errors:", form.errors)
++        print("Test failed!")

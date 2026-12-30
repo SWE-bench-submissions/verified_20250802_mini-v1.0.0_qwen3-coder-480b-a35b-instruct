@@ -1,0 +1,999 @@
+diff --git a/after_method.txt b/after_method.txt
+new file mode 100644
+index 0000000000..e083899878
+--- /dev/null
++++ b/after_method.txt
+@@ -0,0 +1,13 @@
++                row = self.connection.ops.fetch_returned_insert_columns(cursor, self.returning_params)
++                if self.returning_fields:
++                    converters = self.get_converters([Col(None, f) for f in self.returning_fields])
++                    row = tuple(self.apply_converters([row], converters))[0]
++                return [row]
++            return [(self.connection.ops.last_insert_id(
++                cursor, self.query.get_meta().db_table, self.query.get_meta().pk.column
++            ),)]
++
++class SQLDeleteCompiler(SQLCompiler):
++    @cached_property
++    def single_alias(self):
++        # Ensure base table is in aliases.
+diff --git a/before_method.txt b/before_method.txt
+new file mode 100644
+index 0000000000..b7eaaa74c2
+--- /dev/null
++++ b/before_method.txt
+@@ -0,0 +1,8 @@
++        else:
++            if ignore_conflicts_suffix_sql:
++                result.append(ignore_conflicts_suffix_sql)
++            return [
++                (" ".join(result + ["VALUES (%s)" % ", ".join(p)]), vals)
++                for p, vals in zip(placeholder_rows, param_rows)
++            ]
++
+diff --git a/better_test.py b/better_test.py
+new file mode 100644
+index 0000000000..f2749b9b5f
+--- /dev/null
++++ b/better_test.py
+@@ -0,0 +1,118 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models.sql.compiler import SQLInsertCompiler
++from django.db.models.sql.subqueries import InsertQuery
++
++# Define a wrapper class
++class MyIntWrapper:
++    def __init__(self, value):
++        self.value = int(value)
++    
++    def __int__(self):
++        return self.value
++    
++    def __str__(self):
++        return f"<MyIntWrapper: {self.value}>"
++    
++    def __repr__(self):
++        return f"<MyIntWrapper: {self.value}>"
++    
++    def __eq__(self, other):
++        if isinstance(other, MyIntWrapper):
++            return self.value == other.value
++        elif isinstance(other, int):
++            return self.value == other
++        return False
++
++# Define a custom field with from_db_value
++class MyAutoField(models.BigAutoField):
++    def from_db_value(self, value, expression, connection):
++        print(f"from_db_value called with value: {value}, type: {type(value)}")
++        if value is None:
++            return None
++        return MyIntWrapper(value)
++    
++    def get_prep_value(self, value):
++        if value is None:
++            return None
++        if isinstance(value, MyIntWrapper):
++            return int(value)
++        return int(value)
++
++# Define a model that uses the custom field
++class AutoModel(models.Model):
++    id = MyAutoField(primary_key=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test our compiler fix directly
++print("Testing compiler fix directly...")
++
++from django.db import connection
++from django.db.models.expressions import Col
++
++# Create the table first
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(AutoModel)
++
++# Create a proper InsertQuery and compiler
++query = InsertQuery(AutoModel)
++# Add an object to the query
++obj = AutoModel()
++query.objs = [obj]
++
++compiler = SQLInsertCompiler(query, connection, 'default')
++
++# Mock the features to simulate a database that supports returning columns
++original_can_return_columns = connection.features.can_return_columns_from_insert
++original_fetch_returned = connection.ops.fetch_returned_insert_columns
++
++# Temporarily enable returning columns support
++connection.features.can_return_columns_from_insert = True
++
++# Mock the fetch_returned_insert_columns method to return a test value
++def mock_fetch_returned(cursor, params):
++    return (1,)  # Return an integer ID
++
++connection.ops.fetch_returned_insert_columns = mock_fetch_returned
++
++try:
++    # Test the execute_sql method with returning fields
++    print("Calling execute_sql with returning_fields...")
++    result = compiler.execute_sql(returning_fields=[AutoModel._meta.pk])
++    print(f"Result: {result}")
++    print(f"Result type: {type(result)}")
++    if result:
++        print(f"First row: {result[0]}")
++        if result[0]:
++            print(f"First value: {result[0][0]}, type: {type(result[0][0])}")
++finally:
++    # Restore original values
++    connection.features.can_return_columns_from_insert = original_can_return_columns
++    connection.ops.fetch_returned_insert_columns = original_fetch_returned
++
++print("Test completed.")
+diff --git a/debug_test.py b/debug_test.py
+new file mode 100644
+index 0000000000..ea1d9ab0ad
+--- /dev/null
++++ b/debug_test.py
+@@ -0,0 +1,88 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++)
++
++django.setup()
++
++from django.db import models
++from django.db.backends.sqlite3.features import DatabaseFeatures
++
++# Check SQLite features
++from django.db import connection
++features = connection.features
++print(f"can_return_columns_from_insert: {features.can_return_columns_from_insert}")
++print(f"can_return_rows_from_bulk_insert: {features.can_return_rows_from_bulk_insert}")
++
++# Define a wrapper class
++class MyIntWrapper:
++    def __init__(self, value):
++        self.value = int(value)
++    
++    def __int__(self):
++        return self.value
++    
++    def __str__(self):
++        return f"<MyIntWrapper: {self.value}>"
++    
++    def __repr__(self):
++        return f"<MyIntWrapper: {self.value}>"
++    
++    def __eq__(self, other):
++        if isinstance(other, MyIntWrapper):
++            return self.value == other.value
++        elif isinstance(other, int):
++            return self.value == other
++        return False
++
++# Define a custom field with from_db_value
++class MyAutoField(models.BigAutoField):
++    def from_db_value(self, value, expression, connection):
++        print(f"from_db_value called with value: {value}, type: {type(value)}")
++        if value is None:
++            return None
++        return MyIntWrapper(value)
++    
++    def get_prep_value(self, value):
++        if value is None:
++            return None
++        if isinstance(value, MyIntWrapper):
++            return int(value)
++        return int(value)
++
++# Define a model that uses the custom field
++class AutoModel(models.Model):
++    id = MyAutoField(primary_key=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(AutoModel)
++
++# Test the fix
++print("Testing field converter fix...")
++
++# Test 1: Create an instance and check if the returned ID is wrapped
++print("Test 1: Creating instance with objects.create()")
++am1 = AutoModel.objects.create()
++print(f"am1.id = {am1.id} (type: {type(am1.id)})")
+diff --git a/django/db/models/sql/compiler.py b/django/db/models/sql/compiler.py
+index f02199d97c..4b2716c88a 100644
+--- a/django/db/models/sql/compiler.py
++++ b/django/db/models/sql/compiler.py
+@@ -6,7 +6,7 @@ from itertools import chain
+ from django.core.exceptions import EmptyResultSet, FieldError
+ from django.db import DatabaseError, NotSupportedError
+ from django.db.models.constants import LOOKUP_SEP
+-from django.db.models.expressions import F, OrderBy, RawSQL, Ref, Value
++from django.db.models.expressions import Col, F, OrderBy, RawSQL, Ref, Value
+ from django.db.models.functions import Cast, Random
+ from django.db.models.query_utils import Q, select_related_descend
+ from django.db.models.sql.constants import (
+@@ -1400,6 +1400,7 @@ class SQLInsertCompiler(SQLCompiler):
+                 for p, vals in zip(placeholder_rows, param_rows)
+             ]
+ 
++
+     def execute_sql(self, returning_fields=None):
+         assert not (
+             returning_fields and len(self.query.objs) != 1 and
+@@ -1412,15 +1413,21 @@ class SQLInsertCompiler(SQLCompiler):
+             if not self.returning_fields:
+                 return []
+             if self.connection.features.can_return_rows_from_bulk_insert and len(self.query.objs) > 1:
+-                return self.connection.ops.fetch_returned_insert_rows(cursor)
++                rows = self.connection.ops.fetch_returned_insert_rows(cursor)
++                if self.returning_fields:
++                    converters = self.get_converters([Col(None, f) for f in self.returning_fields])
++                    rows = list(self.apply_converters(rows, converters))
++                return rows
+             if self.connection.features.can_return_columns_from_insert:
+                 assert len(self.query.objs) == 1
+-                return [self.connection.ops.fetch_returned_insert_columns(cursor, self.returning_params)]
++                row = self.connection.ops.fetch_returned_insert_columns(cursor, self.returning_params)
++                if self.returning_fields:
++                    converters = self.get_converters([Col(None, f) for f in self.returning_fields])
++                    row = tuple(self.apply_converters([row], converters))[0]
++                return [row]
+             return [(self.connection.ops.last_insert_id(
+                 cursor, self.query.get_meta().db_table, self.query.get_meta().pk.column
+             ),)]
+-
+-
+ class SQLDeleteCompiler(SQLCompiler):
+     @cached_property
+     def single_alias(self):
+diff --git a/execute_sql_patch.txt b/execute_sql_patch.txt
+new file mode 100644
+index 0000000000..3a9037d359
+--- /dev/null
++++ b/execute_sql_patch.txt
+@@ -0,0 +1,16 @@
++15c15
++<                 return self.connection.ops.fetch_returned_insert_rows(cursor)
++---
++>                 rows = self.connection.ops.fetch_returned_insert_rows(cursor)
++>                 if self.returning_fields:
++>                     converters = self.get_converters([Col(None, f) for f in self.returning_fields])
++>                     rows = list(self.apply_converters(rows, converters))
++>                 return rows
++18c18,22
++<                 return [self.connection.ops.fetch_returned_insert_columns(cursor, self.returning_params)]
++---
++>                 row = self.connection.ops.fetch_returned_insert_columns(cursor, self.returning_params)
++>                 if self.returning_fields:
++>                     converters = self.get_converters([Col(None, f) for f in self.returning_fields])
++>                     row = tuple(self.apply_converters([row], converters))[0]
++>                 return [row]
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..aa11fc8b7d
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,129 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models.sql.compiler import SQLInsertCompiler
++from django.db.models.sql.subqueries import InsertQuery
++
++# Define a wrapper class
++class MyIntWrapper:
++    def __init__(self, value):
++        self.value = int(value)
++    
++    def __int__(self):
++        return self.value
++    
++    def __str__(self):
++        return f"<MyIntWrapper: {self.value}>"
++    
++    def __repr__(self):
++        return f"<MyIntWrapper: {self.value}>"
++    
++    def __eq__(self, other):
++        if isinstance(other, MyIntWrapper):
++            return self.value == other.value
++        elif isinstance(other, int):
++            return self.value == other
++        return False
++
++# Define a custom field with from_db_value
++class MyAutoField(models.BigAutoField):
++    def from_db_value(self, value, expression, connection):
++        print(f"from_db_value called with value: {value}, type: {type(value)}")
++        if value is None:
++            return None
++        return MyIntWrapper(value)
++    
++    def get_prep_value(self, value):
++        if value is None:
++            return None
++        if isinstance(value, MyIntWrapper):
++            return int(value)
++        return int(value)
++
++# Define a model that uses the custom field
++class AutoModel(models.Model):
++    id = MyAutoField(primary_key=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test our compiler fix directly
++print("Testing compiler fix directly...")
++
++from django.db import connection
++from django.db.models.expressions import Col
++
++# Create the table first
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(AutoModel)
++
++# Create a proper InsertQuery and compiler
++query = InsertQuery(AutoModel)
++# Add an object to the query
++obj = AutoModel()
++query.objs = [obj]
++
++compiler = SQLInsertCompiler(query, connection, 'default')
++
++# Mock the features to simulate a database that supports returning columns
++original_can_return_columns = connection.features.can_return_columns_from_insert
++original_fetch_returned = connection.ops.fetch_returned_insert_columns
++original_return_insert = connection.ops.return_insert_columns
++
++# Temporarily enable returning columns support
++connection.features.can_return_columns_from_insert = True
++
++# Mock the return_insert_columns method
++def mock_return_insert(fields):
++    return 'RETURNING id', ()
++
++# Mock the fetch_returned_insert_columns method to return a test value
++def mock_fetch_returned(cursor, params):
++    return (1,)  # Return an integer ID
++
++connection.ops.return_insert_columns = mock_return_insert
++connection.ops.fetch_returned_insert_columns = mock_fetch_returned
++
++try:
++    # Test the execute_sql method with returning fields
++    print("Calling execute_sql with returning_fields...")
++    result = compiler.execute_sql(returning_fields=[AutoModel._meta.pk])
++    print(f"Result: {result}")
++    print(f"Result type: {type(result)}")
++    if result:
++        print(f"First row: {result[0]}")
++        if result[0]:
++            print(f"First value: {result[0][0]}, type: {type(result[0][0])}")
++            if hasattr(result[0][0], 'value'):  # Check if it's our wrapper
++                print("SUCCESS: Value was converted to MyIntWrapper!")
++            else:
++                print("FAILURE: Value was not converted to MyIntWrapper!")
++finally:
++    # Restore original values
++    connection.features.can_return_columns_from_insert = original_can_return_columns
++    connection.ops.fetch_returned_insert_columns = original_fetch_returned
++    connection.ops.return_insert_columns = original_return_insert
++
++print("Test completed.")
+diff --git a/fixed_method.py b/fixed_method.py
+new file mode 100644
+index 0000000000..08b50d3990
+--- /dev/null
++++ b/fixed_method.py
+@@ -0,0 +1,27 @@
++    def execute_sql(self, returning_fields=None):
++        assert not (
++            returning_fields and len(self.query.objs) != 1 and
++            not self.connection.features.can_return_rows_from_bulk_insert
++        )
++        self.returning_fields = returning_fields
++        with self.connection.cursor() as cursor:
++            for sql, params in self.as_sql():
++                cursor.execute(sql, params)
++            if not self.returning_fields:
++                return []
++            if self.connection.features.can_return_rows_from_bulk_insert and len(self.query.objs) > 1:
++                rows = self.connection.ops.fetch_returned_insert_rows(cursor)
++                if self.returning_fields:
++                    converters = self.get_converters([Col(None, f) for f in self.returning_fields])
++                    rows = list(self.apply_converters(rows, converters))
++                return rows
++            if self.connection.features.can_return_columns_from_insert:
++                assert len(self.query.objs) == 1
++                row = self.connection.ops.fetch_returned_insert_columns(cursor, self.returning_params)
++                if self.returning_fields:
++                    converters = self.get_converters([Col(None, f) for f in self.returning_fields])
++                    row = tuple(self.apply_converters([row], converters))[0]
++                return [row]
++            return [(self.connection.ops.last_insert_id(
++                cursor, self.query.get_meta().db_table, self.query.get_meta().pk.column
++            ),)]
+diff --git a/new_compiler.py b/new_compiler.py
+new file mode 100644
+index 0000000000..44bc1e5eec
+--- /dev/null
++++ b/new_compiler.py
+@@ -0,0 +1,48 @@
++        else:
++            if ignore_conflicts_suffix_sql:
++                result.append(ignore_conflicts_suffix_sql)
++            return [
++                (" ".join(result + ["VALUES (%s)" % ", ".join(p)]), vals)
++                for p, vals in zip(placeholder_rows, param_rows)
++            ]
++
++    def execute_sql(self, returning_fields=None):
++        assert not (
++            returning_fields and len(self.query.objs) != 1 and
++            not self.connection.features.can_return_rows_from_bulk_insert
++        )
++        self.returning_fields = returning_fields
++        with self.connection.cursor() as cursor:
++            for sql, params in self.as_sql():
++                cursor.execute(sql, params)
++            if not self.returning_fields:
++                return []
++            if self.connection.features.can_return_rows_from_bulk_insert and len(self.query.objs) > 1:
++                rows = self.connection.ops.fetch_returned_insert_rows(cursor)
++                if self.returning_fields:
++                    converters = self.get_converters([Col(None, f) for f in self.returning_fields])
++                    rows = list(self.apply_converters(rows, converters))
++                return rows
++            if self.connection.features.can_return_columns_from_insert:
++                assert len(self.query.objs) == 1
++                row = self.connection.ops.fetch_returned_insert_columns(cursor, self.returning_params)
++                if self.returning_fields:
++                    converters = self.get_converters([Col(None, f) for f in self.returning_fields])
++                    row = tuple(self.apply_converters([row], converters))[0]
++                return [row]
++            return [(self.connection.ops.last_insert_id(
++                cursor, self.query.get_meta().db_table, self.query.get_meta().pk.column
++            ),)]
++                row = self.connection.ops.fetch_returned_insert_columns(cursor, self.returning_params)
++                if self.returning_fields:
++                    converters = self.get_converters([Col(None, f) for f in self.returning_fields])
++                    row = tuple(self.apply_converters([row], converters))[0]
++                return [row]
++            return [(self.connection.ops.last_insert_id(
++                cursor, self.query.get_meta().db_table, self.query.get_meta().pk.column
++            ),)]
++
++class SQLDeleteCompiler(SQLCompiler):
++    @cached_property
++    def single_alias(self):
++        # Ensure base table is in aliases.
+diff --git a/new_method.py b/new_method.py
+new file mode 100644
+index 0000000000..08b50d3990
+--- /dev/null
++++ b/new_method.py
+@@ -0,0 +1,27 @@
++    def execute_sql(self, returning_fields=None):
++        assert not (
++            returning_fields and len(self.query.objs) != 1 and
++            not self.connection.features.can_return_rows_from_bulk_insert
++        )
++        self.returning_fields = returning_fields
++        with self.connection.cursor() as cursor:
++            for sql, params in self.as_sql():
++                cursor.execute(sql, params)
++            if not self.returning_fields:
++                return []
++            if self.connection.features.can_return_rows_from_bulk_insert and len(self.query.objs) > 1:
++                rows = self.connection.ops.fetch_returned_insert_rows(cursor)
++                if self.returning_fields:
++                    converters = self.get_converters([Col(None, f) for f in self.returning_fields])
++                    rows = list(self.apply_converters(rows, converters))
++                return rows
++            if self.connection.features.can_return_columns_from_insert:
++                assert len(self.query.objs) == 1
++                row = self.connection.ops.fetch_returned_insert_columns(cursor, self.returning_params)
++                if self.returning_fields:
++                    converters = self.get_converters([Col(None, f) for f in self.returning_fields])
++                    row = tuple(self.apply_converters([row], converters))[0]
++                return [row]
++            return [(self.connection.ops.last_insert_id(
++                cursor, self.query.get_meta().db_table, self.query.get_meta().pk.column
++            ),)]
+diff --git a/new_method.txt b/new_method.txt
+new file mode 100644
+index 0000000000..08b50d3990
+--- /dev/null
++++ b/new_method.txt
+@@ -0,0 +1,27 @@
++    def execute_sql(self, returning_fields=None):
++        assert not (
++            returning_fields and len(self.query.objs) != 1 and
++            not self.connection.features.can_return_rows_from_bulk_insert
++        )
++        self.returning_fields = returning_fields
++        with self.connection.cursor() as cursor:
++            for sql, params in self.as_sql():
++                cursor.execute(sql, params)
++            if not self.returning_fields:
++                return []
++            if self.connection.features.can_return_rows_from_bulk_insert and len(self.query.objs) > 1:
++                rows = self.connection.ops.fetch_returned_insert_rows(cursor)
++                if self.returning_fields:
++                    converters = self.get_converters([Col(None, f) for f in self.returning_fields])
++                    rows = list(self.apply_converters(rows, converters))
++                return rows
++            if self.connection.features.can_return_columns_from_insert:
++                assert len(self.query.objs) == 1
++                row = self.connection.ops.fetch_returned_insert_columns(cursor, self.returning_params)
++                if self.returning_fields:
++                    converters = self.get_converters([Col(None, f) for f in self.returning_fields])
++                    row = tuple(self.apply_converters([row], converters))[0]
++                return [row]
++            return [(self.connection.ops.last_insert_id(
++                cursor, self.query.get_meta().db_table, self.query.get_meta().pk.column
++            ),)]
+diff --git a/original_execute_sql.txt b/original_execute_sql.txt
+new file mode 100644
+index 0000000000..ec7233c58f
+--- /dev/null
++++ b/original_execute_sql.txt
+@@ -0,0 +1,20 @@
++    def execute_sql(self, returning_fields=None):
++        assert not (
++            returning_fields and len(self.query.objs) != 1 and
++            not self.connection.features.can_return_rows_from_bulk_insert
++        )
++        self.returning_fields = returning_fields
++        with self.connection.cursor() as cursor:
++            for sql, params in self.as_sql():
++                cursor.execute(sql, params)
++            if not self.returning_fields:
++                return []
++            if self.connection.features.can_return_rows_from_bulk_insert and len(self.query.objs) > 1:
++                return self.connection.ops.fetch_returned_insert_rows(cursor)
++            if self.connection.features.can_return_columns_from_insert:
++                assert len(self.query.objs) == 1
++                return [self.connection.ops.fetch_returned_insert_columns(cursor, self.returning_params)]
++            return [(self.connection.ops.last_insert_id(
++                cursor, self.query.get_meta().db_table, self.query.get_meta().pk.column
++            ),)]
++
+diff --git a/original_method.txt b/original_method.txt
+new file mode 100644
+index 0000000000..b02980fb8d
+--- /dev/null
++++ b/original_method.txt
+@@ -0,0 +1,30 @@
++    def execute_sql(self, returning_fields=None):
++        assert not (
++            returning_fields and len(self.query.objs) != 1 and
++            not self.connection.features.can_return_rows_from_bulk_insert
++        )
++        self.returning_fields = returning_fields
++        with self.connection.cursor() as cursor:
++            for sql, params in self.as_sql():
++                cursor.execute(sql, params)
++            if not self.returning_fields:
++                return []
++            if self.connection.features.can_return_rows_from_bulk_insert and len(self.query.objs) > 1:
++            if self.connection.features.can_return_rows_from_bulk_insert and len(self.query.objs) > 1:
++                rows = self.connection.ops.fetch_returned_insert_rows(cursor)
++                if self.returning_fields:
++                    converters = self.get_converters([Col(None, f) for f in self.returning_fields])
++                    rows = list(self.apply_converters(rows, converters))
++                return rows
++            if self.connection.features.can_return_columns_from_insert:
++                assert len(self.query.objs) == 1
++                row = self.connection.ops.fetch_returned_insert_columns(cursor, self.returning_params)
++                if self.returning_fields:
++                    converters = self.get_converters([Col(None, f) for f in self.returning_fields])
++                    row = tuple(self.apply_converters([row], converters))[0]
++                return [row]
++            return [(self.connection.ops.last_insert_id(
++                cursor, self.query.get_meta().db_table, self.query.get_meta().pk.column
++            ),)]
++            ),)]
++
+diff --git a/test_converter_fix.py b/test_converter_fix.py
+new file mode 100644
+index 0000000000..1b00a09c8c
+--- /dev/null
++++ b/test_converter_fix.py
+@@ -0,0 +1,110 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models.sql.compiler import SQLInsertCompiler
++from django.db.models.sql.query import Query
++
++# Define a wrapper class
++class MyIntWrapper:
++    def __init__(self, value):
++        self.value = int(value)
++    
++    def __int__(self):
++        return self.value
++    
++    def __str__(self):
++        return f"<MyIntWrapper: {self.value}>"
++    
++    def __repr__(self):
++        return f"<MyIntWrapper: {self.value}>"
++    
++    def __eq__(self, other):
++        if isinstance(other, MyIntWrapper):
++            return self.value == other.value
++        elif isinstance(other, int):
++            return self.value == other
++        return False
++
++# Define a custom field with from_db_value
++class MyAutoField(models.BigAutoField):
++    def from_db_value(self, value, expression, connection):
++        print(f"from_db_value called with value: {value}, type: {type(value)}")
++        if value is None:
++            return None
++        return MyIntWrapper(value)
++    
++    def get_prep_value(self, value):
++        if value is None:
++            return None
++        if isinstance(value, MyIntWrapper):
++            return int(value)
++        return int(value)
++
++# Define a model that uses the custom field
++class AutoModel(models.Model):
++    id = MyAutoField(primary_key=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test our compiler fix directly
++print("Testing compiler fix directly...")
++
++from django.db import connection
++from django.db.models.expressions import Col
++
++# Create a mock query and compiler
++query = Query(AutoModel)
++compiler = SQLInsertCompiler(query, connection, 'default')
++
++# Mock the features to simulate a database that supports returning columns
++original_can_return_columns = connection.features.can_return_columns_from_insert
++original_fetch_returned = connection.ops.fetch_returned_insert_columns
++
++# Temporarily enable returning columns support
++connection.features.can_return_columns_from_insert = True
++
++# Mock the fetch_returned_insert_columns method to return a test value
++def mock_fetch_returned(cursor, params):
++    return (1,)  # Return an integer ID
++
++connection.ops.fetch_returned_insert_columns = mock_fetch_returned
++
++try:
++    # Test the execute_sql method with returning fields
++    print("Calling execute_sql with returning_fields...")
++    result = compiler.execute_sql(returning_fields=[AutoModel._meta.pk])
++    print(f"Result: {result}")
++    print(f"Result type: {type(result)}")
++    if result:
++        print(f"First row: {result[0]}")
++        if result[0]:
++            print(f"First value: {result[0][0]}, type: {type(result[0][0])}")
++finally:
++    # Restore original values
++    connection.features.can_return_columns_from_insert = original_can_return_columns
++    connection.ops.fetch_returned_insert_columns = original_fetch_returned
++
++print("Test completed.")
+diff --git a/test_field_converter.py b/test_field_converter.py
+new file mode 100644
+index 0000000000..d57620fbea
+--- /dev/null
++++ b/test_field_converter.py
+@@ -0,0 +1,96 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++)
++
++django.setup()
++
++from django.db import models
++
++# Define a wrapper class
++class MyIntWrapper:
++    def __init__(self, value):
++        self.value = int(value)
++    
++    def __int__(self):
++        return self.value
++    
++    def __str__(self):
++        return f"<MyIntWrapper: {self.value}>"
++    
++    def __repr__(self):
++        return f"<MyIntWrapper: {self.value}>"
++    
++    def __eq__(self, other):
++        if isinstance(other, MyIntWrapper):
++            return self.value == other.value
++        elif isinstance(other, int):
++            return self.value == other
++        return False
++
++# Define a custom field with from_db_value
++class MyAutoField(models.BigAutoField):
++    def from_db_value(self, value, expression, connection):
++        if value is None:
++            return None
++        return MyIntWrapper(value)
++    
++    def get_prep_value(self, value):
++        if value is None:
++            return None
++        if isinstance(value, MyIntWrapper):
++            return int(value)
++        return int(value)
++
++# Define a model that uses the custom field
++class AutoModel(models.Model):
++    id = MyAutoField(primary_key=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(AutoModel)
++
++# Test the fix
++print("Testing field converter fix...")
++
++# Test 1: Create an instance and check if the returned ID is wrapped
++print("Test 1: Creating instance with objects.create()")
++am1 = AutoModel.objects.create()
++print(f"am1.id = {am1.id} (type: {type(am1.id)})")
++assert isinstance(am1.id, MyIntWrapper), f"Expected MyIntWrapper, got {type(am1.id)}"
++
++# Test 2: Create an instance with bulk_create and check if the returned ID is wrapped
++print("Test 2: Creating instance with bulk_create()")
++ams = [AutoModel()]
++created_ams = AutoModel.objects.bulk_create(ams)
++print(f"created_ams[0].id = {created_ams[0].id} (type: {type(created_ams[0].id)})")
++assert isinstance(created_ams[0].id, MyIntWrapper), f"Expected MyIntWrapper, got {type(created_ams[0].id)}"
++
++# Test 3: Check that queried instances still have the wrapper
++print("Test 3: Querying instance")
++am2 = AutoModel.objects.first()
++print(f"am2.id = {am2.id} (type: {type(am2.id)})")
++assert isinstance(am2.id, MyIntWrapper), f"Expected MyIntWrapper, got {type(am2.id)}"
++
++print("All tests passed!")
+diff --git a/test_field_converter_pg.py b/test_field_converter_pg.py
+new file mode 100644
+index 0000000000..902acb1a6e
+--- /dev/null
++++ b/test_field_converter_pg.py
+@@ -0,0 +1,105 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.postgresql',
++            'NAME': 'testdb',
++            'USER': 'postgres',
++            'PASSWORD': 'postgres',
++            'HOST': 'localhost',
++            'PORT': '5432',
++        }
++    },
++    USE_TZ=True,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++)
++
++django.setup()
++
++from django.db import models
++
++# Define a wrapper class
++class MyIntWrapper:
++    def __init__(self, value):
++        self.value = int(value)
++    
++    def __int__(self):
++        return self.value
++    
++    def __str__(self):
++        return f"<MyIntWrapper: {self.value}>"
++    
++    def __repr__(self):
++        return f"<MyIntWrapper: {self.value}>"
++    
++    def __eq__(self, other):
++        if isinstance(other, MyIntWrapper):
++            return self.value == other.value
++        elif isinstance(other, int):
++            return self.value == other
++        return False
++
++# Define a custom field with from_db_value
++class MyAutoField(models.BigAutoField):
++    def from_db_value(self, value, expression, connection):
++        if value is None:
++            return None
++        return MyIntWrapper(value)
++    
++    def get_prep_value(self, value):
++        if value is None:
++            return None
++        if isinstance(value, MyIntWrapper):
++            return int(value)
++        return int(value)
++
++# Define a model that uses the custom field
++class AutoModel(models.Model):
++    id = MyAutoField(primary_key=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the fix
++print("Testing field converter fix...")
++
++try:
++    # Create the table
++    from django.db import connection
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(AutoModel)
++    
++    # Test 1: Create an instance and check if the returned ID is wrapped
++    print("Test 1: Creating instance with objects.create()")
++    am1 = AutoModel.objects.create()
++    print(f"am1.id = {am1.id} (type: {type(am1.id)})")
++    assert isinstance(am1.id, MyIntWrapper), f"Expected MyIntWrapper, got {type(am1.id)}"
++
++    # Test 2: Create an instance with bulk_create and check if the returned ID is wrapped
++    print("Test 2: Creating instance with bulk_create()")
++    ams = [AutoModel()]
++    created_ams = AutoModel.objects.bulk_create(ams)
++    print(f"created_ams[0].id = {created_ams[0].id} (type: {type(created_ams[0].id)})")
++    assert isinstance(created_ams[0].id, MyIntWrapper), f"Expected MyIntWrapper, got {type(created_ams[0].id)}"
++
++    # Test 3: Check that queried instances still have the wrapper
++    print("Test 3: Querying instance")
++    am2 = AutoModel.objects.first()
++    print(f"am2.id = {am2.id} (type: {type(am2.id)})")
++    assert isinstance(am2.id, MyIntWrapper), f"Expected MyIntWrapper, got {type(am2.id)}"
++
++    print("All tests passed!")
++except Exception as e:
++    print(f"Test failed with error: {e}")
++    import traceback
++    traceback.print_exc()

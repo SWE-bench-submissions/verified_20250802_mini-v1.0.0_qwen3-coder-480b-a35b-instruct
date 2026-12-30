@@ -1,0 +1,193 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 000000000..f91e84f40
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,58 @@
++import numpy as np
++from sklearn import linear_model as lm
++
++print("Testing RidgeClassifierCV with store_cv_values parameter...")
++
++# Test database
++n = 100
++x = np.random.randn(n, 30)
++y = np.random.choice([0, 1], size=n)  # Binary classification labels
++
++# Test 1: Default behavior (store_cv_values=False)
++print("\nTest 1: Default behavior")
++try:
++    rr = lm.RidgeClassifierCV(alphas=np.arange(0.1, 10, 0.1), normalize=True).fit(x, y)
++    print("  Success: RidgeClassifierCV with default parameters worked")
++    print("  Has cv_values_ attribute:", hasattr(rr, 'cv_values_'))
++    print("  Alpha selected:", rr.alpha_)
++except Exception as e:
++    print("  Error:", e)
++
++# Test 2: store_cv_values=True with default cv (None)
++print("\nTest 2: store_cv_values=True with default cv")
++try:
++    rr = lm.RidgeClassifierCV(alphas=np.arange(0.1, 10, 0.1), normalize=True, 
++                              store_cv_values=True).fit(x, y)
++    print("  Success: RidgeClassifierCV with store_cv_values=True worked")
++    print("  Has cv_values_ attribute:", hasattr(rr, 'cv_values_'))
++    if hasattr(rr, 'cv_values_'):
++        print("  cv_values_ shape:", rr.cv_values_.shape)
++    print("  Alpha selected:", rr.alpha_)
++except Exception as e:
++    print("  Error:", e)
++
++# Test 3: store_cv_values=True with cv=None explicitly set
++print("\nTest 3: store_cv_values=True with cv=None")
++try:
++    rr = lm.RidgeClassifierCV(alphas=np.arange(0.1, 10, 0.1), normalize=True, 
++                              store_cv_values=True, cv=None).fit(x, y)
++    print("  Success: RidgeClassifierCV with store_cv_values=True and cv=None worked")
++    print("  Has cv_values_ attribute:", hasattr(rr, 'cv_values_'))
++    if hasattr(rr, 'cv_values_'):
++        print("  cv_values_ shape:", rr.cv_values_.shape)
++    print("  Alpha selected:", rr.alpha_)
++except Exception as e:
++    print("  Error:", e)
++
++# Test 4: store_cv_values=True with cv!=None (should fail)
++print("\nTest 4: store_cv_values=True with cv=5 (should fail)")
++try:
++    rr = lm.RidgeClassifierCV(alphas=np.arange(0.1, 10, 0.1), normalize=True, 
++                              store_cv_values=True, cv=5).fit(x, y)
++    print("  Unexpected success: RidgeClassifierCV with store_cv_values=True and cv=5 worked")
++except ValueError as e:
++    print("  Expected error:", e)
++except Exception as e:
++    print("  Unexpected error:", e)
++
++print("\nAll tests completed!")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..ba15db6ed
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,17 @@
++import numpy as np
++from sklearn import linear_model as lm
++
++# Test database
++n = 100
++x = np.random.randn(n, 30)
++y = np.random.choice([0, 1], size=n)  # Binary classification labels
++
++try:
++    rr = lm.RidgeClassifierCV(alphas=np.arange(0.1, 10, 0.1), normalize=True, 
++                              store_cv_values=True).fit(x, y)
++    print("Success: RidgeClassifierCV with store_cv_values=True worked")
++    print("Has cv_values_ attribute:", hasattr(rr, 'cv_values_'))
++    if hasattr(rr, 'cv_values_'):
++        print("cv_values_ shape:", rr.cv_values_.shape)
++except Exception as e:
++    print("Error:", e)
+diff --git a/sklearn/linear_model/ridge.py b/sklearn/linear_model/ridge.py
+index 911c74ae3..f78849a0c 100644
+--- a/sklearn/linear_model/ridge.py
++++ b/sklearn/linear_model/ridge.py
+@@ -1281,20 +1281,13 @@ class RidgeClassifierCV(LinearClassifierMixin, _BaseRidgeCV):
+         a scorer callable object / function with signature
+         ``scorer(estimator, X, y)``.
+ 
+-    cv : int, cross-validation generator or an iterable, optional
+-        Determines the cross-validation splitting strategy.
+-        Possible inputs for cv are:
+-
+-        - None, to use the efficient Leave-One-Out cross-validation
+-        - integer, to specify the number of folds.
+-        - An object to be used as a cross-validation generator.
+         - An iterable yielding train/test splits.
+ 
++    store_cv_values : boolean, optional, default False
++        Whether to store the cross-validation values.
++
+         Refer :ref:`User Guide <cross_validation>` for the various
+         cross-validation strategies that can be used here.
+-
+-    class_weight : dict or 'balanced', optional
+-        Weights associated with classes in the form ``{class_label: weight}``.
+         If not given, all classes are supposed to have weight one.
+ 
+         The "balanced" mode uses the values of y to automatically adjust
+@@ -1333,10 +1326,10 @@ class RidgeClassifierCV(LinearClassifierMixin, _BaseRidgeCV):
+     advantage of the multi-variate response support in Ridge.
+     """
+     def __init__(self, alphas=(0.1, 1.0, 10.0), fit_intercept=True,
+-                 normalize=False, scoring=None, cv=None, class_weight=None):
++                 normalize=False, scoring=None, cv=None, class_weight=None, store_cv_values=False):
+         super(RidgeClassifierCV, self).__init__(
+             alphas=alphas, fit_intercept=fit_intercept, normalize=normalize,
+-            scoring=scoring, cv=cv)
++            scoring=scoring, cv=cv, store_cv_values=store_cv_values)
+         self.class_weight = class_weight
+ 
+     def fit(self, X, y, sample_weight=None):
+diff --git a/test_cv_none.py b/test_cv_none.py
+new file mode 100644
+index 000000000..abc52c573
+--- /dev/null
++++ b/test_cv_none.py
+@@ -0,0 +1,17 @@
++import numpy as np
++from sklearn import linear_model as lm
++
++# Test database
++n = 100
++x = np.random.randn(n, 30)
++y = np.random.choice([0, 1], size=n)  # Binary classification labels
++
++try:
++    rr = lm.RidgeClassifierCV(alphas=np.arange(0.1, 10, 0.1), normalize=True, 
++                              store_cv_values=True, cv=None).fit(x, y)
++    print("Success: RidgeClassifierCV with store_cv_values=True and cv=None worked")
++    print("Has cv_values_ attribute:", hasattr(rr, 'cv_values_'))
++    if hasattr(rr, 'cv_values_'):
++        print("cv_values_ shape:", rr.cv_values_.shape)
++except Exception as e:
++    print("Error:", e)
+diff --git a/test_cv_not_none.py b/test_cv_not_none.py
+new file mode 100644
+index 000000000..59750ca58
+--- /dev/null
++++ b/test_cv_not_none.py
+@@ -0,0 +1,16 @@
++import numpy as np
++from sklearn import linear_model as lm
++
++# Test database
++n = 100
++x = np.random.randn(n, 30)
++y = np.random.choice([0, 1], size=n)  # Binary classification labels
++
++try:
++    rr = lm.RidgeClassifierCV(alphas=np.arange(0.1, 10, 0.1), normalize=True, 
++                              store_cv_values=True, cv=5).fit(x, y)
++    print("Unexpected success: RidgeClassifierCV with store_cv_values=True and cv=5 worked")
++except ValueError as e:
++    print("Expected error:", e)
++except Exception as e:
++    print("Unexpected error:", e)
+diff --git a/test_default.py b/test_default.py
+new file mode 100644
+index 000000000..32825e20a
+--- /dev/null
++++ b/test_default.py
+@@ -0,0 +1,14 @@
++import numpy as np
++from sklearn import linear_model as lm
++
++# Test database
++n = 100
++x = np.random.randn(n, 30)
++y = np.random.choice([0, 1], size=n)  # Binary classification labels
++
++try:
++    rr = lm.RidgeClassifierCV(alphas=np.arange(0.1, 10, 0.1), normalize=True).fit(x, y)
++    print("Success: RidgeClassifierCV with default parameters worked")
++    print("Has cv_values_ attribute:", hasattr(rr, 'cv_values_'))
++except Exception as e:
++    print("Error:", e)

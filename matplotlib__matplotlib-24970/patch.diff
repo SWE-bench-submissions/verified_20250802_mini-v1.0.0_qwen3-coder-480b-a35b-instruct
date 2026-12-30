@@ -1,0 +1,89 @@
+diff --git a/lib/matplotlib/colors.py b/lib/matplotlib/colors.py
+index 2d3072da04..f1025bd836 100644
+--- a/lib/matplotlib/colors.py
++++ b/lib/matplotlib/colors.py
+@@ -727,9 +727,9 @@ class Colormap:
+                 xa = xa.astype(int)
+         # Set the over-range indices before the under-range;
+         # otherwise the under-range values get converted to over-range.
+-        xa[xa > self.N - 1] = self._i_over
+-        xa[xa < 0] = self._i_under
+-        xa[mask_bad] = self._i_bad
++        xa[xa > self.N - 1] = np.array(self._i_over).astype(xa.dtype)
++        xa[xa < 0] = np.array(self._i_under).astype(xa.dtype)
++        xa[mask_bad] = np.array(self._i_bad).astype(xa.dtype)
+ 
+         lut = self._lut
+         if bytes:
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..63a8880bd7
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,40 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import warnings
++
++# Test various dtypes and array sizes
++test_cases = [
++    np.empty((0, ), dtype=np.uint8),
++    np.empty((0, ), dtype=np.int8),
++    np.empty((0, ), dtype=np.uint16),
++    np.array([0, 1, 2], dtype=np.uint8),
++    np.array([-1, 0, 1, 256], dtype=np.uint8),  # Values that will trigger the conditions
++]
++
++success = True
++
++for i, test_array in enumerate(test_cases):
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        
++        try:
++            result = plt.get_cmap()(test_array)
++            
++            # Check if any deprecation warnings were raised
++            deprecation_warnings = [warning for warning in w if issubclass(warning.category, DeprecationWarning)]
++            
++            if deprecation_warnings:
++                print(f"FAIL: Case {i} - Deprecation warnings occurred:")
++                for warning in deprecation_warnings:
++                    print(f"  {warning.message}")
++                success = False
++            else:
++                print(f"SUCCESS: Case {i} - No deprecation warnings")
++        except Exception as e:
++            print(f"ERROR: Case {i} - Exception occurred: {e}")
++            success = False
++
++if success:
++    print("\nAll tests passed!")
++else:
++    print("\nSome tests failed!")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..ec883004c1
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,20 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import warnings
++
++# Capture warnings
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    
++    # Reproduce the issue from the bug report
++    plt.get_cmap()(np.empty((0, ), dtype=np.uint8))
++    
++    # Check if any deprecation warnings were raised
++    deprecation_warnings = [warning for warning in w if issubclass(warning.category, DeprecationWarning)]
++    
++    if deprecation_warnings:
++        print("FAIL: Deprecation warnings still occur:")
++        for warning in deprecation_warnings:
++            print(f"  {warning.message}")
++    else:
++        print("SUCCESS: No deprecation warnings occurred")

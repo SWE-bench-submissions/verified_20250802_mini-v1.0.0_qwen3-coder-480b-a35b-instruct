@@ -1,0 +1,1021 @@
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index 2bce85beef..aaaf4f2002 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -880,7 +880,7 @@ class Field(RegisterLookupMixin):
+             if hasattr(self.remote_field, 'get_related_field')
+             else 'pk'
+         )
+-        qs = rel_model._default_manager.complex_filter(limit_choices_to)
++        qs = rel_model._default_manager.complex_filter(limit_choices_to).distinct()
+         if ordering:
+             qs = qs.order_by(*ordering)
+         return (blank_choice if include_blank else []) + [
+diff --git a/django/db/models/fields/reverse_related.py b/django/db/models/fields/reverse_related.py
+index 12160add7f..29bfc8e8e3 100644
+--- a/django/db/models/fields/reverse_related.py
++++ b/django/db/models/fields/reverse_related.py
+@@ -150,7 +150,7 @@ class ForeignObjectRel(FieldCacheMixin):
+         initially for utilization by RelatedFieldListFilter.
+         """
+         limit_choices_to = limit_choices_to or self.limit_choices_to
+-        qs = self.related_model._default_manager.complex_filter(limit_choices_to)
++        qs = self.related_model._default_manager.complex_filter(limit_choices_to).distinct()
+         if ordering:
+             qs = qs.order_by(*ordering)
+         return (blank_choice if include_blank else []) + [
+diff --git a/django/forms/models.py b/django/forms/models.py
+index 5d115458a1..f993bb9c98 100644
+--- a/django/forms/models.py
++++ b/django/forms/models.py
+@@ -100,7 +100,7 @@ def apply_limit_choices_to_to_formfield(formfield):
+     if hasattr(formfield, 'queryset') and hasattr(formfield, 'get_limit_choices_to'):
+         limit_choices_to = formfield.get_limit_choices_to()
+         if limit_choices_to is not None:
+-            formfield.queryset = formfield.queryset.complex_filter(limit_choices_to)
++            formfield.queryset = formfield.queryset.complex_filter(limit_choices_to).distinct()
+ 
+ 
+ def fields_for_model(model, fields=None, exclude=None, widgets=None,
+diff --git a/test_all_fixes.py b/test_all_fixes.py
+new file mode 100644
+index 0000000000..75a054f6d0
+--- /dev/null
++++ b/test_all_fixes.py
+@@ -0,0 +1,135 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++from django.db.models import Q
++from django.forms.models import apply_limit_choices_to_to_formfield
++
++# Test models with complex relationships that can cause duplicates
++class Tag(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    tags = models.ManyToManyField(Tag, related_name='authors')
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    authors = models.ManyToManyField(Author, related_name='books')
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Review(models.Model):
++    book = models.ForeignKey(Book, on_delete=models.CASCADE)
++    content = models.TextField()
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Test all three fixed locations
++class ReviewWithLimitedBook(models.Model):
++    review = models.ForeignKey(Review, on_delete=models.CASCADE)
++    # This tests the forms fix
++    limited_book = models.ForeignKey(
++        Book, 
++        on_delete=models.CASCADE,
++        limit_choices_to=Q(authors__tags__name='fiction')
++    )
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Tag)
++    schema_editor.create_model(Author)
++    schema_editor.create_model(Book)
++    schema_editor.create_model(Review)
++    schema_editor.create_model(ReviewWithLimitedBook)
++
++# Create test data that can cause duplicates
++tag1 = Tag.objects.create(name='fiction')
++tag2 = Tag.objects.create(name='bestseller')
++
++author1 = Author.objects.create(name='Author 1')
++author1.tags.add(tag1)
++
++author2 = Author.objects.create(name='Author 2')
++author2.tags.add(tag1)
++author2.tags.add(tag2)  # This author has 2 tags
++
++# Create books
++book1 = Book.objects.create(title='Book 1')
++book1.authors.add(author1)
++
++book2 = Book.objects.create(title='Book 2')
++book2.authors.add(author2)  # This author has 2 tags
++
++book3 = Book.objects.create(title='Book 3')
++book3.authors.add(author1, author2)  # This book has both authors
++
++# Create review
++review1 = Review.objects.create(book=book1, content='Great book')
++
++print("=== Testing Form Field Fix ===")
++# Test the formfield (this uses the first fix)
++formfield = ReviewWithLimitedBook._meta.get_field('limited_book').formfield()
++print("Initial queryset count:", formfield.queryset.count())
++
++from django.forms.models import apply_limit_choices_to_to_formfield
++apply_limit_choices_to_to_formfield(formfield)
++print("After applying limit_choices_to (with fix):")
++print("Queryset count:", formfield.queryset.count())
++print("Queryset results:", list(formfield.queryset))
++
++# Check for duplicates
++results = list(formfield.queryset)
++pks = [r.pk for r in results]
++unique_pks = list(set(pks))
++print("Has duplicates:", len(pks) != len(unique_pks))
++print("Fix working:", not (len(pks) != len(unique_pks)))
++
++print("\n=== Testing Field.get_choices Fix ===")
++# Test the field's get_choices method (this uses the third fix)
++field = ReviewWithLimitedBook._meta.get_field('limited_book')
++choices = field.get_choices()
++print("Field choices count:", len(choices))
++print("Field choices:", choices)
++
++# Extract just the object IDs from choices (skip blank choice)
++object_choices = [choice for choice in choices if choice[0]]  # Skip blank choice
++choice_pks = [choice[0] for choice in object_choices]
++unique_choice_pks = list(set(choice_pks))
++print("Field choices have duplicates:", len(choice_pks) != len(unique_choice_pks))
++print("Field fix working:", not (len(choice_pks) != len(unique_choice_pks)))
+diff --git a/test_duplicate_issue.py b/test_duplicate_issue.py
+new file mode 100644
+index 0000000000..f98169d0eb
+--- /dev/null
++++ b/test_duplicate_issue.py
+@@ -0,0 +1,109 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'tests.model_forms',  # Assuming this is where our models are
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++from django.db.models import Q
++
++# Create test models
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Publisher(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    publisher = models.ForeignKey(Publisher, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class BookReview(models.Model):
++    book = models.ForeignKey(Book, on_delete=models.CASCADE)
++    reviewer_name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create a model with limit_choices_to using Q object with join
++class ReviewWithLimitedBook(models.Model):
++    review = models.ForeignKey(BookReview, on_delete=models.CASCADE)
++    # This should limit choices to books with a specific publisher
++    limited_book = models.ForeignKey(
++        Book, 
++        on_delete=models.CASCADE,
++        limit_choices_to=Q(publisher__name='Test Publisher')
++    )
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++    schema_editor.create_model(Publisher)
++    schema_editor.create_model(Book)
++    schema_editor.create_model(BookReview)
++    schema_editor.create_model(ReviewWithLimitedBook)
++
++# Create test data
++author1 = Author.objects.create(name='Author 1')
++publisher1 = Publisher.objects.create(name='Test Publisher')
++publisher2 = Publisher.objects.create(name='Other Publisher')
++
++# Create books
++book1 = Book.objects.create(title='Book 1', author=author1, publisher=publisher1)
++book2 = Book.objects.create(title='Book 2', author=author1, publisher=publisher1)
++book3 = Book.objects.create(title='Book 3', author=author1, publisher=publisher2)
++
++# Create reviews
++review1 = BookReview.objects.create(book=book1, reviewer_name='Reviewer 1')
++
++# Test the formfield
++formfield = ReviewWithLimitedBook._meta.get_field('limited_book').formfield()
++print("Queryset count:", formfield.queryset.count())
++print("Queryset results:", list(formfield.queryset))
++
++# Apply limit_choices_to
++from django.forms.models import apply_limit_choices_to_to_formfield
++apply_limit_choices_to_to_formfield(formfield)
++print("After applying limit_choices_to:")
++print("Queryset count:", formfield.queryset.count())
++print("Queryset results:", list(formfield.queryset))
++
++# Check for duplicates
++results = list(formfield.queryset)
++unique_results = list(set(results))
++print("Has duplicates:", len(results) != len(unique_results))
+diff --git a/test_duplicate_issue_complex.py b/test_duplicate_issue_complex.py
+new file mode 100644
+index 0000000000..702b334b27
+--- /dev/null
++++ b/test_duplicate_issue_complex.py
+@@ -0,0 +1,134 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++from django.db.models import Q
++
++# Create test models with more complex relationships
++class Category(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    category = models.ForeignKey(Category, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Publisher(models.Model):
++    name = models.CharField(max_length=100)
++    category = models.ForeignKey(Category, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    publisher = models.ForeignKey(Publisher, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class BookReview(models.Model):
++    book = models.ForeignKey(Book, on_delete=models.CASCADE)
++    reviewer_name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create a model with limit_choices_to using Q object with join
++class ReviewWithLimitedBook(models.Model):
++    review = models.ForeignKey(BookReview, on_delete=models.CASCADE)
++    # This should limit choices to books where author and publisher belong to the same category
++    limited_book = models.ForeignKey(
++        Book, 
++        on_delete=models.CASCADE,
++        limit_choices_to=Q(author__category=models.F('publisher__category'))
++    )
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Category)
++    schema_editor.create_model(Author)
++    schema_editor.create_model(Publisher)
++    schema_editor.create_model(Book)
++    schema_editor.create_model(BookReview)
++    schema_editor.create_model(ReviewWithLimitedBook)
++
++# Create test data
++category1 = Category.objects.create(name='Fiction')
++category2 = Category.objects.create(name='Non-Fiction')
++
++author1 = Author.objects.create(name='Author 1', category=category1)
++author2 = Author.objects.create(name='Author 2', category=category2)
++
++publisher1 = Publisher.objects.create(name='Publisher 1', category=category1)  # Same category as author1
++publisher2 = Publisher.objects.create(name='Publisher 2', category=category2)  # Same category as author2
++publisher3 = Publisher.objects.create(name='Publisher 3', category=category1)  # Same category as author1
++
++# Create books
++# Books where author and publisher are in the same category (should match limit_choices_to)
++book1 = Book.objects.create(title='Book 1', author=author1, publisher=publisher1)  # Match
++book2 = Book.objects.create(title='Book 2', author=author1, publisher=publisher3)  # Match
++book3 = Book.objects.create(title='Book 3', author=author2, publisher=publisher2)  # Match
++
++# Books where author and publisher are in different categories (should not match)
++book4 = Book.objects.create(title='Book 4', author=author1, publisher=publisher2)  # No match
++book5 = Book.objects.create(title='Book 5', author=author2, publisher=publisher1)  # No match
++
++# Create reviews
++review1 = BookReview.objects.create(book=book1, reviewer_name='Reviewer 1')
++
++print("All books:", list(Book.objects.all()))
++print("Books matching condition:", list(Book.objects.filter(author__category=models.F('publisher__category'))))
++
++# Test the formfield
++formfield = ReviewWithLimitedBook._meta.get_field('limited_book').formfield()
++print("Initial queryset count:", formfield.queryset.count())
++print("Initial queryset results:", list(formfield.queryset))
++
++# Apply limit_choices_to
++from django.forms.models import apply_limit_choices_to_to_formfield
++apply_limit_choices_to_to_formfield(formfield)
++print("After applying limit_choices_to:")
++print("Queryset count:", formfield.queryset.count())
++print("Queryset results:", list(formfield.queryset))
++
++# Check for duplicates
++results = list(formfield.queryset)
++unique_results = list(set([r.pk for r in results]))
++print("Results PKs:", [r.pk for r in results])
++print("Unique PKs:", unique_results)
++print("Has duplicates:", len(results) != len(unique_results))
++print("Duplicate count:", len(results) - len(unique_results))
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..27ffedeff2
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,101 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++from django.db.models import Q
++from django.forms.models import apply_limit_choices_to_to_formfield
++
++# Test edge cases
++class Category(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    category = models.ForeignKey(Category, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Test with None limit_choices_to
++class ModelWithNoneLimit(models.Model):
++    author = models.ForeignKey(Author, on_delete=models.CASCADE, limit_choices_to=None)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Test with empty dict
++class ModelWithEmptyLimit(models.Model):
++    author = models.ForeignKey(Author, on_delete=models.CASCADE, limit_choices_to={})
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Category)
++    schema_editor.create_model(Author)
++    schema_editor.create_model(ModelWithNoneLimit)
++    schema_editor.create_model(ModelWithEmptyLimit)
++
++# Create test data
++category = Category.objects.create(name='Test')
++author = Author.objects.create(name='Author', category=category)
++
++print("Testing None limit_choices_to:")
++formfield = ModelWithNoneLimit._meta.get_field('author').formfield()
++original_count = formfield.queryset.count()
++apply_limit_choices_to_to_formfield(formfield)
++print("Count unchanged:", formfield.queryset.count() == original_count)
++
++print("\nTesting empty dict limit_choices_to:")
++formfield2 = ModelWithEmptyLimit._meta.get_field('author').formfield()
++original_count2 = formfield2.queryset.count()
++apply_limit_choices_to_to_formfield(formfield2)
++print("Count unchanged:", formfield2.queryset.count() == original_count2)
++
++print("\nTesting callable limit_choices_to:")
++def limit_callable():
++    return {'category__name': 'Test'}
++
++class ModelWithCallableLimit(models.Model):
++    author = models.ForeignKey(Author, on_delete=models.CASCADE, limit_choices_to=limit_callable)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Need to recreate tables for new model
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ModelWithCallableLimit)
++
++formfield3 = ModelWithCallableLimit._meta.get_field('author').formfield()
++print("Initial count:", formfield3.queryset.count())
++apply_limit_choices_to_to_formfield(formfield3)
++print("After applying callable limit:", formfield3.queryset.count())
++print("Correctly filtered:", formfield3.queryset.count() == 1)
+diff --git a/test_fix_basic.py b/test_fix_basic.py
+new file mode 100644
+index 0000000000..1171e6ec37
+--- /dev/null
++++ b/test_fix_basic.py
+@@ -0,0 +1,92 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++from django.db.models import Q
++from django.forms.models import apply_limit_choices_to_to_formfield
++
++# Simple test model
++class Category(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    category = models.ForeignKey(Category, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Test that basic functionality still works
++class SimpleModel(models.Model):
++    author = models.ForeignKey(Author, on_delete=models.CASCADE, limit_choices_to={'category__name': 'Fiction'})
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Category)
++    schema_editor.create_model(Author)
++    schema_editor.create_model(SimpleModel)
++
++# Create test data
++fiction_category = Category.objects.create(name='Fiction')
++non_fiction_category = Category.objects.create(name='Non-Fiction')
++
++author1 = Author.objects.create(name='Author 1', category=fiction_category)
++author2 = Author.objects.create(name='Author 2', category=fiction_category)
++author3 = Author.objects.create(name='Author 3', category=non_fiction_category)
++
++print("All authors:", list(Author.objects.all()))
++print("Fiction authors:", list(Author.objects.filter(category__name='Fiction')))
++
++# Test the formfield
++formfield = SimpleModel._meta.get_field('author').formfield()
++print("Initial queryset count:", formfield.queryset.count())
++print("Initial queryset results:", list(formfield.queryset))
++
++# Apply limit_choices_to
++apply_limit_choices_to_to_formfield(formfield)
++print("After applying limit_choices_to:")
++print("Queryset count:", formfield.queryset.count())
++print("Queryset results:", list(formfield.queryset))
++
++# Verify no duplicates and correct filtering
++results = list(formfield.queryset)
++unique_results = list(set([r.pk for r in results]))
++print("Results PKs:", [r.pk for r in results])
++print("Unique PKs:", unique_results)
++print("Has duplicates:", len(results) != len(unique_results))
++print("Correctly filtered (should be 2):", len(results) == 2)
++
++# Check that only fiction authors are included
++fiction_author_pks = set([author1.pk, author2.pk])
++result_pks = set([r.pk for r in results])
++print("Contains only fiction authors:", result_pks == fiction_author_pks)
+diff --git a/test_fix_q_object.py b/test_fix_q_object.py
+new file mode 100644
+index 0000000000..3decf66a8a
+--- /dev/null
++++ b/test_fix_q_object.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++from django.db.models import Q
++from django.forms.models import apply_limit_choices_to_to_formfield
++
++# Simple test model with Q object
++class Category(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    category = models.ForeignKey(Category, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Test with Q object
++class SimpleModel(models.Model):
++    author = models.ForeignKey(Author, on_delete=models.CASCADE, limit_choices_to=Q(category__name='Fiction'))
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Category)
++    schema_editor.create_model(Author)
++    schema_editor.create_model(SimpleModel)
++
++# Create test data
++fiction_category = Category.objects.create(name='Fiction')
++non_fiction_category = Category.objects.create(name='Non-Fiction')
++
++author1 = Author.objects.create(name='Author 1', category=fiction_category)
++author2 = Author.objects.create(name='Author 2', category=fiction_category)
++author3 = Author.objects.create(name='Author 3', category=non_fiction_category)
++
++print("All authors:", list(Author.objects.all()))
++print("Fiction authors:", list(Author.objects.filter(category__name='Fiction')))
++
++# Test the formfield
++formfield = SimpleModel._meta.get_field('author').formfield()
++print("Initial queryset count:", formfield.queryset.count())
++
++# Apply limit_choices_to
++apply_limit_choices_to_to_formfield(formfield)
++print("After applying limit_choices_to with Q object:")
++print("Queryset count:", formfield.queryset.count())
++print("Queryset results:", list(formfield.queryset))
++
++# Verify no duplicates and correct filtering
++results = list(formfield.queryset)
++unique_results = list(set([r.pk for r in results]))
++print("Results PKs:", [r.pk for r in results])
++print("Unique PKs:", unique_results)
++print("Has duplicates:", len(results) != len(unique_results))
++print("Correctly filtered (should be 2):", len(results) == 2)
+diff --git a/test_join_duplicates.py b/test_join_duplicates.py
+new file mode 100644
+index 0000000000..ef489999c6
+--- /dev/null
++++ b/test_join_duplicates.py
+@@ -0,0 +1,152 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++from django.db.models import Q
++
++# Create test models that can produce duplicates with joins
++class Tag(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    tags = models.ManyToManyField(Tag, related_name='authors')
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    authors = models.ManyToManyField(Author, related_name='books')
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Review(models.Model):
++    book = models.ForeignKey(Book, on_delete=models.CASCADE)
++    content = models.TextField()
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Model with limit_choices_to that involves multiple paths to the same records
++class ReviewWithLimitedBook(models.Model):
++    review = models.ForeignKey(Review, on_delete=models.CASCADE)
++    # Limit to books that have authors with specific tags
++    # This could potentially create duplicates if an author has multiple tags
++    limited_book = models.ForeignKey(
++        Book, 
++        on_delete=models.CASCADE,
++        limit_choices_to=Q(authors__tags__name='fiction')
++    )
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Tag)
++    schema_editor.create_model(Author)
++    schema_editor.create_model(Book)
++    schema_editor.create_model(Review)
++    schema_editor.create_model(ReviewWithLimitedBook)
++
++# Create test data
++tag1 = Tag.objects.create(name='fiction')
++tag2 = Tag.objects.create(name='bestseller')
++
++author1 = Author.objects.create(name='Author 1')
++author1.tags.add(tag1)  # Author has 'fiction' tag
++
++author2 = Author.objects.create(name='Author 2')
++author2.tags.add(tag1)  # Author has 'fiction' tag
++author2.tags.add(tag2)  # Author also has 'bestseller' tag
++
++# Create books
++book1 = Book.objects.create(title='Book 1')
++book1.authors.add(author1)
++
++book2 = Book.objects.create(title='Book 2')
++book2.authors.add(author2)  # This author has 2 tags, might cause duplicates
++
++book3 = Book.objects.create(title='Book 3')
++book3.authors.add(author1, author2)  # This book has both authors
++
++# Create review
++review1 = Review.objects.create(book=book1, content='Great book')
++
++print("All books:", list(Book.objects.all()))
++print("Books with authors having 'fiction' tag:")
++books_with_fiction = Book.objects.filter(authors__tags__name='fiction')
++print("Results:", list(books_with_fiction))
++print("Count:", books_with_fiction.count())
++
++# Check for duplicates in raw query
++from django.db import connection
++with connection.cursor() as cursor:
++    cursor.execute("""
++        SELECT b.id, b.title
++        FROM test_app_book b
++        JOIN test_app_book_authors ba ON b.id = ba.book_id
++        JOIN test_app_author a ON ba.author_id = a.id
++        JOIN test_app_author_tags at ON a.id = at.author_id
++        JOIN test_app_tag t ON at.tag_id = t.id
++        WHERE t.name = 'fiction'
++    """)
++    rows = cursor.fetchall()
++    print("Raw SQL results:", rows)
++    print("Raw SQL count:", len(rows))
++
++# Test the formfield
++formfield = ReviewWithLimitedBook._meta.get_field('limited_book').formfield()
++print("Initial queryset count:", formfield.queryset.count())
++
++# Apply limit_choices_to
++from django.forms.models import apply_limit_choices_to_to_formfield
++apply_limit_choices_to_to_formfield(formfield)
++print("After applying limit_choices_to:")
++print("Queryset count:", formfield.queryset.count())
++print("Queryset results:", list(formfield.queryset))
++
++# Check for duplicates
++results = list(formfield.queryset)
++pks = [r.pk for r in results]
++unique_pks = list(set(pks))
++print("Result PKs:", pks)
++print("Unique PKs:", unique_pks)
++print("Has duplicates:", len(pks) != len(unique_pks))
++if len(pks) != len(unique_pks):
++    print("Duplicate count:", len(pks) - len(unique_pks))
++    
++    # Show which items are duplicated
++    from collections import Counter
++    counter = Counter(pks)
++    duplicates = {pk: count for pk, count in counter.items() if count > 1}
++    print("Duplicated items:", duplicates)
+diff --git a/test_reverse_related_fix.py b/test_reverse_related_fix.py
+new file mode 100644
+index 0000000000..7349caf3ce
+--- /dev/null
++++ b/test_reverse_related_fix.py
+@@ -0,0 +1,125 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++from django.db.models import Q
++
++# Test models for reverse related field
++class Category(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    category = models.ForeignKey(Category, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE, related_name='books')
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Category)
++    schema_editor.create_model(Author)
++    schema_editor.create_model(Book)
++
++# Create test data
++category = Category.objects.create(name='Fiction')
++
++author1 = Author.objects.create(name='Author 1', category=category)
++author2 = Author.objects.create(name='Author 2', category=category)
++
++# Create books
++book1 = Book.objects.create(title='Book 1', author=author1)
++book2 = Book.objects.create(title='Book 2', author=author1)  # Same author
++book3 = Book.objects.create(title='Book 3', author=author2)
++
++print("All books:", list(Book.objects.all()))
++print("Author relations:", Author._meta.related_objects)
++
++# Test reverse related field's get_choices method
++# Create a more complex scenario that can cause duplicates
++# Let's add tags to books to create join scenarios
++class Tag(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class BookTag(models.Model):
++    book = models.ForeignKey(Book, on_delete=models.CASCADE)
++    tag = models.ForeignKey(Tag, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Add tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Tag)
++    schema_editor.create_model(BookTag)
++
++# Add tags
++fiction_tag = Tag.objects.create(name='fiction')
++bestseller_tag = Tag.objects.create(name='bestseller')
++
++# Add tags to books through the join table
++BookTag.objects.create(book=book1, tag=fiction_tag)
++BookTag.objects.create(book=book1, tag=bestseller_tag)  # Book 1 has 2 tags
++BookTag.objects.create(book=book2, tag=fiction_tag)
++BookTag.objects.create(book=book3, tag=fiction_tag)
++
++# Now test the reverse relation
++reverse_relations = list(Author._meta.related_objects)
++print("All reverse relations:", reverse_relations)
++
++for rel in reverse_relations:
++    if rel.name == 'books':
++        print("Found books relation:", rel)
++        # Test get_choices with a limit_choices_to that involves joins
++        # This should trigger the duplicate issue if not fixed
++        choices = rel.get_choices(limit_choices_to=Q(books__booktag__tag__name='fiction'))
++        print("Choices with join condition:", len(choices), "choices")
++        
++        # Check for duplicates
++        object_choices = [choice for choice in choices if choice[0]]  # Skip blank choice
++        choice_pks = [choice[0] for choice in object_choices]
++        unique_choice_pks = list(set(choice_pks))
++        print("Choice PKs:", choice_pks)
++        print("Unique choice PKs:", unique_choice_pks)
++        print("Has duplicates:", len(choice_pks) != len(unique_choice_pks))
++        print("Reverse related fix working:", not (len(choice_pks) != len(unique_choice_pks)))
++        break
++else:
++    print("Books relation not found")

@@ -1,0 +1,38 @@
+diff --git a/django/contrib/sessions/backends/base.py b/django/contrib/sessions/backends/base.py
+index b5453160a5..8a5fc0a6ac 100644
+--- a/django/contrib/sessions/backends/base.py
++++ b/django/contrib/sessions/backends/base.py
+@@ -108,11 +108,13 @@ class SessionBase:
+ 
+     def encode(self, session_dict):
+         "Return the given session dictionary serialized and encoded as a string."
++        if getattr(settings, "DEFAULT_HASHING_ALGORITHM", "sha256") == "sha1":
++            # Use legacy encoding for backward compatibility
++            return self._legacy_encode(session_dict)
+         return signing.dumps(
+             session_dict, salt=self.key_salt, serializer=self.serializer,
+             compress=True,
+         )
+-
+     def decode(self, session_data):
+         try:
+             return signing.loads(session_data, salt=self.key_salt, serializer=self.serializer)
+@@ -121,6 +123,18 @@ class SessionBase:
+         except Exception:
+             return self._legacy_decode(session_data)
+ 
++    def _legacy_encode(self, session_dict):
++        """
++        Return the given session dictionary serialized and encoded as a string
++        using the legacy format.
++        """
++        # RemovedInDjango40Warning: pre-Django 3.1 format will be invalid.
++        serialized = self.serializer().dumps(session_dict)
++        if isinstance(serialized, str):
++            serialized = serialized.encode()
++        hash = self._hash(serialized)
++        return base64.b64encode(hash.encode() + b":" + serialized).decode("ascii")
++
+     def _legacy_decode(self, session_data):
+         # RemovedInDjango40Warning: pre-Django 3.1 format will be invalid.
+         encoded_data = base64.b64decode(session_data.encode('ascii'))

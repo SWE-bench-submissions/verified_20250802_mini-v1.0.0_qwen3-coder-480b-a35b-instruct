@@ -1,0 +1,206 @@
+diff --git a/astropy/timeseries/core.py b/astropy/timeseries/core.py
+index c279f35f87..4a9a6104d1 100644
+--- a/astropy/timeseries/core.py
++++ b/astropy/timeseries/core.py
+@@ -75,13 +75,15 @@ class BaseTimeSeries(QTable):
+                                  .format(self.__class__.__name__, required_columns[0], plural))
+ 
+             elif self.colnames[:len(required_columns)] != required_columns:
+-
+-                raise ValueError("{} object is invalid - expected '{}' "
+-                                 "as the first column{} but found '{}'"
+-                                 .format(self.__class__.__name__, required_columns[0], plural, self.colnames[0]))
+-
+-            if (self._required_columns_relax
+-                    and self._required_columns == self.colnames[:len(self._required_columns)]):
++                missing_columns = [col for col in required_columns if col not in self.colnames]
++                if missing_columns:
++                    raise ValueError("{} object is invalid - missing required column(s): {}"
++                                 .format(self.__class__.__name__, ", ".join(missing_columns)))
++                else:
++                    raise ValueError("{} object is invalid - expected \{} "
++                                 "as the first column{} but found \{}{}"
++                                 .format(self.__class__.__name__, required_columns[0], plural, self.colnames[0],
++                                         " (required columns must be first)" if len(required_columns) > 1 else ""))
+                 self._required_columns_relax = False
+ 
+     @contextmanager
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..0f42475a61
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,44 @@
++import numpy as np
++from astropy.time import Time
++from astropy.timeseries import TimeSeries
++
++# Test 1: Normal operation should work
++print("Test 1: Normal operation")
++time = Time(np.arange(100000, 100003), format='jd')
++ts = TimeSeries(time=time)
++ts['flux'] = [99.9, 99.8, 99.7]
++print("Normal operation works")
++
++# Test 2: Removing non-required column should work
++print("Test 2: Removing non-required column")
++ts['other'] = [1, 2, 3]
++ts.remove_column('other')
++print("Removing non-required column works")
++
++# Test 3: Removing required column should give clear error
++print("Test 3: Removing required column")
++ts._required_columns = ["time", "flux"]
++try:
++    ts.remove_column("flux")
++    print("ERROR: Should have raised an exception")
++except ValueError as e:
++    if "missing required column(s): flux" in str(e):
++        print("Removing required column gives clear error message")
++    else:
++        print(f"ERROR: Wrong error message: {e}")
++
++# Test 4: Multiple missing columns
++print("Test 4: Multiple missing columns")
++ts2 = TimeSeries(time=time)
++ts2._required_columns = ["time", "flux", "error"]
++try:
++    # This should trigger the check
++    ts2._check_required_columns()
++    print("ERROR: Should have raised an exception")
++except ValueError as e:
++    if "missing required column(s): flux, error" in str(e):
++        print("Multiple missing columns gives clear error message")
++    else:
++        print(f"ERROR: Wrong error message: {e}")
++
++print("All tests passed!")
+diff --git a/core_patch.py b/core_patch.py
+new file mode 100644
+index 0000000000..461346e244
+--- /dev/null
++++ b/core_patch.py
+@@ -0,0 +1,9 @@
++            missing_columns = [col for col in required_columns if col not in self.colnames]
++            if missing_columns:
++                raise ValueError("{} object is invalid - missing required column(s): {}"
++                                 .format(self.__class__.__name__, ', '.join(missing_columns)))
++            else:
++                raise ValueError("{} object is invalid - expected '{}' "
++                                 "as the first column{} but found '{}'{}"
++                                 .format(self.__class__.__name__, required_columns[0], plural, self.colnames[0],
++                                         " (required columns must be first)" if len(required_columns) > 1 else ""))
+diff --git a/edge_case_test.py b/edge_case_test.py
+new file mode 100644
+index 0000000000..be591e5047
+--- /dev/null
++++ b/edge_case_test.py
+@@ -0,0 +1,21 @@
++import numpy as np
++from astropy.time import Time
++from astropy.timeseries import TimeSeries
++
++# Test edge case: Wrong order of required columns
++print("Test: Wrong order of required columns")
++time = Time(np.arange(100000, 100003), format='jd')
++ts = TimeSeries(time=time)
++ts['flux'] = [99.9, 99.8, 99.7]
++ts._required_columns = ["flux", "time"]  # Wrong order
++try:
++    # This should trigger the check
++    ts._check_required_columns()
++    print("ERROR: Should have raised an exception")
++except ValueError as e:
++    if "expected 'flux' as the first column but found 'time'" in str(e):
++        print("Wrong order gives appropriate error message")
++    else:
++        print(f"ERROR: Wrong error message: {e}")
++
++print("Edge case test passed!")
+diff --git a/fix_core.py b/fix_core.py
+new file mode 100644
+index 0000000000..408257ea47
+--- /dev/null
++++ b/fix_core.py
+@@ -0,0 +1,20 @@
++with open('astropy/timeseries/core.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the line with the problematic error message
++for i, line in enumerate(lines):
++    if "raise ValueError(\"{} object is invalid - expected '{}'" in line and "as the first column{} but found '{}'" in line:
++        # Replace the old logic with new logic
++        lines[i] = "            missing_columns = [col for col in required_columns if col not in self.colnames]\n"
++        lines.insert(i+1, "            if missing_columns:\n")
++        lines.insert(i+2, "                raise ValueError(\"{} object is invalid - missing required column(s): {}\"\n")
++        lines.insert(i+3, "                                 .format(self.__class__.__name__, \", \".join(missing_columns)))\n")
++        lines.insert(i+4, "            else:\n")
++        lines.insert(i+5, "                raise ValueError(\"{} object is invalid - expected '{}' \"\n")
++        lines.insert(i+6, "                                 \"as the first column{} but found '{}'{}\"\n")
++        lines.insert(i+7, "                                 .format(self.__class__.__name__, required_columns[0], plural, self.colnames[0],\n")
++        lines.insert(i+8, "                                         \" (required columns must be first)\" if len(required_columns) > 1 else \"\"))\n")
++        break
++
++with open('astropy/timeseries/core.py', 'w') as f:
++    f.writelines(lines)
+diff --git a/pyproject.toml b/pyproject.toml
+index 32ebe645ce..6ebe80c7a6 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,5 +1,5 @@
+ [build-system]
+-requires = ["setuptools",
++requires = ["setuptools==68.0.0",
+             "setuptools_scm>=6.2",
+             "wheel",
+             "cython==0.29.22",
+diff --git a/replacement.txt b/replacement.txt
+new file mode 100644
+index 0000000000..fc22fe4538
+--- /dev/null
++++ b/replacement.txt
+@@ -0,0 +1,9 @@
++            missing_columns = [col for col in required_columns if col not in self.colnames]
++            if missing_columns:
++                raise ValueError("{} object is invalid - missing required column(s): {}"
++                                 .format(self.__class__.__name__, ", ".join(missing_columns)))
++            else:
++                raise ValueError("{} object is invalid - expected '{}' "
++                                 "as the first column{} but found '{}'{}"
++                                 .format(self.__class__.__name__, required_columns[0], plural, self.colnames[0],
++                                         " (required columns must be first)" if len(required_columns) > 1 else ""))
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..c4091f4665
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,11 @@
++import numpy as np
++from astropy.time import Time
++from astropy.timeseries import TimeSeries
++
++time = Time(np.arange(100000, 100003), format='jd')
++ts = TimeSeries(time=time, data={"flux": [99.9, 99.8, 99.7]})
++ts._required_columns = ["time", "flux"]
++try:
++    ts.remove_column("flux")
++except ValueError as e:
++    print(f"Error: {e}")
+diff --git a/test_issue2.py b/test_issue2.py
+new file mode 100644
+index 0000000000..9c5316058c
+--- /dev/null
++++ b/test_issue2.py
+@@ -0,0 +1,12 @@
++import numpy as np
++from astropy.time import Time
++from astropy.timeseries import TimeSeries
++
++time = Time(np.arange(100000, 100003), format='jd')
++ts = TimeSeries(time=time)
++ts['flux'] = [99.9, 99.8, 99.7]
++ts._required_columns = ["time", "flux"]
++try:
++    ts.remove_column("flux")
++except ValueError as e:
++    print(f"Error: {e}")

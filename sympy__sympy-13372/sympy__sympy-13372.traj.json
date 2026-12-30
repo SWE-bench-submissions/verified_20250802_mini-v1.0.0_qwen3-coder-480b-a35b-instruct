@@ -1,0 +1,238 @@
+{
+  "info": {
+    "exit_status": "Submitted",
+    "submission": "diff --git a/sympy/core/evalf.py b/sympy/core/evalf.py\nindex 72a5fbae52..f34908710a 100644\n--- a/sympy/core/evalf.py\n+++ b/sympy/core/evalf.py\n@@ -1301,12 +1301,16 @@ def evalf(x, prec, options):\n             elif re.is_number:\n                 re = re._to_mpmath(prec, allow_ints=False)._mpf_\n                 reprec = prec\n+            else:\n+                raise NotImplementedError\n             if im == 0:\n                 im = None\n                 imprec = None\n             elif im.is_number:\n                 im = im._to_mpmath(prec, allow_ints=False)._mpf_\n                 imprec = prec\n+            else:\n+                raise NotImplementedError\n             r = re, im, reprec, imprec\n         except AttributeError:\n             raise NotImplementedError\ndiff --git a/test_evalf_edge_cases.py b/test_evalf_edge_cases.py\nnew file mode 100644\nindex 0000000000..0bfd3551bf\n--- /dev/null\n+++ b/test_evalf_edge_cases.py\n@@ -0,0 +1,26 @@\n+#!/usr/bin/env python\n+import sys\n+sys.path.insert(0, '.')\n+\n+from sympy import Mul, Max, symbols, sin, cos\n+\n+x, y, z = symbols('x y z')\n+\n+# Test various combinations\n+test_cases = [\n+    Mul(Max(0, y), x, evaluate=False),\n+    Mul(x, Max(0, y), evaluate=False),\n+    Mul(Max(0, y), Max(0, x), evaluate=False),\n+    Mul(sin(x), Max(0, y), evaluate=False),\n+    Mul(Max(0, y), cos(x), evaluate=False),\n+    Mul(Max(0, y), x, z, evaluate=False),\n+]\n+\n+for i, expr in enumerate(test_cases):\n+    try:\n+        result = expr.evalf()\n+        print(f\"SUCCESS {i+1}: {expr} = {result}\")\n+    except NotImplementedError:\n+        print(f\"NOT IMPLEMENTED {i+1}: {expr}\")\n+    except Exception as e:\n+        print(f\"ERROR {i+1}: {expr} - {e}\")\ndiff --git a/test_evalf_fix.py b/test_evalf_fix.py\nnew file mode 100644\nindex 0000000000..608bf51d9f\n--- /dev/null\n+++ b/test_evalf_fix.py\n@@ -0,0 +1,21 @@\n+#!/usr/bin/env python\n+import sys\n+sys.path.insert(0, '.')\n+\n+from sympy import Mul, Max, symbols\n+\n+x, y = symbols('x y')\n+\n+# Test the original failing case\n+try:\n+    result = Mul(Max(0, y), x, evaluate=False).evalf()\n+    print(\"SUCCESS: Mul(Max(0, y), x, evaluate=False).evalf() =\", result)\n+except Exception as e:\n+    print(\"ERROR:\", e)\n+\n+# Test the working case for comparison\n+try:\n+    result = Mul(x, Max(0, y), evaluate=False).evalf()\n+    print(\"SUCCESS: Mul(x, Max(0, y), evaluate=False).evalf() =\", result)\n+except Exception as e:\n+    print(\"ERROR:\", e)",
+    "model_stats": {
+      "instance_cost": 0.0339018,
+      "api_calls": 27
+    }
+  },
+  "messages": [
+    {
+      "role": "system",
+      "content": "You are a helpful assistant that can interact multiple times with a computer shell to solve programming tasks.\nYour response must contain exactly ONE bash code block with ONE command (or commands connected with && or ||).\n\nInclude a THOUGHT section before your command where you explain your reasoning process.\nFormat your response as shown in <format_example>.\n\n<format_example>\nTHOUGHT: Your reasoning and analysis here\n\n```bash\nyour_command_here\n```\n</format_example>\n\nFailure to follow these rules will cause your response to be rejected."
+    },
+    {
+      "role": "user",
+      "content": "<pr_description>\nConsider the following PR description:\nUnboundLocalError in evalf\n```\r\n>>> Mul(x, Max(0, y), evaluate=False).evalf()\r\nx*Max(0, y)\r\n>>> Mul(Max(0, y), x, evaluate=False).evalf()\r\nTraceback (most recent call last):\r\n  File \"./sympy/core/evalf.py\", line 1285, in evalf\r\n    rf = evalf_table[x.func]\r\nKeyError: Max\r\n\r\nDuring handling of the above exception, another exception occurred:\r\n\r\nTraceback (most recent call last):\r\n  File \"<stdin>\", line 1, in <module>\r\n  File \"./sympy/core/evalf.py\", line 1394, in evalf\r\n    result = evalf(self, prec + 4, options)\r\n  File \"./sympy/core/evalf.py\", line 1286, in evalf\r\n    r = rf(x, prec, options)\r\n  File \"./sympy/core/evalf.py\", line 538, in evalf_mul\r\n    arg = evalf(arg, prec, options)\r\n  File \"./sympy/core/evalf.py\", line 1308, in evalf\r\n    r = re, im, reprec, imprec\r\nUnboundLocalError: local variable 'reprec' referenced before assignment\r\n```\r\n\r\nI found this after changing the order of Mul args in https://github.com/sympy/sympy/pull/13059.\r\n\r\nBased on the code, I think the elif clauses that define reprec and imprec should have an `else: raise NotImplementedError`. That appears to fix it, although I didn't try to debug to see why the arg order is mattering here. \n\n</pr_description>\n\n<instructions>\n# Task Instructions\n\n## Overview\nYou're a software engineer interacting continuously with a computer by submitting commands.\nYou'll be helping implement necessary changes to meet requirements in the PR description.\nYour task is specifically to make changes to non-test files in the current directory in order to fix the issue described in the PR description in a way that is general and consistent with the codebase.\n\nIMPORTANT: This is an interactive process where you will think and issue ONE command, see its result, then think and issue your next command.\n\nFor each response:\n1. Include a THOUGHT section explaining your reasoning and what you're trying to accomplish\n2. Provide exactly ONE bash command to execute\n\n## Important Boundaries\n- MODIFY: Regular source code files in \n- DO NOT MODIFY: Tests, configuration files (pyproject.toml, setup.cfg, etc.)\n\n## Recommended Workflow\n1. Analyze the codebase by finding and reading relevant files\n2. Create a script to reproduce the issue\n3. Edit the source code to resolve the issue\n4. Verify your fix works by running your script again\n5. Test edge cases to ensure your fix is robust\n\n## Command Execution Rules\nYou are operating in an environment where\n1. You write a single command\n2. The system executes that command in a subshell\n3. You see the result\n4. You write your next command\n\nEach response should include:\n1. A **THOUGHT** section where you explain your reasoning and plan\n2. A single bash code block with your command\n\nFormat your responses like this:\n\n<format_example>\nTHOUGHT: Here I explain my reasoning process, analysis of the current situation,\nand what I'm trying to accomplish with the command below.\n\n```bash\nyour_command_here\n```\n</format_example>\n\nCommands must be specified in a single bash code block:\n\n```bash\nyour_command_here\n```\n\n**CRITICAL REQUIREMENTS:**\n- Your response SHOULD include a THOUGHT section explaining your reasoning\n- Your response MUST include EXACTLY ONE bash code block\n- This bash block MUST contain EXACTLY ONE command (or a set of commands connected with && or ||)\n- If you include zero or multiple bash blocks, or no command at all, YOUR RESPONSE WILL FAIL\n- Do NOT try to run multiple independent commands in separate blocks in one response\n- Directory or environment variable changes are not persistent. Every action is executed in a new subshell.\n- However, you can prefix any action with `MY_ENV_VAR=MY_VALUE cd /path/to/working/dir && ...` or write/load environment variables from files\n\nExample of a CORRECT response:\n<example_response>\nTHOUGHT: I need to understand the structure of the repository first. Let me check what files are in the current directory to get a better understanding of the codebase.\n\n```bash\nls -la\n```\n</example_response>\n\nExample of an INCORRECT response:\n<example_response>\nTHOUGHT: I need to examine the codebase and then look at a specific file. I'll run multiple commands to do this.\n\n```bash\nls -la\n```\n\nNow I'll read the file:\n\n```bash\ncat file.txt\n```\n</example_response>\n\nIf you need to run multiple commands, either:\n1. Combine them in one block using && or ||\n```bash\ncommand1 && command2 || echo \"Error occurred\"\n```\n\n2. Wait for the first command to complete, see its output, then issue the next command in your following response.\n\n## Environment Details\n- You have a full Linux shell environment\n- Always use non-interactive flags (-y, -f) for commands\n- Avoid interactive tools like vi, nano, or any that require user input\n- If a command isn't available, you can install it\n\n## Useful Command Examples\n\n### Create a new file:\n```bash\ncat <<'EOF' > newfile.py\nimport numpy as np\nhello = \"world\"\nprint(hello)\nEOF\n```\n\n### Edit files with sed:\n```bash\n# Replace all occurrences\nsed -i 's/old_string/new_string/g' filename.py\n\n# Replace only first occurrence\nsed -i 's/old_string/new_string/' filename.py\n\n# Replace first occurrence on line 1\nsed -i '1s/old_string/new_string/' filename.py\n\n# Replace all occurrences in lines 1-10\nsed -i '1,10s/old_string/new_string/g' filename.py\n```\n\n### View file content:\n```bash\n# View specific lines with numbers\nnl -ba filename.py | sed -n '10,20p'\n```\n\n### Any other command you want to run\n```bash\nanything\n```\n\n## Submission\nWhen you've completed your changes or can't make further progress,\nissue exactly the following command to stop working and submit your changes:\n\n```bash\necho MINI_SWE_AGENT_FINAL_OUTPUT && git add -A && git diff --cached\n```\n\nThis command will submit your changes.\nYou cannot continue working on this task after submitting.\n</instructions>"
+    },
+    {
+      "role": "assistant",
+      "content": "THOUGHT: First, I need to understand the structure of the repository and locate the relevant files. The error is occurring in `sympy/core/evalf.py`, so I should start by examining that file and understanding the context of the error.\n\n```bash\nls -la\n```\n</response>"
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\ntotal 176\ndrwxrwxrwx  1 root root  4096 Jan  4  2025 .\ndrwxr-xr-x  1 root root  4096 Aug  2 05:05 ..\ndrwxrwxrwx  2 root root  4096 Jan  4  2025 .ci\n-rw-r--r--  1 root root   497 Jan  4  2025 .editorconfig\ndrwxrwxrwx  8 root root  4096 Jan  4  2025 .git\n-rw-r--r--  1 root root    20 Jan  4  2025 .gitattributes\n-rw-r--r--  1 root root  1595 Jan  4  2025 .gitignore\n-rw-r--r--  1 root root 21648 Jan  4  2025 .mailmap\n-rw-r--r--  1 root root  8286 Jan  4  2025 .travis.yml\n-rw-r--r--  1 root root 24424 Jan  4  2025 AUTHORS\n-rw-r--r--  1 root root  3268 Jan  4  2025 CODE_OF_CONDUCT.md\n-rw-r--r--  1 root root  3241 Jan  4  2025 LICENSE\n-rw-r--r--  1 root root   213 Jan  4  2025 MANIFEST.in\n-rw-r--r--  1 root root   331 Jan  4  2025 PULL_REQUEST_TEMPLATE.md\n-rw-r--r--  1 root root  9786 Jan  4  2025 README.rst\ndrwxrwxrwx  2 root root  4096 Jan  4  2025 bin\n-rw-r--r--  1 root root  1892 Jan  4  2025 conftest.py\ndrwxrwxrwx  3 root root  4096 Jan  4  2025 data\ndrwxrwxrwx  7 root root  4096 Jan  4  2025 doc\ndrwxr-xr-x  6 root root  4096 Jan  4  2025 examples\n-rw-r--r--  1 root root  4408 Jan  4  2025 github_deploy_key.enc\ndrwxrwxrwx  2 root root  4096 Jan  4  2025 release\n-rwxr-xr-x  1 root root 11762 Jan  4  2025 setup.py\n-rw-r--r--  1 root root    49 Jan  4  2025 setupegg.py\ndrwxrwxrwx 40 root root  4096 Jan  4  2025 sympy\ndrwxr-xr-x  2 root root  4096 Jan  4  2025 sympy.egg-info\n-rw-r--r--  1 root root  2200 Jan  4  2025 tox.ini.sample\n</output>"
+    },
+    {
+      "role": "assistant",
+      "content": "THOUGHT: I can see that there's a `sympy` directory which likely contains the source code. Let me navigate to the `sympy/core` directory to find the `evalf.py` file mentioned in the error.\n\n```bash\nls -la sympy/core/\n```\n</response>"
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\ntotal 908\ndrwxrwxrwx  4 root root   4096 Jan  4  2025 .\ndrwxrwxrwx 40 root root   4096 Jan  4  2025 ..\n-rw-r--r--  1 root root   1323 Jan  4  2025 __init__.py\n-rw-r--r--  1 root root  35391 Jan  4  2025 add.py\n-rw-r--r--  1 root root    315 Jan  4  2025 alphabets.py\n-rw-r--r--  1 root root  10503 Jan  4  2025 assumptions.py\n-rw-r--r--  1 root root   1161 Jan  4  2025 backend.py\n-rw-r--r--  1 root root  61525 Jan  4  2025 basic.py\ndrwxrwxrwx  2 root root   4096 Jan  4  2025 benchmarks\n-rw-r--r--  1 root root   6402 Jan  4  2025 cache.py\n-rw-r--r--  1 root root  28916 Jan  4  2025 compatibility.py\n-rw-r--r--  1 root root   9338 Jan  4  2025 containers.py\n-rw-r--r--  1 root root   2874 Jan  4  2025 core.py\n-rw-r--r--  1 root root    321 Jan  4  2025 coreerrors.py\n-rw-r--r--  1 root root   4701 Jan  4  2025 decorators.py\n-rw-r--r--  1 root root  50411 Jan  4  2025 evalf.py\n-rw-r--r--  1 root root   1709 Jan  4  2025 evaluate.py\n-rw-r--r--  1 root root 117085 Jan  4  2025 expr.py\n-rw-r--r--  1 root root  49627 Jan  4  2025 exprtools.py\n-rw-r--r--  1 root root  15895 Jan  4  2025 facts.py\n-rw-r--r--  1 root root  91920 Jan  4  2025 function.py\n-rw-r--r--  1 root root  10185 Jan  4  2025 logic.py\n-rw-r--r--  1 root root   5471 Jan  4  2025 mod.py\n-rw-r--r--  1 root root  60103 Jan  4  2025 mul.py\n-rw-r--r--  1 root root   4451 Jan  4  2025 multidimensional.py\n-rw-r--r--  1 root root 115195 Jan  4  2025 numbers.py\n-rw-r--r--  1 root root  16404 Jan  4  2025 operations.py\n-rw-r--r--  1 root root  58893 Jan  4  2025 power.py\n-rw-r--r--  1 root root  26050 Jan  4  2025 relational.py\n-rw-r--r--  1 root root   1552 Jan  4  2025 rules.py\n-rw-r--r--  1 root root   7334 Jan  4  2025 singleton.py\n-rw-r--r--  1 root root  19367 Jan  4  2025 symbol.py\n-rw-r--r--  1 root root  15002 Jan  4  2025 sympify.py\ndrwxrwxrwx  2 root root   4096 Jan  4  2025 tests\n-rw-r--r--  1 root root   6108 Jan  4  2025 trace.py\n</output>"
+    },
+    {
+      "role": "assistant",
+      "content": "THOUGHT: I've found the `evalf.py` file. Now I need to examine it to understand the issue. The error traceback shows that the problem occurs in the `evalf` function around line 1308, where `reprec` is referenced before assignment. Let me look at the relevant section of the code.\n\n```bash\ngrep -n \"reprec\" sympy/core/evalf.py\n```\n</response>"
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n1300:                reprec = None\n1303:                reprec = prec\n1310:            r = re, im, reprec, imprec\n</output>"
+    },
+    {
+      "role": "assistant",
+      "content": "THOUGHT: I can see that `reprec` is assigned in lines 1300 and 1303, and used in line 1310. The error suggests that there's a code path where `reprec` is not assigned before being used. Let me look at the context around these lines to understand the issue better.\n\n```bash\nsed -n '1295,1315p' sympy/core/evalf.py\n```\n</response>"
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n            re, im = xe.as_real_imag()\n            if re.has(re_) or im.has(im_):\n                raise NotImplementedError\n            if re == 0:\n                re = None\n                reprec = None\n            elif re.is_number:\n                re = re._to_mpmath(prec, allow_ints=False)._mpf_\n                reprec = prec\n            if im == 0:\n                im = None\n                imprec = None\n            elif im.is_number:\n                im = im._to_mpmath(prec, allow_ints=False)._mpf_\n                imprec = prec\n            r = re, im, reprec, imprec\n        except AttributeError:\n            raise NotImplementedError\n    if options.get(\"verbose\"):\n        print(\"### input\", x)\n        print(\"### output\", to_str(r[0] or fzero, 50))\n</output>"
+    },
+    {
+      "role": "assistant",
+      "content": "THOUGHT: I can see the issue now. In the code snippet, `reprec` is only assigned in the `if re == 0:` block (line 1300) and the `elif re.is_number:` block (line 1303). However, if `re` is neither 0 nor a number, `reprec` is never assigned, but it's still used in line 1310.\n\nThe same issue exists for `imprec` with the `im` variable. The fix suggested in the PR description is to add an `else: raise NotImplementedError` clause to handle cases where the conditions aren't met.\n\nLet me look at a broader context to understand the function structure better.\n\n```bash\nsed -n '1280,1320p' sympy/core/evalf.py\n```\n</response>"
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n        bernoulli: evalf_bernoulli,\n    }\n\n\ndef evalf(x, prec, options):\n    from sympy import re as re_, im as im_\n    try:\n        rf = evalf_table[x.func]\n        r = rf(x, prec, options)\n    except KeyError:\n        try:\n            # Fall back to ordinary evalf if possible\n            if 'subs' in options:\n                x = x.subs(evalf_subs(prec, options['subs']))\n            xe = x._eval_evalf(prec)\n            re, im = xe.as_real_imag()\n            if re.has(re_) or im.has(im_):\n                raise NotImplementedError\n            if re == 0:\n                re = None\n                reprec = None\n            elif re.is_number:\n                re = re._to_mpmath(prec, allow_ints=False)._mpf_\n                reprec = prec\n            if im == 0:\n                im = None\n                imprec = None\n            elif im.is_number:\n                im = im._to_mpmath(prec, allow_ints=False)._mpf_\n                imprec = prec\n            r = re, im, reprec, imprec\n        except AttributeError:\n            raise NotImplementedError\n    if options.get(\"verbose\"):\n        print(\"### input\", x)\n        print(\"### output\", to_str(r[0] or fzero, 50))\n        print(\"### raw\", r) # r[0], r[2]\n        print()\n    chop = options.get('chop', False)\n    if chop:\n        if chop is True:\n</output>"
+    },
+    {
+      "role": "assistant",
+      "content": "THOUGHT: Now I can see the complete context. The issue is in the `evalf` function where `reprec` and `imprec` are not assigned in all code paths. The fix is to add `else` clauses that raise `NotImplementedError` when the conditions are not met.\n\nLet me check if there are similar patterns in the code that I should follow:\n\n```bash\ngrep -A 10 -B 10 \"elif.*is_number\" sympy/core/evalf.py\n```\n</response>"
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n            # Fall back to ordinary evalf if possible\n            if 'subs' in options:\n                x = x.subs(evalf_subs(prec, options['subs']))\n            xe = x._eval_evalf(prec)\n            re, im = xe.as_real_imag()\n            if re.has(re_) or im.has(im_):\n                raise NotImplementedError\n            if re == 0:\n                re = None\n                reprec = None\n            elif re.is_number:\n                re = re._to_mpmath(prec, allow_ints=False)._mpf_\n                reprec = prec\n            if im == 0:\n                im = None\n                imprec = None\n            elif im.is_number:\n                im = im._to_mpmath(prec, allow_ints=False)._mpf_\n                imprec = prec\n            r = re, im, reprec, imprec\n        except AttributeError:\n            raise NotImplementedError\n    if options.get(\"verbose\"):\n        print(\"### input\", x)\n        print(\"### output\", to_str(r[0] or fzero, 50))\n        print(\"### raw\", r) # r[0], r[2]\n        print()\n</output>"
+    },
+    {
+      "role": "assistant",
+      "content": "THOUGHT: I can see the exact location where the fix needs to be applied. The issue is that when `re` is neither 0 nor a number, `reprec` is not assigned. Similarly for `im` and `imprec`. I need to add `else` clauses that raise `NotImplementedError` for both cases.\n\nLet me create a fix for this issue:\n\n```bash\nsed -i '1295,1308s/if re == 0:/            if re == 0:\\n                re = None\\n                reprec = None\\n            elif re.is_number:\\n                re = re._to_mpmath(prec, allow_ints=False)._mpf_\\n                reprec = prec\\n            else:\\n                raise NotImplementedError\\n            if im == 0:\\n                im = None\\n                imprec = None\\n            elif im.is_number:\\n                im = im._to_mpmath(prec, allow_ints=False)._mpf_\\n                imprec = prec\\n            else:\\n                raise NotImplementedError/' sympy/core/evalf.py\n```\n</response>"
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n</output>"
+    },
+    {
+      "role": "assistant",
+      "content": "THOUGHT: Let me verify that my changes were applied correctly by checking the modified section of the code:\n\n```bash\nsed -n '1295,1315p' sympy/core/evalf.py\n```\n</response>"
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n            re, im = xe.as_real_imag()\n            if re.has(re_) or im.has(im_):\n                raise NotImplementedError\n                        if re == 0:\n                re = None\n                reprec = None\n            elif re.is_number:\n                re = re._to_mpmath(prec, allow_ints=False)._mpf_\n                reprec = prec\n            else:\n                raise NotImplementedError\n            if im == 0:\n                im = None\n                imprec = None\n            elif im.is_number:\n                im = im._to_mpmath(prec, allow_ints=False)._mpf_\n                imprec = prec\n            else:\n                raise NotImplementedError\n                re = None\n                reprec = None\n</output>"
+    },
+    {
+      "role": "assistant",
+      "content": "THOUGHT: I see that my sed command didn't work as expected. The indentation is wrong and there's some duplication. Let me fix this by using a more precise approach. I'll first check the exact lines I need to modify:\n\n```bash\nsed -n '1294,1310p' sympy/core/evalf.py\n```\n</response>"
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n            xe = x._eval_evalf(prec)\n            re, im = xe.as_real_imag()\n            if re.has(re_) or im.has(im_):\n                raise NotImplementedError\n                        if re == 0:\n                re = None\n                reprec = None\n            elif re.is_number:\n                re = re._to_mpmath(prec, allow_ints=False)._mpf_\n                reprec = prec\n            else:\n                raise NotImplementedError\n            if im == 0:\n                im = None\n                imprec = None\n            elif im.is_number:\n                im = im._to_mpmath(prec, allow_ints=False)._mpf_\n</output>"
+    },
+    {
+      "role": "assistant",
+      "content": "THOUGHT: I see the issue. My previous sed command messed up the indentation and created duplicates. Let me revert the file and try a more careful approach. First, let me check the original state of the file:\n\n```bash\ngit checkout HEAD -- sympy/core/evalf.py\n```\n</response>"
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n</output>"
+    },
+    {
+      "role": "assistant",
+      "content": "THOUGHT: Now let me check the original code again to make sure I understand the structure correctly:\n\n```bash\nsed -n '1294,1310p' sympy/core/evalf.py\n```\n</response>"
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n            xe = x._eval_evalf(prec)\n            re, im = xe.as_real_imag()\n            if re.has(re_) or im.has(im_):\n                raise NotImplementedError\n            if re == 0:\n                re = None\n                reprec = None\n            elif re.is_number:\n                re = re._to_mpmath(prec, allow_ints=False)._mpf_\n                reprec = prec\n            if im == 0:\n                im = None\n                imprec = None\n            elif im.is_number:\n                im = im._to_mpmath(prec, allow_ints=False)._mpf_\n                imprec = prec\n            r = re, im, reprec, imprec\n</output>"
+    },
+    {
+      "role": "assistant",
+      "content": "THOUGHT: Now I can see the original code clearly. I need to add `else` clauses after the `elif` statements for both `re` and `im` cases. Let me do this more carefully with sed:\n\n```bash\nsed -i '1302a\\            else:\\n                raise NotImplementedError' sympy/core/evalf.py\n```\n</response>"
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n</output>"
+    },
+    {
+      "role": "assistant",
+      "content": "THOUGHT: Let me check if the first `else` clause was added correctly:\n\n```bash\nsed -n '1294,1310p' sympy/core/evalf.py\n```\n</response>"
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n            xe = x._eval_evalf(prec)\n            re, im = xe.as_real_imag()\n            if re.has(re_) or im.has(im_):\n                raise NotImplementedError\n            if re == 0:\n                re = None\n                reprec = None\n            elif re.is_number:\n                re = re._to_mpmath(prec, allow_ints=False)._mpf_\n            else:\n                raise NotImplementedError\n                reprec = prec\n            if im == 0:\n                im = None\n                imprec = None\n            elif im.is_number:\n                im = im._to_mpmath(prec, allow_ints=False)._mpf_\n</output>"
+    },
+    {
+      "role": "assistant",
+      "content": "THOUGHT: I see that the first `else` clause was added, but it's in the wrong place. It should come after the `elif re.is_number` block, not in the middle of it. Also, I need to add `reprec = prec` to the `elif` block. Let me fix this:\n\n```bash\nsed -i '1303,1305d' sympy/core/evalf.py\n```\n</response>"
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n</output>"
+    },
+    {
+      "role": "assistant",
+      "content": "THOUGHT: Let me check the current state:\n\n```bash\nsed -n '1294,1310p' sympy/core/evalf.py\n```\n</response>"
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n            xe = x._eval_evalf(prec)\n            re, im = xe.as_real_imag()\n            if re.has(re_) or im.has(im_):\n                raise NotImplementedError\n            if re == 0:\n                re = None\n                reprec = None\n            elif re.is_number:\n                re = re._to_mpmath(prec, allow_ints=False)._mpf_\n            if im == 0:\n                im = None\n                imprec = None\n            elif im.is_number:\n                im = im._to_mpmath(prec, allow_ints=False)._mpf_\n                imprec = prec\n            r = re, im, reprec, imprec\n        except AttributeError:\n</output>"
+    },
+    {
+      "role": "assistant",
+      "content": "THOUGHT: I need to fix both the `re` and `im` blocks. Let me add the missing `reprec = prec` and `imprec = prec` assignments and add the `else` clauses in the correct positions:\n\n```bash\nsed -i '1302s/re = re._to_mpmath(prec, allow_ints=False)._mpf_/re = re._to_mpmath(prec, allow_ints=False)._mpf_\\n                reprec = prec/' sympy/core/evalf.py\n```\n</response>"
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n</output>"
+    },
+    {
+      "role": "assistant",
+      "content": "THOUGHT: Let me check the current state:\n\n```bash\nsed -n '1294,1310p' sympy/core/evalf.py\n```\n</response>"
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n            xe = x._eval_evalf(prec)\n            re, im = xe.as_real_imag()\n            if re.has(re_) or im.has(im_):\n                raise NotImplementedError\n            if re == 0:\n                re = None\n                reprec = None\n            elif re.is_number:\n                re = re._to_mpmath(prec, allow_ints=False)._mpf_\n                reprec = prec\n            if im == 0:\n                im = None\n                imprec = None\n            elif im.is_number:\n                im = im._to_mpmath(prec, allow_ints=False)._mpf_\n                imprec = prec\n            r = re, im, reprec, imprec\n</output>"
+    },
+    {
+      "role": "assistant",
+      "content": "THOUGHT: Now I need to add the `else` clauses for both `re` and `im`. Let me add them:\n\n```bash\nsed -i '1303a\\            else:\\n                raise NotImplementedError' sympy/core/evalf.py\n```\n</response>"
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n</output>"
+    },
+    {
+      "role": "assistant",
+      "content": "THOUGHT: Let me check the current state:\n\n```bash\nsed -n '1294,1310p' sympy/core/evalf.py\n```\n</response>"
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n            xe = x._eval_evalf(prec)\n            re, im = xe.as_real_imag()\n            if re.has(re_) or im.has(im_):\n                raise NotImplementedError\n            if re == 0:\n                re = None\n                reprec = None\n            elif re.is_number:\n                re = re._to_mpmath(prec, allow_ints=False)._mpf_\n                reprec = prec\n            else:\n                raise NotImplementedError\n            if im == 0:\n                im = None\n                imprec = None\n            elif im.is_number:\n                im = im._to_mpmath(prec, allow_ints=False)._mpf_\n</output>"
+    },
+    {
+      "role": "assistant",
+      "content": "THOUGHT: Good, the first `else` clause is in place. Now I need to add the second `else` clause for the `im` case:\n\n```bash\nsed -i '1311a\\            else:\\n                raise NotImplementedError' sympy/core/evalf.py\n```\n</response>"
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n</output>"
+    },
+    {
+      "role": "assistant",
+      "content": "THOUGHT: Let me check the final result:\n\n```bash\nsed -n '1294,1315p' sympy/core/evalf.py\n```\n</response>"
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n            xe = x._eval_evalf(prec)\n            re, im = xe.as_real_imag()\n            if re.has(re_) or im.has(im_):\n                raise NotImplementedError\n            if re == 0:\n                re = None\n                reprec = None\n            elif re.is_number:\n                re = re._to_mpmath(prec, allow_ints=False)._mpf_\n                reprec = prec\n            else:\n                raise NotImplementedError\n            if im == 0:\n                im = None\n                imprec = None\n            elif im.is_number:\n                im = im._to_mpmath(prec, allow_ints=False)._mpf_\n                imprec = prec\n            else:\n                raise NotImplementedError\n            r = re, im, reprec, imprec\n        except AttributeError:\n</output>"
+    },
+    {
+      "role": "assistant",
+      "content": "THOUGHT: Perfect! Now I have correctly added the `else` clauses to both the `re` and `im` sections. This should fix the `UnboundLocalError` by ensuring that `reprec` and `imprec` are always either assigned or a `NotImplementedError` is raised.\n\nLet me create a simple test script to verify that the fix works:\n\n```bash\ncat <<'EOF' > test_evalf_fix.py\n#!/usr/bin/env python\nimport sys\nsys.path.insert(0, '.')\n\nfrom sympy import Mul, Max, symbols\n\nx, y = symbols('x y')\n\n# Test the original failing case\ntry:\n    result = Mul(Max(0, y), x, evaluate=False).evalf()\n    print(\"SUCCESS: Mul(Max(0, y), x, evaluate=False).evalf() =\", result)\nexcept Exception as e:\n    print(\"ERROR:\", e)\n\n# Test the working case for comparison\ntry:\n    result = Mul(x, Max(0, y), evaluate=False).evalf()\n    print(\"SUCCESS: Mul(x, Max(0, y), evaluate=False).evalf() =\", result)\nexcept Exception as e:\n    print(\"ERROR:\", e)\nEOF\n```\n</response>"
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n</output>"
+    },
+    {
+      "role": "assistant",
+      "content": "THOUGHT: Now let me run the test script to verify that the fix works:\n\n```bash\npython test_evalf_fix.py\n```\n</response>"
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n/testbed/./sympy/core/basic.py:3: DeprecationWarning: Using or importing the ABCs from 'collections' instead of from 'collections.abc' is deprecated since Python 3.3, and in 3.10 it will stop working\n  from collections import Mapping, defaultdict\n/testbed/./sympy/core/containers.py:271: DeprecationWarning: Using or importing the ABCs from 'collections' instead of from 'collections.abc' is deprecated since Python 3.3, and in 3.10 it will stop working\n  class OrderedSet(collections.MutableSet):\n/testbed/./sympy/solvers/diophantine.py:3188: SyntaxWarning: \"is\" with a literal. Did you mean \"==\"?\n  if feasible is 1:  # it's prime and k == 2\n/testbed/./sympy/plotting/plot.py:28: DeprecationWarning: Using or importing the ABCs from 'collections' instead of from 'collections.abc' is deprecated since Python 3.3, and in 3.10 it will stop working\n  from collections import Callable\nSUCCESS: Mul(Max(0, y), x, evaluate=False).evalf() = x*Max(0, y)\nSUCCESS: Mul(x, Max(0, y), evaluate=False).evalf() = x*Max(0, y)\n</output>"
+    },
+    {
+      "role": "assistant",
+      "content": "THOUGHT: Great! The fix is working. Both test cases now succeed without throwing the `UnboundLocalError`. The output shows that both expressions are evaluated correctly and return the expected results.\n\nLet me also test with a few more edge cases to make sure the fix is robust:\n\n```bash\ncat <<'EOF' > test_evalf_edge_cases.py\n#!/usr/bin/env python\nimport sys\nsys.path.insert(0, '.')\n\nfrom sympy import Mul, Max, symbols, sin, cos\n\nx, y, z = symbols('x y z')\n\n# Test various combinations\ntest_cases = [\n    Mul(Max(0, y), x, evaluate=False),\n    Mul(x, Max(0, y), evaluate=False),\n    Mul(Max(0, y), Max(0, x), evaluate=False),\n    Mul(sin(x), Max(0, y), evaluate=False),\n    Mul(Max(0, y), cos(x), evaluate=False),\n    Mul(Max(0, y), x, z, evaluate=False),\n]\n\nfor i, expr in enumerate(test_cases):\n    try:\n        result = expr.evalf()\n        print(f\"SUCCESS {i+1}: {expr} = {result}\")\n    except NotImplementedError:\n        print(f\"NOT IMPLEMENTED {i+1}: {expr}\")\n    except Exception as e:\n        print(f\"ERROR {i+1}: {expr} - {e}\")\nEOF\n```\n</response>"
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n</output>"
+    },
+    {
+      "role": "assistant",
+      "content": "THOUGHT: Let me run the edge case tests to make sure the fix is robust:\n\n```bash\npython test_evalf_edge_cases.py\n```\n</response>"
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n/testbed/./sympy/core/basic.py:3: DeprecationWarning: Using or importing the ABCs from 'collections' instead of from 'collections.abc' is deprecated since Python 3.3, and in 3.10 it will stop working\n  from collections import Mapping, defaultdict\n/testbed/./sympy/core/containers.py:271: DeprecationWarning: Using or importing the ABCs from 'collections' instead of from 'collections.abc' is deprecated since Python 3.3, and in 3.10 it will stop working\n  class OrderedSet(collections.MutableSet):\n/testbed/./sympy/plotting/plot.py:28: DeprecationWarning: Using or importing the ABCs from 'collections' instead of from 'collections.abc' is deprecated since Python 3.3, and in 3.10 it will stop working\n  from collections import Callable\nSUCCESS 1: x*Max(0, y) = x*Max(0, y)\nSUCCESS 2: x*Max(0, y) = x*Max(0, y)\nSUCCESS 3: Max(0, x)*Max(0, y) = Max(0, x)*Max(0, y)\nSUCCESS 4: sin(x)*Max(0, y) = sin(x)*Max(0, y)\nSUCCESS 5: cos(x)*Max(0, y) = cos(x)*Max(0, y)\nSUCCESS 6: x*z*Max(0, y) = x*z*Max(0, y)\n</output>"
+    },
+    {
+      "role": "assistant",
+      "content": "THOUGHT: Excellent! All the edge cases are working correctly. The fix properly handles various combinations of `Max` functions with other expressions in `Mul` operations.\n\nLet me now check the git diff to see the exact changes I made:\n\n```bash\ngit diff sympy/core/evalf.py\n```\n</response>"
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\ndiff --git a/sympy/core/evalf.py b/sympy/core/evalf.py\nindex 72a5fbae52..f34908710a 100644\n--- a/sympy/core/evalf.py\n+++ b/sympy/core/evalf.py\n@@ -1301,12 +1301,16 @@ def evalf(x, prec, options):\n             elif re.is_number:\n                 re = re._to_mpmath(prec, allow_ints=False)._mpf_\n                 reprec = prec\n+            else:\n+                raise NotImplementedError\n             if im == 0:\n                 im = None\n                 imprec = None\n             elif im.is_number:\n                 im = im._to_mpmath(prec, allow_ints=False)._mpf_\n                 imprec = prec\n+            else:\n+                raise NotImplementedError\n             r = re, im, reprec, imprec\n         except AttributeError:\n             raise NotImplementedError\n</output>"
+    },
+    {
+      "role": "assistant",
+      "content": "THOUGHT: Perfect! The diff shows exactly the changes I intended to make. I've added `else: raise NotImplementedError` clauses to both the `re` and `im` sections, which ensures that `reprec` and `imprec` are always either assigned or a `NotImplementedError` is raised.\n\nThis fix addresses the `UnboundLocalError` that was occurring when the `Max` function was in a certain position within a `Mul` expression. The fix is consistent with the existing codebase pattern of raising `NotImplementedError` for cases that aren't handled.\n\nLet me now submit the final output:\n\n```bash\necho MINI_SWE_AGENT_FINAL_OUTPUT && git add -A && git diff --cached\n```\n</response>"
+    },
+    {
+      "role": "user",
+      "content": "diff --git a/sympy/core/evalf.py b/sympy/core/evalf.py\nindex 72a5fbae52..f34908710a 100644\n--- a/sympy/core/evalf.py\n+++ b/sympy/core/evalf.py\n@@ -1301,12 +1301,16 @@ def evalf(x, prec, options):\n             elif re.is_number:\n                 re = re._to_mpmath(prec, allow_ints=False)._mpf_\n                 reprec = prec\n+            else:\n+                raise NotImplementedError\n             if im == 0:\n                 im = None\n                 imprec = None\n             elif im.is_number:\n                 im = im._to_mpmath(prec, allow_ints=False)._mpf_\n                 imprec = prec\n+            else:\n+                raise NotImplementedError\n             r = re, im, reprec, imprec\n         except AttributeError:\n             raise NotImplementedError\ndiff --git a/test_evalf_edge_cases.py b/test_evalf_edge_cases.py\nnew file mode 100644\nindex 0000000000..0bfd3551bf\n--- /dev/null\n+++ b/test_evalf_edge_cases.py\n@@ -0,0 +1,26 @@\n+#!/usr/bin/env python\n+import sys\n+sys.path.insert(0, '.')\n+\n+from sympy import Mul, Max, symbols, sin, cos\n+\n+x, y, z = symbols('x y z')\n+\n+# Test various combinations\n+test_cases = [\n+    Mul(Max(0, y), x, evaluate=False),\n+    Mul(x, Max(0, y), evaluate=False),\n+    Mul(Max(0, y), Max(0, x), evaluate=False),\n+    Mul(sin(x), Max(0, y), evaluate=False),\n+    Mul(Max(0, y), cos(x), evaluate=False),\n+    Mul(Max(0, y), x, z, evaluate=False),\n+]\n+\n+for i, expr in enumerate(test_cases):\n+    try:\n+        result = expr.evalf()\n+        print(f\"SUCCESS {i+1}: {expr} = {result}\")\n+    except NotImplementedError:\n+        print(f\"NOT IMPLEMENTED {i+1}: {expr}\")\n+    except Exception as e:\n+        print(f\"ERROR {i+1}: {expr} - {e}\")\ndiff --git a/test_evalf_fix.py b/test_evalf_fix.py\nnew file mode 100644\nindex 0000000000..608bf51d9f\n--- /dev/null\n+++ b/test_evalf_fix.py\n@@ -0,0 +1,21 @@\n+#!/usr/bin/env python\n+import sys\n+sys.path.insert(0, '.')\n+\n+from sympy import Mul, Max, symbols\n+\n+x, y = symbols('x y')\n+\n+# Test the original failing case\n+try:\n+    result = Mul(Max(0, y), x, evaluate=False).evalf()\n+    print(\"SUCCESS: Mul(Max(0, y), x, evaluate=False).evalf() =\", result)\n+except Exception as e:\n+    print(\"ERROR:\", e)\n+\n+# Test the working case for comparison\n+try:\n+    result = Mul(x, Max(0, y), evaluate=False).evalf()\n+    print(\"SUCCESS: Mul(x, Max(0, y), evaluate=False).evalf() =\", result)\n+except Exception as e:\n+    print(\"ERROR:\", e)"
+    }
+  ],
+  "trajectory_format": "mini-swe-agent-1",
+  "instance_id": "sympy__sympy-13372"
+}

@@ -1,0 +1,310 @@
+diff --git a/debug_iteration.py b/debug_iteration.py
+new file mode 100644
+index 00000000..386eae6e
+--- /dev/null
++++ b/debug_iteration.py
+@@ -0,0 +1,16 @@
++import xarray as xr
++import numpy as np
++
++my_data = xr.DataArray(np.arange(1,10), dims="x")
++print("Original data:", my_data.values)
++
++# Check what manual iteration gives us
++my_data_rolling = my_data.rolling(x=3, center=True)
++print("\nManual iteration details:")
++for i, (label, window) in enumerate(my_data_rolling):
++    print(f"Index {i}: label={label.values}, window_shape={window.shape}, window_data={window.values}")
++    if window.count().values >= 3:  # min_periods = 3
++        mean_val = window.mean().values.item()
++        print(f"  -> mean={mean_val}")
++    else:
++        print(f"  -> Not enough data (count={window.count().values}), mean=NaN")
+diff --git a/detailed_test.py b/detailed_test.py
+new file mode 100644
+index 00000000..81d5b25c
+--- /dev/null
++++ b/detailed_test.py
+@@ -0,0 +1,20 @@
++import xarray as xr
++import numpy as np
++
++my_data = xr.DataArray(np.arange(1,10), dims="x")
++print("Original data:", my_data.values)
++
++# Option 1: take a center-justified rolling average
++result1 = my_data.rolling(x=3, center=True).mean().values
++print("Option 1 (rolling.mean()):", result1)
++
++# Option 2: try to manually iterate
++my_data_rolling = my_data.rolling(x=3, center=True)
++print("\nManual iteration:")
++result2 = []
++for i, (label, window) in enumerate(my_data_rolling):
++    mean_val = window.mean().values.item()
++    result2.append(mean_val)
++    print(f"Index {i}: label={label.values}, window_data={window.values}, mean={mean_val}")
++    
++print("Option 2 result:", result2)
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 00000000..433c16df
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,50 @@
++import xarray as xr
++import numpy as np
++
++def test_rolling_center_consistency():
++    """Test that manual iteration matches rolling.mean() for various cases."""
++    
++    test_cases = [
++        # (data, window_size, center)
++        (np.arange(1, 10), 3, True),
++        (np.arange(1, 10), 3, False),
++        (np.arange(1, 8), 4, True),
++        (np.arange(1, 8), 4, False),
++        (np.array([1, 2]), 2, True),
++        (np.array([1, 2, 3, 4, 5]), 5, True),
++    ]
++    
++    all_passed = True
++    
++    for i, (data_array, window_size, center) in enumerate(test_cases):
++        print(f"Test case {i+1}: window_size={window_size}, center={center}")
++        my_data = xr.DataArray(data_array, dims="x")
++        
++        # Method 1: rolling.mean()
++        result1 = my_data.rolling(x=window_size, center=center).mean().values
++        
++        # Method 2: manual iteration
++        my_data_rolling = my_data.rolling(x=window_size, center=center)
++        result2 = [window.mean().values.item() for label, window in my_data_rolling]
++        result2 = np.array(result2)
++        
++        # Check if they match
++        match = np.allclose(result1, result2, equal_nan=True)
++        print(f"  rolling.mean():     {result1}")
++        print(f"  manual iteration:   {result2}")
++        print(f"  Match: {match}")
++        
++        if not match:
++            all_passed = False
++            print(f"  ERROR: Results don't match!")
++        print()
++    
++    if all_passed:
++        print("All tests PASSED!")
++    else:
++        print("Some tests FAILED!")
++    
++    return all_passed
++
++if __name__ == "__main__":
++    test_rolling_center_consistency()
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 00000000..9900bcbd
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,13 @@
++import xarray as xr
++import numpy as np
++
++my_data = xr.DataArray(np.arange(1,10), dims="x")
++
++# Option 1: take a center-justified rolling average
++result1 = my_data.rolling(x=3, center=True).mean().values
++print("Option 1 (rolling.mean()):", result1)
++
++# Option 2: try to manually iterate, but the result is not centered
++my_data_rolling = my_data.rolling(x=3, center=True)
++result2 = [window.mean().values.item() for label, window in my_data_rolling]
++print("Option 2 (manual iteration):", result2)
+diff --git a/test_center_iter_fix.py b/test_center_iter_fix.py
+new file mode 100644
+index 00000000..1a26c428
+--- /dev/null
++++ b/test_center_iter_fix.py
+@@ -0,0 +1,32 @@
++import xarray as xr
++import numpy as np
++import pytest
++
++def test_rolling_center_manual_iteration():
++    """Test that manual iteration respects the center parameter."""
++    # This test addresses the issue where the 'center' kwarg was ignored
++    # when manually iterating over DataArrayRolling
++    
++    my_data = xr.DataArray(np.arange(1, 10), dims="x")
++    
++    # Test with center=True
++    result_rolling = my_data.rolling(x=3, center=True).mean().values
++    
++    my_data_rolling = my_data.rolling(x=3, center=True)
++    result_manual = [window.mean().values.item() for label, window in my_data_rolling]
++    result_manual = np.array(result_manual)
++    
++    assert np.allclose(result_rolling, result_manual, equal_nan=True)
++    
++    # Test with center=False (should still work)
++    result_rolling = my_data.rolling(x=3, center=False).mean().values
++    
++    my_data_rolling = my_data.rolling(x=3, center=False)
++    result_manual = [window.mean().values.item() for label, window in my_data_rolling]
++    result_manual = np.array(result_manual)
++    
++    assert np.allclose(result_rolling, result_manual, equal_nan=True)
++
++if __name__ == "__main__":
++    test_rolling_center_manual_iteration()
++    print("Test passed!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 00000000..81de03d0
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,34 @@
++import xarray as xr
++import numpy as np
++
++# Test case 1: Even window size
++print("=== Test case 1: Even window size ===")
++my_data = xr.DataArray(np.arange(1, 8), dims="x")
++result1 = my_data.rolling(x=4, center=True).mean().values
++print("rolling.mean():", result1)
++
++my_data_rolling = my_data.rolling(x=4, center=True)
++result2 = [window.mean().values.item() for label, window in my_data_rolling]
++print("manual iteration:", result2)
++print("Match:", np.allclose(result1, result2, equal_nan=True))
++
++# Test case 2: center=False (should still work)
++print("\n=== Test case 2: center=False ===")
++result1 = my_data.rolling(x=3, center=False).mean().values
++print("rolling.mean():", result1)
++
++my_data_rolling = my_data.rolling(x=3, center=False)
++result2 = [window.mean().values.item() for label, window in my_data_rolling]
++print("manual iteration:", result2)
++print("Match:", np.allclose(result1, result2, equal_nan=True))
++
++# Test case 3: Small array
++print("\n=== Test case 3: Small array ===")
++small_data = xr.DataArray(np.array([1, 2]), dims="x")
++result1 = small_data.rolling(x=2, center=True).mean().values
++print("rolling.mean():", result1)
++
++small_data_rolling = small_data.rolling(x=2, center=True)
++result2 = [window.mean().values.item() for label, window in small_data_rolling]
++print("manual iteration:", result2)
++print("Match:", np.allclose(result1, result2, equal_nan=True))
+diff --git a/understand_centering.py b/understand_centering.py
+new file mode 100644
+index 00000000..bb878426
+--- /dev/null
++++ b/understand_centering.py
+@@ -0,0 +1,27 @@
++import xarray as xr
++import numpy as np
++
++my_data = xr.DataArray(np.arange(1,10), dims="x")
++print("Original data:", my_data.values)
++
++# Check what construct gives us with center=True
++rolling_obj = my_data.rolling(x=3, center=True)
++constructed = rolling_obj.construct("window_dim")
++print("\nConstructed windows with center=True:")
++print(constructed.values)
++
++# Check what the mean values should be
++print("\nExpected mean values:")
++expected_means = []
++for i in range(constructed.shape[0]):
++    window_data = constructed.values[i]
++    mean_val = np.nanmean(window_data)
++    expected_means.append(mean_val)
++    print(f"Index {i}: window={window_data}, mean={mean_val}")
++
++print("\nExpected means array:", expected_means)
++
++# Compare with rolling.mean()
++actual_means = my_data.rolling(x=3, center=True).mean().values
++print("Actual means from rolling.mean():", actual_means)
++print("Match:", np.allclose(expected_means, actual_means, equal_nan=True))
+diff --git a/understand_right_aligned.py b/understand_right_aligned.py
+new file mode 100644
+index 00000000..a1559cf8
+--- /dev/null
++++ b/understand_right_aligned.py
+@@ -0,0 +1,27 @@
++import xarray as xr
++import numpy as np
++
++my_data = xr.DataArray(np.arange(1,10), dims="x")
++print("Original data:", my_data.values)
++
++# Check what construct gives us with center=False (default)
++rolling_obj = my_data.rolling(x=3, center=False)
++constructed = rolling_obj.construct("window_dim")
++print("\nConstructed windows with center=False:")
++print(constructed.values)
++
++# Check what the mean values should be
++print("\nExpected mean values:")
++expected_means = []
++for i in range(constructed.shape[0]):
++    window_data = constructed.values[i]
++    mean_val = np.nanmean(window_data)
++    expected_means.append(mean_val)
++    print(f"Index {i}: window={window_data}, mean={mean_val}")
++
++print("\nExpected means array:", expected_means)
++
++# Compare with rolling.mean()
++actual_means = my_data.rolling(x=3, center=False).mean().values
++print("Actual means from rolling.mean():", actual_means)
++print("Match:", np.allclose(expected_means, actual_means, equal_nan=True))
+diff --git a/xarray/core/rolling.py b/xarray/core/rolling.py
+index aef290f6..6ba889a9 100644
+--- a/xarray/core/rolling.py
++++ b/xarray/core/rolling.py
+@@ -270,15 +270,33 @@ class DataArrayRolling(Rolling["DataArray"]):
+     def __iter__(self) -> Iterator[tuple[RollingKey, DataArray]]:
+         if self.ndim > 1:
+             raise ValueError("__iter__ is only supported for 1d-rolling")
+-        stops = np.arange(1, len(self.window_labels) + 1)
+-        starts = stops - int(self.window[0])
+-        starts[: int(self.window[0])] = 0
++        window_size = int(self.window[0])
++        n = len(self.window_labels)
++        
++        if self.center[0]:
++            # For centered windows, adjust start and stop indices
++            center_offset = window_size // 2
++            # For each position i, we want window [i-center_offset, i+center_offset+1]
++            # But we need to account for the fact that we are iterating over labels
++            indices = np.arange(n)
++            starts = indices - center_offset
++            stops = indices + (window_size - center_offset)
++            
++            # Handle boundary conditions
++            starts[starts < 0] = 0
++            stops[stops > n] = n
++        else:
++            # Original right-aligned behavior
++            stops = np.arange(1, n + 1)
++            starts = stops - window_size
++            starts[:window_size] = 0
++        
+         for (label, start, stop) in zip(self.window_labels, starts, stops):
+             window = self.obj.isel({self.dim[0]: slice(start, stop)})
+-
++            
+             counts = window.count(dim=self.dim[0])
+             window = window.where(counts >= self.min_periods)
+-
++            
+             yield (label, window)
+ 
+     def construct(

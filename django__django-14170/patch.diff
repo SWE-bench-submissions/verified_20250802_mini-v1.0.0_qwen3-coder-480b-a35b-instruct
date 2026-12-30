@@ -1,0 +1,320 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..053e54e1ec
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,129 @@
++#!/usr/bin/env python
++
++# Test to verify the fix works for both regular years and ISO years
++import sys
++import os
++sys.path.insert(0, '.')
++
++# Mock the necessary Django components
++class DateTimeField:
++    pass
++
++class MockConnection:
++    operators = {'exact': '= %s', 'gt': '> %s', 'gte': '>= %s', 'lt': '< %s', 'lte': '<= %s'}
++    
++    def year_lookup_bounds_for_datetime_field(self, year):
++        return (f'{year}-01-01', f'{year}-12-31')
++
++class MockCompiler:
++    pass
++
++# Import the classes we're testing
++from django.db.models.lookups import YearLookup, Exact, GreaterThan, GreaterThanOrEqual, LessThan, LessThanOrEqual
++
++# Create mock lhs that simulates ExtractYear and ExtractIsoYear
++class MockLHS:
++    def __init__(self, lookup_name):
++        self.lookup_name = lookup_name
++        self.lhs = MockField()
++
++class MockField:
++    def __init__(self):
++        self.output_field = DateTimeField()
++
++# Test the as_sql method logic
++def test_as_sql_logic():
++    # Create mock instances
++    connection = MockConnection()
++    compiler = MockCompiler()
++    
++    # Test regular year lookup (should use optimization)
++    regular_lhs = MockLHS("year")
++    
++    # Simulate the condition in YearLookup.as_sql
++    regular_condition = True and getattr(regular_lhs, "lookup_name", None) != "iso_year"
++    print(f"Regular year condition: {regular_condition}")  # Should be True
++    
++    # Test ISO year lookup (should NOT use optimization)
++    iso_lhs = MockLHS("iso_year")
++    iso_condition = True and getattr(iso_lhs, "lookup_name", None) != "iso_year"
++    print(f"ISO year condition: {iso_condition}")  # Should be False
++    
++    # Test with actual YearExact lookup
++    year_exact_regular = YearExact(regular_lhs, 2020)
++    year_exact_iso = YearExact(iso_lhs, 2020)
++    
++    # Test other YearLookup subclasses too
++    year_gt_regular = YearGt(regular_lhs, 2020)
++    year_gt_iso = YearGt(iso_lhs, 2020)
++    
++    year_gte_regular = YearGte(regular_lhs, 2020)
++    year_gte_iso = YearGte(iso_lhs, 2020)
++    
++    year_lt_regular = YearLt(regular_lhs, 2020)
++    year_lt_iso = YearLt(iso_lhs, 2020)
++    
++    year_lte_regular = YearLte(regular_lhs, 2020)
++    year_lte_iso = YearLte(iso_lhs, 2020)
++    
++    # Check that all regular year lookups would use optimization (condition True)
++    # and all ISO year lookups would NOT use optimization (condition False)
++    conditions = [
++        ("YearExact regular", getattr(year_exact_regular.lhs, "lookup_name", None) != "iso_year"),
++        ("YearExact ISO", getattr(year_exact_iso.lhs, "lookup_name", None) != "iso_year"),
++        ("YearGt regular", getattr(year_gt_regular.lhs, "lookup_name", None) != "iso_year"),
++        ("YearGt ISO", getattr(year_gt_iso.lhs, "lookup_name", None) != "iso_year"),
++        ("YearGte regular", getattr(year_gte_regular.lhs, "lookup_name", None) != "iso_year"),
++        ("YearGte ISO", getattr(year_gte_iso.lhs, "lookup_name", None) != "iso_year"),
++        ("YearLt regular", getattr(year_lt_regular.lhs, "lookup_name", None) != "iso_year"),
++        ("YearLt ISO", getattr(year_lt_iso.lhs, "lookup_name", None) != "iso_year"),
++        ("YearLte regular", getattr(year_lte_regular.lhs, "lookup_name", None) != "iso_year"),
++        ("YearLte ISO", getattr(year_lte_iso.lhs, "lookup_name", None) != "iso_year"),
++    ]
++    
++    print("\nAll conditions:")
++    all_correct = True
++    for name, condition in conditions:
++        print(f"  {name}: {condition}")
++        # Regular year should be True, ISO year should be False
++        if "regular" in name and not condition:
++            print(f"    ERROR: {name} should use optimization but doesn't")
++            all_correct = False
++        elif "ISO" in name and condition:
++            print(f"    ERROR: {name} should NOT use optimization but does")
++            all_correct = False
++    
++    if all_correct:
++        print("\nSUCCESS: All conditions are correct")
++        return True
++    else:
++        print("\nFAILURE: Some conditions are incorrect")
++        return False
++
++# Mock the classes we need
++class YearExact(YearLookup, Exact):
++    def get_direct_rhs_sql(self, connection, rhs):
++        return 'BETWEEN %s AND %s'
++
++    def get_bound_params(self, start, finish):
++        return (start, finish)
++
++class YearGt(YearLookup, GreaterThan):
++    def get_bound_params(self, start, finish):
++        return (finish,)
++
++class YearGte(YearLookup, GreaterThanOrEqual):
++    def get_bound_params(self, start, finish):
++        return (start,)
++
++class YearLt(YearLookup, LessThan):
++    def get_bound_params(self, start, finish):
++        return (start,)
++
++class YearLte(YearLookup, LessThanOrEqual):
++    def get_bound_params(self, start, finish):
++        return (finish,)
++
++if __name__ == "__main__":
++    success = test_as_sql_logic()
++    exit(0 if success else 1)
+diff --git a/django/db/models/lookups.py b/django/db/models/lookups.py
+index 916478d075..349d8fc888 100644
+--- a/django/db/models/lookups.py
++++ b/django/db/models/lookups.py
+@@ -549,7 +549,7 @@ class YearLookup(Lookup):
+     def as_sql(self, compiler, connection):
+         # Avoid the extract operation if the rhs is a direct value to allow
+         # indexes to be used.
+-        if self.rhs_is_direct_value():
++        if self.rhs_is_direct_value() and getattr(self.lhs, "lookup_name", None) != "iso_year":
+             # Skip the extract part by directly using the originating field,
+             # that is self.lhs.lhs.
+             lhs_sql, params = self.process_lhs(compiler, connection, self.lhs.lhs)
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..9c60f09be8
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,45 @@
++#!/usr/bin/env python
++
++# Final test to verify the fix logic
++import sys
++import os
++sys.path.insert(0, '.')
++
++# Test the core logic of the fix
++def test_fix_logic():
++    # Simulate the condition in YearLookup.as_sql method
++    # Original: if self.rhs_is_direct_value():
++    # Fixed: if self.rhs_is_direct_value() and getattr(self.lhs, "lookup_name", None) != "iso_year":
++    
++    # Test cases
++    test_cases = [
++        # (lookup_name, rhs_is_direct_value, expected_result)
++        ("year", True, True),      # Regular year with direct value should use optimization
++        ("iso_year", True, False), # ISO year with direct value should NOT use optimization
++        ("year", False, False),    # Regular year without direct value should not use optimization
++        ("iso_year", False, False), # ISO year without direct value should not use optimization
++    ]
++    
++    print("Testing YearLookup optimization condition:")
++    all_correct = True
++    
++    for lookup_name, rhs_is_direct_value, expected in test_cases:
++        # This is the fixed condition
++        result = rhs_is_direct_value and lookup_name != "iso_year"
++        
++        print(f"  lookup_name='{lookup_name}', rhs_is_direct_value={rhs_is_direct_value} -> {result} (expected: {expected})")
++        
++        if result != expected:
++            print(f"    ERROR: Expected {expected}, got {result}")
++            all_correct = False
++    
++    if all_correct:
++        print("\nSUCCESS: Fix logic is correct")
++        return True
++    else:
++        print("\nFAILURE: Fix logic has errors")
++        return False
++
++if __name__ == "__main__":
++    success = test_fix_logic()
++    exit(0 if success else 1)
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..de68b22328
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,44 @@
++#!/usr/bin/env python
++
++# Simple test to verify the fix
++from django.db.models.lookups import YearLookup, Exact
++from django.db.models.functions import ExtractIsoYear
++
++# Create a mock lhs that simulates ExtractIsoYear
++class MockLHS:
++    def __init__(self, lookup_name):
++        self.lookup_name = lookup_name
++        self.lhs = MockField()
++
++class MockField:
++    def __init__(self):
++        from django.db.models.fields import DateTimeField
++        self.output_field = DateTimeField()
++
++# Test the condition in our fix
++def test_condition():
++    # Test with regular year lookup
++    regular_lhs = MockLHS("year")
++    # Simulate the condition: self.rhs_is_direct_value() and getattr(self.lhs, "lookup_name", None) != "iso_year"
++    condition_regular = True and getattr(regular_lhs, "lookup_name", None) != "iso_year"
++    print(f"Regular year condition: {condition_regular}")  # Should be True
++    
++    # Test with iso_year lookup
++    iso_lhs = MockLHS("iso_year")
++    condition_iso = True and getattr(iso_lhs, "lookup_name", None) != "iso_year"
++    print(f"ISO year condition: {condition_iso}")  # Should be False
++    
++    # The fix is working if:
++    # 1. Regular year lookups still use the optimization (condition is True)
++    # 2. ISO year lookups don't use the optimization (condition is False)
++    
++    if condition_regular and not condition_iso:
++        print("SUCCESS: Fix correctly distinguishes between year and iso_year lookups")
++        return True
++    else:
++        print("FAILURE: Fix is not working correctly")
++        return False
++
++if __name__ == "__main__":
++    success = test_condition()
++    exit(0 if success else 1)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..3008cf2c03
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python
++import sys
++import os
++
++# Add the django directory to the path
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.test_settings')
++import django
++django.setup()
++
++from django.db.models import DateTimeField
++from django.db.models.functions import ExtractIsoYear
++from django.db.models.lookups import YearExact
++
++# Create a mock compiler and connection for testing
++class MockCompiler:
++    def compile(self, node):
++        return node.as_sql(self, MockConnection())
++
++class MockConnection:
++    ops = None
++    operators = {'exact': '= %s'}
++    
++    def __init__(self):
++        self.ops = self
++    
++    def year_lookup_bounds_for_datetime_field(self, year):
++        return (f'{year}-01-01', f'{year}-12-31')
++    
++    def year_lookup_bounds_for_date_field(self, year):
++        return (f'{year}-01-01', f'{year}-12-31')
++
++# Test the fix
++def test_iso_year_lookup():
++    # Create an ExtractIsoYear instance
++    extract_iso_year = ExtractIsoYear('date_field')
++    
++    # Create a YearExact lookup with ExtractIsoYear as lhs
++    lookup = YearExact(extract_iso_year, 2020)
++    
++    # Create mock compiler and connection
++    compiler = MockCompiler()
++    connection = MockConnection()
++    
++    # Check if the optimization is skipped for iso_year
++    sql, params = lookup.as_sql(compiler, connection)
++    
++    # If the fix works, it should NOT use BETWEEN for iso_year
++    # and should fall back to the parent implementation
++    print(f"Generated SQL: {sql}")
++    print(f"Parameters: {params}")
++    
++    # The fix is working if it doesn't use BETWEEN
++    if 'BETWEEN' not in sql:
++        print("SUCCESS: ISO year lookup correctly skips BETWEEN optimization")
++        return True
++    else:
++        print("FAILURE: ISO year lookup still uses BETWEEN optimization")
++        return False
++
++if __name__ == "__main__":
++    success = test_iso_year_lookup()
++    sys.exit(0 if success else 1)

@@ -1,0 +1,201 @@
+diff --git a/lib/matplotlib/text.py b/lib/matplotlib/text.py
+index d4922fc517..dc13a9a6cc 100644
+--- a/lib/matplotlib/text.py
++++ b/lib/matplotlib/text.py
+@@ -8,6 +8,7 @@ import math
+ from numbers import Real
+ import weakref
+ 
++import copy
+ import numpy as np
+ 
+ import matplotlib as mpl
+@@ -1456,7 +1457,7 @@ class _AnnotationBase:
+                  xycoords='data',
+                  annotation_clip=None):
+ 
+-        self.xy = xy
++        self.xy = copy.copy(xy)
+         self.xycoords = xycoords
+         self.set_annotation_clip(annotation_clip)
+ 
+diff --git a/test_annotation_fix.png b/test_annotation_fix.png
+new file mode 100644
+index 0000000000..62662da979
+Binary files /dev/null and b/test_annotation_fix.png differ
+diff --git a/test_annotation_fix.py b/test_annotation_fix.py
+new file mode 100644
+index 0000000000..2458692794
+--- /dev/null
++++ b/test_annotation_fix.py
+@@ -0,0 +1,27 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++# Create a figure
++fig = plt.figure("test")
++
++ax = fig.add_axes([0.13, 0.15, .8, .8])
++ax.set_xlim(-5, 5)
++ax.set_ylim(-3, 3)
++
++# Test case 1: Without copy (should be fixed now)
++xy_0 = np.array((-4, 1))
++xy_f = np.array((-1, 1))
++# this annotation should not be messed by later changing the array passed as xy kwarg
++ax.annotate('', xy=xy_0, xytext=xy_f, arrowprops=dict(arrowstyle='<->'))
++xy_0[1] = 3  # <--this should NOT update the arrow position after our fix
++
++# Test case 2: With copy (should work correctly)
++xy_0 = np.array((1, 1))
++xy_f = np.array((4, 1))
++# using a copy of the array helps spotting where the problem is
++ax.annotate('', xy=xy_0.copy(), xytext=xy_f, arrowprops=dict(arrowstyle='<->'))
++xy_0[1] = 3
++
++# Save the figure to check the result
++plt.savefig('test_annotation_fix.png')
++print("Test completed. Check test_annotation_fix.png to verify the fix.")
+diff --git a/test_annotation_fix_detailed.py b/test_annotation_fix_detailed.py
+new file mode 100644
+index 0000000000..ee10cf613a
+--- /dev/null
++++ b/test_annotation_fix_detailed.py
+@@ -0,0 +1,49 @@
++import numpy as np
++import matplotlib.pyplot as plt
++import matplotlib.patches as mpatches
++
++# Create a figure
++fig = plt.figure("test")
++
++ax = fig.add_axes([0.13, 0.15, .8, .8])
++ax.set_xlim(-5, 5)
++ax.set_ylim(-3, 3)
++
++# Test case 1: Without copy (should be fixed now)
++xy_0 = np.array((-4, 1))
++xy_f = np.array((-1, 1))
++# this annotation should not be messed by later changing the array passed as xy kwarg
++annotation1 = ax.annotate('', xy=xy_0, xytext=xy_f, arrowprops=dict(arrowstyle='<->'))
++original_xy_0 = xy_0.copy()  # Store original value
++xy_0[1] = 3  # <--this should NOT update the arrow position after our fix
++
++# Test case 2: With copy (should work correctly)
++xy_0_2 = np.array((1, 1))
++xy_f_2 = np.array((4, 1))
++# using a copy of the array helps spotting where the problem is
++annotation2 = ax.annotate('', xy=xy_0_2.copy(), xytext=xy_f_2, arrowprops=dict(arrowstyle='<->'))
++original_xy_0_2 = xy_0_2.copy()  # Store original value
++xy_0_2[1] = 3
++
++# Check if the annotations have the correct xy values
++# For annotation1, xy should still be (-4, 1) even though we changed xy_0 to (-4, 3)
++annotation1_xy = annotation1.xy
++annotation2_xy = annotation2.xy
++
++print(f"Original xy_0: {original_xy_0}")
++print(f"Modified xy_0: {xy_0}")
++print(f"Annotation1 xy: {annotation1_xy}")
++print(f"Original xy_0_2: {original_xy_0_2}")
++print(f"Modified xy_0_2: {xy_0_2}")
++print(f"Annotation2 xy: {annotation2_xy}")
++
++# Verify the fix
++if np.array_equal(annotation1_xy, original_xy_0):
++    print("SUCCESS: Annotation1 xy is unchanged after modifying the original array")
++else:
++    print("FAILURE: Annotation1 xy changed after modifying the original array")
++
++if np.array_equal(annotation2_xy, original_xy_0_2):
++    print("SUCCESS: Annotation2 xy is unchanged after modifying the original array")
++else:
++    print("FAILURE: Annotation2 xy changed after modifying the original array")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..94de91cbf6
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,28 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++# Test with different types of xy parameters
++fig, ax = plt.subplots()
++
++# Test 1: Regular list
++xy_list = [1, 2]
++annotation_list = ax.annotate('test1', xy=xy_list)
++xy_list[0] = 5
++print(f"List test - Original: [1, 2], Modified: {xy_list}, Annotation: {annotation_list.xy}")
++assert list(annotation_list.xy) == [1, 2], "List test failed"
++
++# Test 2: Tuple (should be immutable, but let's check)
++xy_tuple = (3, 4)
++annotation_tuple = ax.annotate('test2', xy=xy_tuple)
++print(f"Tuple test - Original: {xy_tuple}, Annotation: {annotation_tuple.xy}")
++assert tuple(annotation_tuple.xy) == (3, 4), "Tuple test failed"
++
++# Test 3: Numpy array
++xy_array = np.array([5, 6])
++annotation_array = ax.annotate('test3', xy=xy_array)
++original_array = xy_array.copy()
++xy_array[0] = 10
++print(f"Array test - Original: {original_array}, Modified: {xy_array}, Annotation: {annotation_array.xy}")
++assert np.array_equal(annotation_array.xy, original_array), "Array test failed"
++
++print("All tests passed!")
+diff --git a/test_edge_cases_extended.py b/test_edge_cases_extended.py
+new file mode 100644
+index 0000000000..60ce01e38a
+--- /dev/null
++++ b/test_edge_cases_extended.py
+@@ -0,0 +1,48 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++# Test with edge cases
++fig, ax = plt.subplots()
++
++# Test 1: Empty list
++try:
++    xy_empty = []
++    annotation_empty = ax.annotate('test1', xy=xy_empty)
++    print("Empty list test: Should have failed but didn't")
++except Exception as e:
++    print(f"Empty list test: Correctly failed with {type(e).__name__}: {e}")
++
++# Test 2: List with one element
++try:
++    xy_single = [1]
++    annotation_single = ax.annotate('test2', xy=xy_single)
++    print("Single element list test: Should have failed but didn't")
++except Exception as e:
++    print(f"Single element list test: Correctly failed with {type(e).__name__}: {e}")
++
++# Test 3: List with more than 2 elements
++try:
++    xy_long = [1, 2, 3]
++    annotation_long = ax.annotate('test3', xy=xy_long)
++    print(f"Long list test - Original: {xy_long}, Annotation: {annotation_long.xy}")
++    # This might work depending on how matplotlib handles it
++except Exception as e:
++    print(f"Long list test: Failed with {type(e).__name__}: {e}")
++
++# Test 4: Nested list
++try:
++    xy_nested = [[1, 2]]
++    annotation_nested = ax.annotate('test4', xy=xy_nested)
++    print("Nested list test: Should have failed but didn't")
++except Exception as e:
++    print(f"Nested list test: Correctly failed with {type(e).__name__}: {e}")
++
++# Test 5: None value
++try:
++    xy_none = None
++    annotation_none = ax.annotate('test5', xy=xy_none)
++    print("None test: Should have failed but didn't")
++except Exception as e:
++    print(f"None test: Correctly failed with {type(e).__name__}: {e}")
++
++print("Edge cases test completed!")

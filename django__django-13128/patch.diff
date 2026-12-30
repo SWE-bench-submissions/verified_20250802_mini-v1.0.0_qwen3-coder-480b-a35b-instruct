@@ -1,0 +1,314 @@
+diff --git a/combined_expression_patch.py b/combined_expression_patch.py
+new file mode 100644
+index 0000000000..33dcfd8493
+--- /dev/null
++++ b/combined_expression_patch.py
+@@ -0,0 +1,20 @@
++    def _resolve_output_field(self):
++        """
++        Override to handle temporal subtraction cases properly.
++        """
++        # Check if this is a temporal subtraction
++        try:
++            lhs_type = self.lhs.output_field.get_internal_type()
++        except (AttributeError, FieldError):
++            lhs_type = None
++        try:
++            rhs_type = self.rhs.output_field.get_internal_type()
++        except (AttributeError, FieldError):
++            rhs_type = None
++        datetime_fields = {'DateField', 'DateTimeField', 'TimeField'}
++        if self.connector == self.SUB and lhs_type in datetime_fields and lhs_type == rhs_type:
++            # This should be a temporal subtraction, which outputs DurationField
++            from django.db.models import fields
++            return fields.DurationField()
++        # Fall back to parent implementation for other cases
++        return super()._resolve_output_field()
+diff --git a/combined_expression_patch.txt b/combined_expression_patch.txt
+new file mode 100644
+index 0000000000..8fd9de3cde
+--- /dev/null
++++ b/combined_expression_patch.txt
+@@ -0,0 +1,28 @@
++--- a/django/db/models/expressions.py
+++++ b/django/db/models/expressions.py
++@@ -481,6 +481,20 @@
++         c.rhs = c.rhs.resolve_expression(query, allow_joins, reuse, summarize, for_save)
++         return c
++ 
+++    def _resolve_output_field(self):
+++        """
+++        Override to handle temporal subtraction cases properly.
+++        """
+++        # Check if this is a temporal subtraction
+++        try:
+++            lhs_type = self.lhs.output_field.get_internal_type()
+++        except (AttributeError, FieldError):
+++            lhs_type = None
+++        try:
+++            rhs_type = self.rhs.output_field.get_internal_type()
+++        except (AttributeError, FieldError):
+++            rhs_type = None
+++        datetime_fields = {'DateField', 'DateTimeField', 'TimeField'}
+++        if self.connector == self.SUB and lhs_type in datetime_fields and lhs_type == rhs_type:
+++            # This should be a temporal subtraction, which outputs DurationField
+++            from django.db.models import fields
+++            return fields.DurationField()
+++        # Fall back to parent implementation for other cases
+++        return super()._resolve_output_field()
++ 
++ class DurationExpression(CombinedExpression):
+diff --git a/django/db/models/expressions.py b/django/db/models/expressions.py
+index d913658291..bd65604f58 100644
+--- a/django/db/models/expressions.py
++++ b/django/db/models/expressions.py
+@@ -480,6 +480,28 @@ class CombinedExpression(SQLiteNumericMixin, Expression):
+         c.rhs = c.rhs.resolve_expression(query, allow_joins, reuse, summarize, for_save)
+         return c
+ 
++    def _resolve_output_field(self):
++        """
++        Override to handle temporal subtraction cases properly.
++        """
++        # Check if this is a temporal subtraction
++        try:
++            lhs_type = self.lhs.output_field.get_internal_type()
++        except (AttributeError, FieldError):
++            lhs_type = None
++        try:
++            rhs_type = self.rhs.output_field.get_internal_type()
++        except (AttributeError, FieldError):
++            rhs_type = None
++        datetime_fields = {"DateField", "DateTimeField", "TimeField"}
++        if self.connector == self.SUB and lhs_type in datetime_fields and lhs_type == rhs_type:
++            # This should be a temporal subtraction, which outputs DurationField
++            from django.db.models import fields
++            return fields.DurationField()
++        # Fall back to parent implementation for other cases
++        return super()._resolve_output_field()
++
++
+ 
+ class DurationExpression(CombinedExpression):
+     def compile(self, side, compiler, connection):
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..e3d26cdc17
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,75 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=False,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ]
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import F, Value
++from django.db.models.fields import DurationField, DateTimeField
++import datetime
++
++class Experiment(models.Model):
++    start = models.DateTimeField()
++    end = models.DateTimeField()
++    duration = models.DurationField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Test edge cases
++print("Testing edge cases...")
++
++# 1. Simple temporal subtraction should work
++try:
++    expr1 = F('end') - F('start')
++    from django.db.models.sql import Query
++    query = Query(Experiment)
++    resolved_expr1 = expr1.resolve_expression(query)
++    print("1. Simple temporal subtraction output_field:", type(resolved_expr1.output_field).__name__)
++except Exception as e:
++    print("1. ERROR:", e)
++
++# 2. Temporal subtraction with addition of duration should work
++try:
++    expr2 = F('end') - F('start') + F('duration')
++    resolved_expr2 = expr2.resolve_expression(query)
++    print("2. Temporal subtraction + duration field output_field:", type(resolved_expr2.output_field).__name__)
++except Exception as e:
++    print("2. ERROR:", e)
++
++# 3. Non-temporal subtraction should still work normally
++try:
++    expr3 = F('id') - Value(1)
++    resolved_expr3 = expr3.resolve_expression(query)
++    print("3. Non-temporal subtraction output_field:", type(resolved_expr3.output_field).__name__)
++except Exception as e:
++    print("3. ERROR:", e)
++
++# 4. Mixed types that are NOT temporal should still raise the error
++try:
++    expr4 = F('end') - Value(1)  # DateTimeField - IntegerField
++    resolved_expr4 = expr4.resolve_expression(query)
++    print("4. Mixed types (should have failed but didn't):", type(resolved_expr4.output_field).__name__)
++except Exception as e:
++    print("4. Correctly caught mixed types error:", str(e))
++
++print("Edge case testing complete.")
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..04b302d276
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,49 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=False,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ]
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import F, Value
++from django.db.models.fields import DurationField
++import datetime
++
++class Experiment(models.Model):
++    start = models.DateTimeField()
++    end = models.DateTimeField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the exact scenario from the PR
++try:
++    # This is the exact code from the PR description that was failing
++    annotated_qs = Experiment.objects.annotate(
++        delta=F('end') - F('start') + Value(datetime.timedelta(), output_field=DurationField())
++    )
++    print("SUCCESS: Annotation created without error!")
++    print("Annotation expression:", annotated_qs.query.annotations['delta'])
++    
++except Exception as e:
++    print("ERROR:", e)
++    import traceback
++    traceback.print_exc()
+diff --git a/test_temporal_subtraction.py b/test_temporal_subtraction.py
+new file mode 100644
+index 0000000000..5e18463de2
+--- /dev/null
++++ b/test_temporal_subtraction.py
+@@ -0,0 +1,79 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=False,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ]
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import F, Value
++from django.db.models.expressions import CombinedExpression
++from django.db.models.fields import DurationField, DateTimeField
++import datetime
++
++class Experiment(models.Model):
++    start = models.DateTimeField()
++    end = models.DateTimeField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the issue step by step
++try:
++    # Create the expressions step by step
++    f_end = F('end')
++    f_start = F('start')
++    temporal_diff = f_end - f_start
++    duration_value = Value(datetime.timedelta(), output_field=DurationField())
++    final_expr = temporal_diff + duration_value
++    
++    print("f_end:", f_end)
++    print("f_start:", f_start)
++    print("temporal_diff:", temporal_diff)
++    print("duration_value:", duration_value)
++    print("final_expr:", final_expr)
++    
++    # Try to resolve each step
++    from django.db.models.sql import Query
++    query = Query(Experiment)
++    
++    resolved_f_end = f_end.resolve_expression(query)
++    print("resolved_f_end:", resolved_f_end)
++    print("resolved_f_end output_field:", resolved_f_end.output_field)
++    
++    resolved_f_start = f_start.resolve_expression(query)
++    print("resolved_f_start output_field:", resolved_f_start.output_field)
++    
++    resolved_temporal_diff = temporal_diff.resolve_expression(query)
++    print("resolved_temporal_diff:", resolved_temporal_diff)
++    print("resolved_temporal_diff type:", type(resolved_temporal_diff))
++    print("resolved_temporal_diff output_field:", resolved_temporal_diff.output_field)
++    
++    resolved_duration_value = duration_value.resolve_expression(query)
++    print("resolved_duration_value output_field:", resolved_duration_value.output_field)
++    
++    resolved_final_expr = final_expr.resolve_expression(query)
++    print("resolved_final_expr:", resolved_final_expr)
++    print("resolved_final_expr output_field:", resolved_final_expr.output_field)
++    
++except Exception as e:
++    print("Error:", e)
++    import traceback
++    traceback.print_exc()

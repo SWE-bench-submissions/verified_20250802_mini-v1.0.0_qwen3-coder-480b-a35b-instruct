@@ -1,0 +1,84 @@
+diff --git a/django/core/management/commands/makemigrations.py b/django/core/management/commands/makemigrations.py
+index 2e97d9064b..01b1b646ab 100644
+--- a/django/core/management/commands/makemigrations.py
++++ b/django/core/management/commands/makemigrations.py
+@@ -234,6 +234,8 @@ class Command(BaseCommand):
+             migration_name=self.migration_name,
+         )
+ 
++        if check_changes and changes:
++            sys.exit(1)
+         if not changes:
+             # No changes? Tell them.
+             if self.verbosity >= 1:
+@@ -252,9 +254,6 @@ class Command(BaseCommand):
+                 self.write_to_last_migration_files(changes)
+             else:
+                 self.write_migration_files(changes)
+-            if check_changes:
+-                sys.exit(1)
+-
+     def write_to_last_migration_files(self, changes):
+         loader = MigrationLoader(connections[DEFAULT_DB_ALIAS])
+         new_changes = {}
+diff --git a/test_makemigrations_check.py b/test_makemigrations_check.py
+new file mode 100644
+index 0000000000..f374cf523f
+--- /dev/null
++++ b/test_makemigrations_check.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python
++import sys
++from unittest.mock import Mock, patch
++from django.core.management.commands.makemigrations import Command
++
++# Mock the necessary Django components
++class MockAppConfig:
++    def __init__(self, label):
++        self.label = label
++
++class MockApps:
++    def get_app_config(self, label):
++        return MockAppConfig(label)
++
++class MockMigrationLoader:
++    def __init__(self, *args, **kwargs):
++        pass
++    
++    def detect_conflicts(self):
++        return {}
++
++class MockMigrationAutodetector:
++    def changes(self, *args, **kwargs):
++        # Simulate that there are changes
++        return {"app1": ["migration1"]}
++
++# Test the command with --check flag
++def test_makemigrations_check():
++    with patch('django.apps.apps', MockApps()), \
++         patch('django.core.management.commands.makemigrations.MigrationLoader', MockMigrationLoader), \
++         patch('django.core.management.commands.makemigrations.MigrationAutodetector', MockMigrationAutodetector):
++        
++        command = Command()
++        command.stdout = Mock()
++        command.stderr = Mock()
++        
++        # Mock the methods that would write files
++        command.write_migration_files = Mock()
++        command.write_to_last_migration_files = Mock()
++        
++        try:
++            # Call handle with check_changes=True
++            command.handle(check_changes=True)
++            return False  # Should have exited
++        except SystemExit as e:
++            return e.code == 1  # Should exit with code 1
++
++if __name__ == "__main__":
++    result = test_makemigrations_check()
++    if result:
++        print("Test passed: makemigrations --check exits without writing files")
++        sys.exit(0)
++    else:
++        print("Test failed: makemigrations --check did not behave as expected")
++        sys.exit(1)

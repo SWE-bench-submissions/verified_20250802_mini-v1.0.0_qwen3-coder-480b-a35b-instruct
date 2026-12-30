@@ -1,0 +1,152 @@
+diff --git a/django/contrib/admin/options.py b/django/contrib/admin/options.py
+index 64be087bf1..6d4f2865ab 100644
+--- a/django/contrib/admin/options.py
++++ b/django/contrib/admin/options.py
+@@ -269,7 +269,7 @@ class BaseModelAdmin(metaclass=forms.MediaDefiningClass):
+                         "class": get_ul_class(self.radio_fields[db_field.name]),
+                     }
+                 )
+-                kwargs["empty_label"] = _("None") if db_field.blank else None
++                kwargs["empty_label"] = (kwargs.get("empty_label") or _("None")) if db_field.blank else None
+ 
+         if "queryset" not in kwargs:
+             queryset = self.get_field_queryset(db, db_field, request)
+diff --git a/test_default_behavior.py b/test_default_behavior.py
+new file mode 100644
+index 0000000000..d2ce0abece
+--- /dev/null
++++ b/test_default_behavior.py
+@@ -0,0 +1,61 @@
++# Test script to verify the default behavior still works
++import os
++import sys
++import django
++from django.conf import settings
++from django.contrib.admin.options import ModelAdmin
++from django.contrib.admin.sites import AdminSite
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        USE_I18N=True,
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Mock model for testing
++class RelatedModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++class TestModel(models.Model):
++    myfield = models.ForeignKey(RelatedModel, on_delete=models.CASCADE, blank=True, null=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test ModelAdmin with default behavior (no custom empty_label)
++class TestModelAdmin(ModelAdmin):
++    radio_fields = {'myfield': 'vertical'}
++
++# Test the default behavior
++admin_site = AdminSite()
++admin = TestModelAdmin(TestModel, admin_site)
++request = type('Request', (), {})()  # Mock request object
++
++# Get the formfield for the foreign key
++formfield = admin.formfield_for_foreignkey(TestModel._meta.get_field('myfield'), request)
++
++# Check if the default empty_label is set
++if formfield.empty_label == "None":
++    print("SUCCESS: Default empty_label is set correctly")
++else:
++    print("FAILURE: Default empty_label is not set correctly")
++    print(f"Expected: 'None', Got: {formfield.empty_label}")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..6c29040ce3
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,66 @@
++# Test script to verify the fix for empty_label override issue
++import os
++import sys
++import django
++from django.conf import settings
++from django.contrib.admin.options import ModelAdmin
++from django.contrib.admin.sites import AdminSite
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        USE_I18N=True,
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Mock model for testing
++class RelatedModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++class TestModel(models.Model):
++    myfield = models.ForeignKey(RelatedModel, on_delete=models.CASCADE, blank=True, null=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test ModelAdmin
++class TestModelAdmin(ModelAdmin):
++    radio_fields = {'myfield': 'vertical'}
++    
++    def formfield_for_foreignkey(self, db_field, request, **kwargs):
++        if db_field.name == 'myfield':
++            kwargs['empty_label'] = "I WANT TO SET MY OWN EMPTY LABEL"
++        return super().formfield_for_foreignkey(db_field, request, **kwargs)
++
++# Test the fix
++admin_site = AdminSite()
++admin = TestModelAdmin(TestModel, admin_site)
++request = type('Request', (), {})()  # Mock request object
++
++# Get the formfield for the foreign key
++formfield = admin.formfield_for_foreignkey(TestModel._meta.get_field('myfield'), request)
++
++# Check if our custom empty_label is preserved
++if formfield.empty_label == "I WANT TO SET MY OWN EMPTY LABEL":
++    print("SUCCESS: Custom empty_label is preserved")
++else:
++    print("FAILURE: Custom empty_label was overridden")
++    print(f"Expected: 'I WANT TO SET MY OWN EMPTY LABEL', Got: {formfield.empty_label}")

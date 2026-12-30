@@ -1,0 +1,294 @@
+diff --git a/sklearn/linear_model/least_angle.py b/sklearn/linear_model/least_angle.py
+index 03b34a0dc..a8a83143f 100644
+--- a/sklearn/linear_model/least_angle.py
++++ b/sklearn/linear_model/least_angle.py
+@@ -1479,7 +1479,7 @@ class LassoLarsIC(LassoLars):
+         self.eps = eps
+         self.fit_path = True
+ 
+-    def fit(self, X, y, copy_X=True):
++    def fit(self, X, y, copy_X=None):
+         """Fit the model using X, y as training data.
+ 
+         Parameters
+@@ -1490,8 +1490,8 @@ class LassoLarsIC(LassoLars):
+         y : array-like, shape (n_samples,)
+             target values. Will be cast to X's dtype if necessary
+ 
+-        copy_X : boolean, optional, default True
+-            If ``True``, X will be copied; else, it may be overwritten.
++        copy_X : boolean or None, optional, default None
++            If ``None``, the value set in the constructor is used. If ``True``, X will be copied; else, it may be overwritten.
+ 
+         Returns
+         -------
+@@ -1501,11 +1501,14 @@ class LassoLarsIC(LassoLars):
+         X, y = check_X_y(X, y, y_numeric=True)
+ 
+         X, y, Xmean, ymean, Xstd = LinearModel._preprocess_data(
+-            X, y, self.fit_intercept, self.normalize, self.copy_X)
++            X, y, self.fit_intercept, self.normalize, copy_X if copy_X is not None else self.copy_X)
+         max_iter = self.max_iter
+ 
+         Gram = self.precompute
+ 
++        # Use the instance variable if copy_X is None
++        if copy_X is None:
++            copy_X = self.copy_X
+         alphas_, active_, coef_path_, self.n_iter_ = lars_path(
+             X, y, Gram=Gram, copy_X=copy_X, copy_Gram=True, alpha_min=0.0,
+             method='lasso', verbose=self.verbose, max_iter=max_iter,
+diff --git a/test_copy_x_fix.py b/test_copy_x_fix.py
+new file mode 100644
+index 000000000..1c90da4e5
+--- /dev/null
++++ b/test_copy_x_fix.py
+@@ -0,0 +1,84 @@
++import numpy as np
++from sklearn.linear_model import LassoLarsIC
++import copy
++
++# Create some test data
++X = np.array([[1, 2], [3, 4], [5, 6], [7, 8]], dtype=float)
++y = np.array([1, 2, 3, 4], dtype=float)
++
++print("Testing LassoLarsIC copy_X behavior fix")
++print("=" * 40)
++
++# Test 1: Verify that constructor copy_X=False is respected when fit() is called without copy_X
++print("\nTest 1: Constructor copy_X=False, fit() without copy_X parameter")
++X_orig = X.copy()
++y_orig = y.copy()
++
++lasso1 = LassoLarsIC(copy_X=False)
++print(f"Constructor copy_X: {lasso1.copy_X}")
++
++# Store original X to check if it's modified
++X_before_fit = X_orig.copy()
++
++try:
++    lasso1.fit(X_orig, y_orig)
++    print(f"Fit completed successfully. Alpha: {lasso1.alpha_}")
++    
++    # Check if X was modified (it should be since copy_X=False)
++    if not np.array_equal(X_orig, X_before_fit):
++        print("SUCCESS: X was modified as expected with copy_X=False")
++    else:
++        print("INFO: X was not modified (may depend on implementation details)")
++        
++except Exception as e:
++    print(f"ERROR: {e}")
++
++# Test 2: Verify that constructor copy_X=True is respected when fit() is called without copy_X
++print("\nTest 2: Constructor copy_X=True, fit() without copy_X parameter")
++X_orig = X.copy()
++y_orig = y.copy()
++
++lasso2 = LassoLarsIC(copy_X=True)
++print(f"Constructor copy_X: {lasso2.copy_X}")
++
++# Store original X to check if it's modified
++X_before_fit = X_orig.copy()
++
++try:
++    lasso2.fit(X_orig, y_orig)
++    print(f"Fit completed successfully. Alpha: {lasso2.alpha_}")
++    
++    # Check if X was preserved (it should be since copy_X=True)
++    if np.array_equal(X_orig, X_before_fit):
++        print("SUCCESS: X was preserved as expected with copy_X=True")
++    else:
++        print("INFO: X was modified (may depend on implementation details)")
++        
++except Exception as e:
++    print(f"ERROR: {e}")
++
++# Test 3: Verify that explicit copy_X in fit() overrides constructor
++print("\nTest 3: Constructor copy_X=False, fit() with copy_X=True (override)")
++X_orig = X.copy()
++y_orig = y.copy()
++
++lasso3 = LassoLarsIC(copy_X=False)
++print(f"Constructor copy_X: {lasso3.copy_X}")
++
++# Store original X to check if it's modified
++X_before_fit = X_orig.copy()
++
++try:
++    lasso3.fit(X_orig, y_orig, copy_X=True)
++    print(f"Fit completed successfully. Alpha: {lasso3.alpha_}")
++    
++    # Check if X was preserved (it should be since copy_X=True was explicitly passed)
++    if np.array_equal(X_orig, X_before_fit):
++        print("SUCCESS: X was preserved as expected with explicit copy_X=True")
++    else:
++        print("INFO: X was modified (may depend on implementation details)")
++        
++except Exception as e:
++    print(f"ERROR: {e}")
++
++print("\nAll tests completed.")
+diff --git a/test_copy_x_improved.py b/test_copy_x_improved.py
+new file mode 100644
+index 000000000..efa5fa070
+--- /dev/null
++++ b/test_copy_x_improved.py
+@@ -0,0 +1,108 @@
++import numpy as np
++from sklearn.linear_model import LassoLarsIC
++import copy
++
++# Create some test data
++X = np.array([[1, 2], [3, 4], [5, 6], [7, 8]], dtype=float)
++y = np.array([1, 2, 3, 4], dtype=float)
++
++print("Testing LassoLarsIC copy_X behavior fix")
++print("=" * 40)
++
++# Test 1: Verify that constructor copy_X=False is respected when fit() is called without copy_X
++print("\nTest 1: Constructor copy_X=False, fit() without copy_X parameter")
++X_orig = X.copy()
++y_orig = y.copy()
++
++lasso1 = LassoLarsIC(copy_X=False)
++print(f"Constructor copy_X: {lasso1.copy_X}")
++
++# Store original X to check if it's modified
++X_before_fit = X_orig.copy()
++
++try:
++    lasso1.fit(X_orig, y_orig)
++    print(f"Fit completed successfully. Alpha: {lasso1.alpha_}")
++    
++    # Check if X was modified
++    if not np.array_equal(X_orig, X_before_fit):
++        print("INFO: X was modified (expected with copy_X=False)")
++    else:
++        print("INFO: X was not modified")
++        
++except Exception as e:
++    print(f"ERROR: {e}")
++
++# Test 2: Verify that constructor copy_X=True is respected when fit() is called without copy_X
++print("\nTest 2: Constructor copy_X=True, fit() without copy_X parameter")
++X_orig = X.copy()
++y_orig = y.copy()
++
++lasso2 = LassoLarsIC(copy_X=True)
++print(f"Constructor copy_X: {lasso2.copy_X}")
++
++# Store original X to check if it's modified
++X_before_fit = X_orig.copy()
++
++try:
++    lasso2.fit(X_orig, y_orig)
++    print(f"Fit completed successfully. Alpha: {lasso2.alpha_}")
++    
++    # Check if X was preserved
++    if np.array_equal(X_orig, X_before_fit):
++        print("SUCCESS: X was preserved as expected with copy_X=True")
++    else:
++        print("INFO: X was modified")
++        
++except Exception as e:
++    print(f"ERROR: {e}")
++
++# Test 3: Verify that explicit copy_X in fit() overrides constructor
++print("\nTest 3: Constructor copy_X=False, fit() with copy_X=True (override)")
++X_orig = X.copy()
++y_orig = y.copy()
++
++lasso3 = LassoLarsIC(copy_X=False)
++print(f"Constructor copy_X: {lasso3.copy_X}")
++
++# Store original X to check if it's modified
++X_before_fit = X_orig.copy()
++
++try:
++    lasso3.fit(X_orig, y_orig, copy_X=True)
++    print(f"Fit completed successfully. Alpha: {lasso3.alpha_}")
++    
++    # Check if X was preserved (it should be since copy_X=True was explicitly passed)
++    if np.array_equal(X_orig, X_before_fit):
++        print("SUCCESS: X was preserved as expected with explicit copy_X=True")
++    else:
++        print("INFO: X was modified")
++        
++except Exception as e:
++    print(f"ERROR: {e}")
++
++# Test 4: Verify that explicit copy_X=False in fit() overrides constructor
++print("\nTest 4: Constructor copy_X=True, fit() with copy_X=False (override)")
++X_orig = X.copy()
++y_orig = y.copy()
++
++lasso4 = LassoLarsIC(copy_X=True)
++print(f"Constructor copy_X: {lasso4.copy_X}")
++
++# Store original X to check if it's modified
++X_before_fit = X_orig.copy()
++
++try:
++    lasso4.fit(X_orig, y_orig, copy_X=False)
++    print(f"Fit completed successfully. Alpha: {lasso4.alpha_}")
++    
++    # Check if X was modified (it should be since copy_X=False was explicitly passed)
++    if not np.array_equal(X_orig, X_before_fit):
++        print("SUCCESS: X was modified as expected with explicit copy_X=False")
++    else:
++        print("INFO: X was not modified")
++        
++except Exception as e:
++    print(f"ERROR: {e}")
++
++print("\nAll tests completed.")
+diff --git a/test_lasso_lars_ic.py b/test_lasso_lars_ic.py
+new file mode 100644
+index 000000000..2c116b5b8
+--- /dev/null
++++ b/test_lasso_lars_ic.py
+@@ -0,0 +1,44 @@
++import numpy as np
++from sklearn.linear_model import LassoLarsIC
++
++# Create some test data
++X = np.array([[1, 2], [3, 4], [5, 6], [7, 8]])
++y = np.array([1, 2, 3, 4])
++
++# Test 1: Initialize with copy_X=False, fit without specifying copy_X
++print("Test 1: Initialize with copy_X=False, fit without specifying copy_X")
++lasso1 = LassoLarsIC(copy_X=False)
++print(f"Constructor copy_X: {lasso1.copy_X}")
++# This should use the constructor value (False) rather than the old default (True)
++try:
++    lasso1.fit(X, y)
++    print(f"Fit completed successfully. Alpha: {lasso1.alpha_}")
++    print("SUCCESS: No error when copy_X=False is used from constructor")
++except Exception as e:
++    print(f"ERROR: {e}")
++
++print()
++
++# Test 2: Initialize with copy_X=True, fit with copy_X=False
++print("Test 2: Initialize with copy_X=True, fit with copy_X=False")
++lasso2 = LassoLarsIC(copy_X=True)
++print(f"Constructor copy_X: {lasso2.copy_X}")
++try:
++    lasso2.fit(X, y, copy_X=False)
++    print(f"Fit completed successfully. Alpha: {lasso2.alpha_}")
++    print("SUCCESS: Explicit copy_X=False in fit() overrides constructor")
++except Exception as e:
++    print(f"ERROR: {e}")
++
++print()
++
++# Test 3: Initialize with copy_X=False, fit with copy_X=True
++print("Test 3: Initialize with copy_X=False, fit with copy_X=True")
++lasso3 = LassoLarsIC(copy_X=False)
++print(f"Constructor copy_X: {lasso3.copy_X}")
++try:
++    lasso3.fit(X, y, copy_X=True)
++    print(f"Fit completed successfully. Alpha: {lasso3.alpha_}")
++    print("SUCCESS: Explicit copy_X=True in fit() overrides constructor")
++except Exception as e:
++    print(f"ERROR: {e}")

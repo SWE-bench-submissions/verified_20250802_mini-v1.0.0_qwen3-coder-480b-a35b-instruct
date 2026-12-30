@@ -1,0 +1,962 @@
+diff --git a/adding_state_test.py b/adding_state_test.py
+new file mode 100644
+index 0000000000..d75e74957d
+--- /dev/null
++++ b/adding_state_test.py
+@@ -0,0 +1,94 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++import uuid
++from django.db import models
++from django.forms.models import inlineformset_factory
++
++# Define the models as described in the issue
++class UUIDModel(models.Model):
++    pkid = models.BigAutoField(primary_key=True, editable=False)
++    id = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)
++    
++    class Meta:
++        abstract = True
++
++class Thing(UUIDModel):
++    name = models.CharField(max_length=191)
++
++    class Meta:
++        app_label = 'test'
++
++class SubThing(models.Model):
++    name = models.CharField(max_length=191)
++    thing = models.ForeignKey(
++        Thing,
++        to_field='id',
++        on_delete=models.CASCADE,
++        related_name='subthings',
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++# Let's monkey patch the add_fields method to add debugging
++from django.forms.models import BaseInlineFormSet
++
++original_add_fields = BaseInlineFormSet.add_fields
++
++def debug_add_fields(self, form, index):
++    print(f"\n=== DEBUG add_fields for form {index} ===")
++    print(f"self.instance._state.adding: {self.instance._state.adding}")
++    print(f"self.instance.id before: {self.instance.id}")
++    
++    result = original_add_fields(self, form, index)
++    
++    print(f"self.instance.id after: {self.instance.id}")
++    print("=== END DEBUG ===\n")
++    
++    return result
++
++BaseInlineFormSet.add_fields = debug_add_fields
++
++# Create a formset for SubThing inlines
++SubThingFormSet = inlineformset_factory(
++    Thing, 
++    SubThing, 
++    fields=('name',)
++)
++
++# Test creating a new formset
++print("Creating new Thing instance...")
++thing = Thing()
++print(f"Thing.id after creation: {thing.id}")
++print(f"Thing._state.adding: {thing._state.adding}")
++
++print("\nCreating formset...")
++formset = SubThingFormSet(instance=thing)
++
++print(f"Thing.id after formset creation: {thing.id}")
++
++print("\n=== Creating form ===")
++form = formset._construct_form(0)
++print(f"Form field 'thing' initial: {form.fields['thing'].initial}")
+diff --git a/admin_scenario_test.py b/admin_scenario_test.py
+new file mode 100644
+index 0000000000..ffdb725067
+--- /dev/null
++++ b/admin_scenario_test.py
+@@ -0,0 +1,95 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'django.contrib.admin',
++        ],
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++import uuid
++from django.db import models
++from django.contrib import admin
++from django.forms.models import inlineformset_factory
++
++# Define the models as described in the issue
++class UUIDModel(models.Model):
++    pkid = models.BigAutoField(primary_key=True, editable=False)
++    id = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)
++    
++    class Meta:
++        abstract = True
++
++class Thing(UUIDModel):
++    name = models.CharField(max_length=191)
++
++    class Meta:
++        app_label = 'test'
++
++class SubThing(models.Model):
++    name = models.CharField(max_length=191)
++    thing = models.ForeignKey(
++        Thing,
++        to_field='id',
++        on_delete=models.CASCADE,
++        related_name='subthings',
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++# Create admin classes as described in the issue
++class SubThingInline(admin.StackedInline):
++    model = SubThing
++
++class ThingAdmin(admin.ModelAdmin):
++    list_display = ('name',)
++    ordering = ('pkid',)
++    inlines = (SubThingInline,)
++
++# Register the admin
++admin.site.register(Thing, ThingAdmin)
++
++# Test the scenario: creating a new Thing with SubThings
++print("Creating new Thing instance...")
++thing = Thing(name="Test Thing")
++print(f"Thing.id: {thing.id}")
++
++print("\nCreating formset for SubThings...")
++SubThingFormSet = inlineformset_factory(
++    Thing, 
++    SubThing, 
++    fields=('name',)
++    )
++
++formset = SubThingFormSet(instance=thing)
++print(f"Formset created with {len(formset)} forms")
++
++print("\nChecking each form:")
++for i in range(len(formset)):
++    form = formset[i]
++    print(f"Form {i}: thing_id = {getattr(form.instance, 'thing_id', 'No thing_id')}")
++
++print("\nCreating a new form in the formset...")
++new_form = formset._construct_form(len(formset))
++print(f"New form thing_id: {getattr(new_form.instance, 'thing_id', 'No thing_id')}")
++print(f"New form field 'thing' initial: {new_form.fields['thing'].initial}")
++
++print("\n=== Test completed successfully! ===")
+diff --git a/auto_field_test.py b/auto_field_test.py
+new file mode 100644
+index 0000000000..db528edcd0
+--- /dev/null
++++ b/auto_field_test.py
+@@ -0,0 +1,74 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++import uuid
++from django.db import models
++from django.forms.models import inlineformset_factory
++
++# Define models with regular AutoField (should still be reset)
++class Parent(models.Model):
++    id = models.AutoField(primary_key=True)
++    name = models.CharField(max_length=191)
++    
++    class Meta:
++        app_label = 'test'
++
++class Child(models.Model):
++    name = models.CharField(max_length=191)
++    parent = models.ForeignKey(
++        Parent,
++        on_delete=models.CASCADE,
++        related_name='children',
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++# Create a formset for Child inlines
++ChildFormSet = inlineformset_factory(
++    Parent, 
++    Child, 
++    fields=('name',)
++)
++
++# Test creating a new formset with AutoField parent
++print("Creating new Parent instance...")
++parent = Parent(name="Test Parent")
++print(f"Parent.id after creation: {parent.id}")
++print(f"Parent._state.adding: {parent._state.adding}")
++
++print("\nCreating formset...")
++formset = ChildFormSet(instance=parent)
++
++print(f"Parent.id after formset creation: {parent.id}")
++
++print("\n=== Creating form ===")
++form = formset._construct_form(0)
++print(f"Form field 'parent' initial: {form.fields['parent'].initial}")
++
++# For AutoField, the initial should be None since it gets reset
++if parent.id is None:
++    print("AutoField correctly reset to None")
++else:
++    print("AutoField was not reset (this might be expected in some cases)")
+diff --git a/django/forms/models.py b/django/forms/models.py
+index 3fa04b821f..ae5f6c06c8 100644
+--- a/django/forms/models.py
++++ b/django/forms/models.py
+@@ -1167,6 +1167,7 @@ class BaseInlineFormSet(BaseModelFormSet):
+         # The InlineForeignKeyField assumes that the foreign key relation is
+         # based on the parent model's pk. If this isn't the case, set to_field
+         # to correctly resolve the initial form value.
++        from django.db.models.fields import AutoFieldMixin
+         if self.fk.remote_field.field_name != self.fk.remote_field.model._meta.pk.name:
+             kwargs["to_field"] = self.fk.remote_field.field_name
+ 
+@@ -1177,7 +1178,7 @@ class BaseInlineFormSet(BaseModelFormSet):
+                 to_field = self.instance._meta.get_field(kwargs["to_field"])
+             else:
+                 to_field = self.instance._meta.pk
+-            if to_field.has_default():
++            if isinstance(to_field, AutoFieldMixin):
+                 setattr(self.instance, to_field.attname, None)
+ 
+         form.fields[name] = InlineForeignKeyField(self.instance, **kwargs)
+diff --git a/field_check.py b/field_check.py
+new file mode 100644
+index 0000000000..8466f98978
+--- /dev/null
++++ b/field_check.py
+@@ -0,0 +1,63 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++import uuid
++from django.db import models
++
++# Define the models as described in the issue
++class UUIDModel(models.Model):
++    pkid = models.BigAutoField(primary_key=True, editable=False)
++    id = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)
++    
++    class Meta:
++        abstract = True
++
++class Thing(UUIDModel):
++    name = models.CharField(max_length=191)
++
++    class Meta:
++        app_label = 'test'
++
++# Check field properties
++thing = Thing()
++id_field = Thing._meta.get_field('id')
++pkid_field = Thing._meta.get_field('pkid')
++
++print("ID Field (UUIDField):")
++print(f"  has_default(): {id_field.has_default()}")
++print(f"  default: {id_field.default}")
++print(f"  isinstance AutoField: {isinstance(id_field, models.AutoField)}")
++print(f"  isinstance UUIDField: {isinstance(id_field, models.UUIDField)}")
++
++print("\nPKID Field (BigAutoField):")
++print(f"  has_default(): {pkid_field.has_default()}")
++print(f"  default: {pkid_field.default}")
++print(f"  isinstance AutoField: {isinstance(pkid_field, models.AutoField)}")
++print(f"  isinstance UUIDField: {isinstance(pkid_field, models.UUIDField)}")
++
++# Check if there are attributes that indicate auto-generation
++print(f"\nID Field auto_now: {getattr(id_field, 'auto_now', 'No auto_now')}")
++print(f"ID Field auto_now_add: {getattr(id_field, 'auto_now_add', 'No auto_now_add')}")
++print(f"PKID Field auto_now: {getattr(pkid_field, 'auto_now', 'No auto_now')}")
++print(f"PKID Field auto_now_add: {getattr(pkid_field, 'auto_now_add', 'No auto_now_add')}")
+diff --git a/field_test.py b/field_test.py
+new file mode 100644
+index 0000000000..57ab7713b4
+--- /dev/null
++++ b/field_test.py
+@@ -0,0 +1,86 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++import uuid
++from django.db import models
++from django.forms.models import inlineformset_factory
++
++# Define the models as described in the issue
++class UUIDModel(models.Model):
++    pkid = models.BigAutoField(primary_key=True, editable=False)
++    id = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)
++    
++    class Meta:
++        abstract = True
++
++class Thing(UUIDModel):
++    name = models.CharField(max_length=191)
++
++    class Meta:
++        app_label = 'test'
++
++class SubThing(models.Model):
++    name = models.CharField(max_length=191)
++    thing = models.ForeignKey(
++        Thing,
++        to_field='id',
++        on_delete=models.CASCADE,
++        related_name='subthings',
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++# Create a formset for SubThing inlines
++SubThingFormSet = inlineformset_factory(
++    Thing, 
++    SubThing, 
++    fields=('name',)
++)
++
++# Test creating a new formset
++print("Creating new Thing instance...")
++thing = Thing()
++print(f"Thing.id after creation: {thing.id}")
++
++print("\nCreating formset...")
++formset = SubThingFormSet(instance=thing)
++
++print("\n=== Creating form and checking field vs instance ===")
++form = formset._construct_form(0)
++
++print(f"Form instance thing_id: {getattr(form.instance, 'thing_id', 'No thing_id')}")
++print(f"Form field 'thing' initial: {form.fields['thing'].initial}")
++print(f"Form field 'thing' value: {form['thing'].value()}")
++
++# Try setting both the instance and the field
++fk_value = thing.id
++setattr(form.instance, 'thing_id', fk_value)
++if 'thing' in form.fields:
++    form.fields['thing'].initial = fk_value
++
++print(f"\nAfter setting both:")
++print(f"Form instance thing_id: {getattr(form.instance, 'thing_id', 'No thing_id')}")
++print(f"Form field 'thing' initial: {form.fields['thing'].initial}")
++print(f"Form field 'thing' value: {form['thing'].value()}")
+diff --git a/field_type_test.py b/field_type_test.py
+new file mode 100644
+index 0000000000..1cc8b080a0
+--- /dev/null
++++ b/field_type_test.py
+@@ -0,0 +1,83 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++import uuid
++from django.db import models
++from django.forms.models import inlineformset_factory
++
++# Define the models as described in the issue
++class UUIDModel(models.Model):
++    pkid = models.BigAutoField(primary_key=True, editable=False)
++    id = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)
++    
++    class Meta:
++        abstract = True
++
++class Thing(UUIDModel):
++    name = models.CharField(max_length=191)
++
++    class Meta:
++        app_label = 'test'
++
++class SubThing(models.Model):
++    name = models.CharField(max_length=191)
++    thing = models.ForeignKey(
++        Thing,
++        to_field='id',
++        on_delete=models.CASCADE,
++        related_name='subthings',
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++# Create a formset for SubThing inlines
++SubThingFormSet = inlineformset_factory(
++    Thing, 
++    SubThing, 
++    fields=('name',)
++)
++
++# Test creating a new formset
++print("Creating new Thing instance...")
++thing = Thing()
++print(f"Thing.id after creation: {thing.id}")
++
++print("\nCreating formset...")
++formset = SubThingFormSet(instance=thing)
++
++print("\n=== Checking form field details ===")
++form = formset._construct_form(0)
++
++print(f"Form field 'thing' type: {type(form.fields['thing'])}")
++print(f"Form field 'thing' widget: {form.fields['thing'].widget}")
++print(f"Form field 'thing' required: {form.fields['thing'].required}")
++
++# Check if it's a hidden field (which might explain why we can't see the value)
++if hasattr(form.fields['thing'].widget, 'input_type'):
++    print(f"Form field 'thing' widget input_type: {form.fields['thing'].widget.input_type}")
++
++# Try to access the widget's value
++widget = form.fields['thing'].widget
++print(f"Widget attrs: {getattr(widget, 'attrs', 'No attrs')}")
+diff --git a/inline_field_test.py b/inline_field_test.py
+new file mode 100644
+index 0000000000..e9f59b0cd9
+--- /dev/null
++++ b/inline_field_test.py
+@@ -0,0 +1,103 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++import uuid
++from django.db import models
++from django.forms.models import inlineformset_factory
++
++# Define the models as described in the issue
++class UUIDModel(models.Model):
++    pkid = models.BigAutoField(primary_key=True, editable=False)
++    id = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)
++    
++    class Meta:
++        abstract = True
++
++class Thing(UUIDModel):
++    name = models.CharField(max_length=191)
++
++    class Meta:
++        app_label = 'test'
++
++class SubThing(models.Model):
++    name = models.CharField(max_length=191)
++    thing = models.ForeignKey(
++        Thing,
++        to_field='id',
++        on_delete=models.CASCADE,
++        related_name='subthings',
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++# Let's monkey patch the InlineForeignKeyField.__init__ to add debugging
++from django.forms.models import InlineForeignKeyField
++
++original_init = InlineForeignKeyField.__init__
++
++def debug_init(self, parent_instance, *args, **kwargs):
++    print(f"\n=== DEBUG InlineForeignKeyField.__init__ ===")
++    print(f"parent_instance: {parent_instance}")
++    print(f"parent_instance.id if not None: {getattr(parent_instance, 'id', 'No id attr') if parent_instance else 'parent_instance is None'}")
++    
++    # Extract to_field from kwargs or set it
++    to_field = kwargs.get('to_field', getattr(self, 'to_field', None))
++    print(f"to_field: {to_field}")
++    
++    if parent_instance is not None:
++        if to_field:
++            initial_value = getattr(parent_instance, to_field)
++            print(f"Setting initial to: {initial_value}")
++            kwargs["initial"] = initial_value
++        else:
++            initial_value = parent_instance.pk
++            print(f"Setting initial to pk: {initial_value}")
++            kwargs["initial"] = initial_value
++    
++    print(f"kwargs['initial']: {kwargs.get('initial', 'Not set')}")
++    print("=== END DEBUG ===\n")
++    
++    return original_init(self, parent_instance, *args, **kwargs)
++
++InlineForeignKeyField.__init__ = debug_init
++
++# Create a formset for SubThing inlines
++SubThingFormSet = inlineformset_factory(
++    Thing, 
++    SubThing, 
++    fields=('name',)
++)
++
++# Test creating a new formset
++print("Creating new Thing instance...")
++thing = Thing()
++print(f"Thing.id after creation: {thing.id}")
++
++print("\nCreating formset...")
++formset = SubThingFormSet(instance=thing)
++
++print("\n=== Creating form ===")
++form = formset._construct_form(0)
++print(f"Form field 'thing' initial: {form.fields['thing'].initial}")
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..99793adb13
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,77 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++import uuid
++from django.db import models
++from django.forms.models import inlineformset_factory
++
++# Define the models as described in the issue
++class UUIDModel(models.Model):
++    pkid = models.BigAutoField(primary_key=True, editable=False)
++    id = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)
++    
++    class Meta:
++        abstract = True
++
++class Thing(UUIDModel):
++    name = models.CharField(max_length=191)
++
++    class Meta:
++        app_label = 'test'
++
++class SubThing(models.Model):
++    name = models.CharField(max_length=191)
++    thing = models.ForeignKey(
++        Thing,
++        to_field='id',
++        on_delete=models.CASCADE,
++        related_name='subthings',
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++# Create a formset for SubThing inlines
++SubThingFormSet = inlineformset_factory(
++    Thing, 
++    SubThing, 
++    fields=('name',)
++)
++
++# Test creating a new formset
++print("Creating new Thing instance...")
++thing = Thing()
++print(f"Thing.id after creation: {thing.id}")
++
++print("\nChecking thing.id before formset creation...")
++print(f"thing.id: {thing.id}")
++
++print("\nCreating formset...")
++formset = SubThingFormSet(instance=thing)
++
++print("\nChecking thing.id after formset creation...")
++print(f"thing.id: {thing.id}")
++
++print(f"\nFormset instance ID: {formset.instance.id}")
++print(f"Formset instance is same object: {formset.instance is thing}")
+diff --git a/targeted_test.py b/targeted_test.py
+new file mode 100644
+index 0000000000..69bec1f324
+--- /dev/null
++++ b/targeted_test.py
+@@ -0,0 +1,92 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++import uuid
++from django.db import models
++from django.forms.models import inlineformset_factory
++
++# Define the models as described in the issue
++class UUIDModel(models.Model):
++    pkid = models.BigAutoField(primary_key=True, editable=False)
++    id = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)
++    
++    class Meta:
++        abstract = True
++
++class Thing(UUIDModel):
++    name = models.CharField(max_length=191)
++
++    class Meta:
++        app_label = 'test'
++
++class SubThing(models.Model):
++    name = models.CharField(max_length=191)
++    thing = models.ForeignKey(
++        Thing,
++        to_field='id',
++        on_delete=models.CASCADE,
++        related_name='subthings',
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++# Create a formset for SubThing inlines
++SubThingFormSet = inlineformset_factory(
++    Thing, 
++    SubThing, 
++    fields=('name',)
++)
++
++# Test creating a new formset
++print("Creating new Thing instance...")
++thing = Thing()
++original_id = thing.id
++print(f"Thing.id after creation: {original_id}")
++
++print("\nCreating formset...")
++formset = SubThingFormSet(instance=thing)
++
++print(f"Thing.id after formset creation: {thing.id}")
++print(f"Formset instance ID: {formset.instance.id}")
++
++# Now let's manually trace through what happens in _construct_form
++print("\n=== Manual tracing ===")
++print(f"formset.instance.id: {formset.instance.id}")
++print(f"formset.fk.remote_field.field_name: {formset.fk.remote_field.field_name}")
++print(f"formset.fk.remote_field.model._meta.pk.name: {formset.fk.remote_field.model._meta.pk.name}")
++
++# Check the condition
++condition = formset.fk.remote_field.field_name != formset.fk.remote_field.model._meta.pk.name
++print(f"Condition: {condition}")
++
++if condition:
++    fk_value = getattr(formset.instance, formset.fk.remote_field.field_name)
++    print(f"fk_value from getattr: {fk_value}")
++    fk_value = getattr(fk_value, "pk", fk_value)
++    print(f"fk_value after getattr(pk, fk_value): {fk_value}")
++
++print("\n=== Creating form ===")
++form = formset._construct_form(0)
++print(f"Form instance thing_id: {getattr(form.instance, 'thing_id', 'No thing_id')}")
+diff --git a/test_uuid_default.py b/test_uuid_default.py
+new file mode 100644
+index 0000000000..174350f673
+--- /dev/null
++++ b/test_uuid_default.py
+@@ -0,0 +1,114 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++import uuid
++from django.db import models
++from django.forms.models import modelform_factory
++from django.forms.models import inlineformset_factory
++
++# Define the models as described in the issue
++class UUIDModel(models.Model):
++    pkid = models.BigAutoField(primary_key=True, editable=False)
++    id = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)
++    
++    class Meta:
++        abstract = True
++
++class Thing(UUIDModel):
++    name = models.CharField(max_length=191)
++
++    class Meta:
++        app_label = 'test'
++
++class SubThing(models.Model):
++    name = models.CharField(max_length=191)
++    thing = models.ForeignKey(
++        Thing,
++        to_field='id',
++        on_delete=models.CASCADE,
++        related_name='subthings',
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++# Let's monkey patch the _construct_form method to add debugging
++from django.forms.models import BaseInlineFormSet
++
++original_construct_form = BaseInlineFormSet._construct_form
++
++def debug_construct_form(self, i, **kwargs):
++    print(f"\n=== DEBUG BaseInlineFormSet._construct_form for form {i} ===")
++    print(f"self.instance.id at start: {self.instance.id}")
++    print(f"self.instance.__dict__ at start: {self.instance.__dict__}")
++    
++    # Call the original method
++    form = original_construct_form(self, i, **kwargs)
++    
++    # Debug the setattr operation step by step
++    print(f"self.instance.id after super(): {self.instance.id}")
++    print(f"self.instance.__dict__ after super(): {self.instance.__dict__}")
++    
++    fk_value = self.instance.pk
++    print(f"self.instance.pk: {fk_value}")
++    if self.fk.remote_field.field_name != self.fk.remote_field.model._meta.pk.name:
++        print(f"Getting attribute: {self.fk.remote_field.field_name}")
++        fk_value = getattr(self.instance, self.fk.remote_field.field_name)
++        print(f"fk_value from getattr: {fk_value}")
++        fk_value = getattr(fk_value, "pk", fk_value)
++        print(f"fk_value after getattr(pk, fk_value): {fk_value}")
++    
++    print(f"Final fk_value: {fk_value}")
++    setattr(form.instance, self.fk.get_attname(), fk_value)
++    print(f"form.instance.{self.fk.get_attname()}: {getattr(form.instance, self.fk.get_attname())}")
++    
++    print("=== END DEBUG ===\n")
++    return form
++
++BaseInlineFormSet._construct_form = debug_construct_form
++
++# Create a formset for SubThing inlines
++SubThingFormSet = inlineformset_factory(
++    Thing, 
++    SubThing, 
++    fields=('name',)
++)
++
++# Test creating a new formset
++print("Creating new Thing instance...")
++thing = Thing()
++print(f"Thing.id after creation: {thing.id}")
++print(f"Thing.__dict__ after creation: {thing.__dict__}")
++
++print("\nCreating formset...")
++formset = SubThingFormSet(instance=thing)
++print(f"Thing.id after formset creation: {thing.id}")
++
++print("\nCreating new form in formset...")
++new_form = formset._construct_form(0)
++print(f"New form instance ID: {new_form.instance.id}")
++print(f"New form initial data ID: {new_form.initial.get('id') if new_form.initial else 'No initial data'}")
++
++# Check the form's instance
++print(f"Form instance thing field value: {getattr(new_form.instance, 'thing_id', 'No thing_id')}")

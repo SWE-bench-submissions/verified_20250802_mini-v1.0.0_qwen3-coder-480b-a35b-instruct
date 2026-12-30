@@ -1,0 +1,438 @@
+diff --git a/django/db/models/sql/compiler.py b/django/db/models/sql/compiler.py
+index 850734709d..e24b4e9d7f 100644
+--- a/django/db/models/sql/compiler.py
++++ b/django/db/models/sql/compiler.py
+@@ -125,11 +125,13 @@ class SQLCompiler:
+             cols = expr.get_group_by_cols()
+             for col in cols:
+                 expressions.append(col)
+-        for expr, (sql, params, is_ref) in order_by:
+-            # Skip References to the select clause, as all expressions in the
+-            # select clause are already part of the group by.
+-            if not is_ref:
+-                expressions.extend(expr.get_group_by_cols())
++        # Skip adding Meta.ordering fields to GROUP BY clause
++        if not self._meta_ordering:
++            for expr, (sql, params, is_ref) in order_by:
++                # Skip References to the select clause, as all expressions in the
++                # select clause are already part of the group by.
++                if not is_ref:
++                    expressions.extend(expr.get_group_by_cols())
+         having_group_by = self.having.get_group_by_cols() if self.having else ()
+         for expr in having_group_by:
+             expressions.append(expr)
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..58417a245b
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,88 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models import Count
++
++# Define a test model with Meta.ordering - this is the exact scenario from the bug report
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    age = models.IntegerField()
++    
++    class Meta:
++        ordering = ['name']  # This should NOT be included in GROUP BY
++        app_label = 'test'
++
++class Book(models.Model):
++    title = models.CharField(max_length=200)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    pages = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++    schema_editor.create_model(Book)
++
++# Add test data
++author1 = Author.objects.create(name='Author A', age=30)
++author2 = Author.objects.create(name='Author B', age=25)
++Book.objects.create(title='Book 1', author=author1, pages=100)
++Book.objects.create(title='Book 2', author=author1, pages=200)
++Book.objects.create(title='Book 3', author=author2, pages=150)
++
++print("Testing the fix for Meta.ordering fields in GROUP BY clause...")
++
++# This is the key test: when we do aggregation on a model with Meta.ordering,
++# the Meta.ordering fields should NOT be included in GROUP BY
++queryset = Author.objects.values('age').annotate(book_count=Count('book'))
++print("Query SQL:")
++print(str(queryset.query))
++
++sql = str(queryset.query)
++if 'GROUP BY' in sql:
++    group_by_clause = sql.split('GROUP BY')[1].split(' ORDER BY')[0].split(' LIMIT')[0].strip()
++    print("\nGROUP BY clause:", group_by_clause)
++    
++    # The GROUP BY should only include 'age' (what we explicitly grouped by)
++    # It should NOT include 'name' (from Meta.ordering)
++    if 'age' in group_by_clause and 'name' not in group_by_clause:
++        print("SUCCESS: Meta.ordering field 'name' correctly excluded from GROUP BY!")
++        print("Only the explicitly grouped field 'age' is in GROUP BY clause.")
++    elif 'name' in group_by_clause:
++        print("ERROR: Meta.ordering field 'name' incorrectly included in GROUP BY!")
++        print("This would cause wrong aggregation results.")
++        sys.exit(1)
++    else:
++        print("Unexpected GROUP BY clause structure")
++        sys.exit(1)
++else:
++    print("No GROUP BY clause found")
++
++print("\nTest completed successfully! The fix is working correctly.")
+diff --git a/final_test_fixed.py b/final_test_fixed.py
+new file mode 100644
+index 0000000000..27610c760f
+--- /dev/null
++++ b/final_test_fixed.py
+@@ -0,0 +1,78 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models import Count
++
++# Define a test model with Meta.ordering - this is the exact scenario from the bug report
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    age = models.IntegerField()
++    
++    class Meta:
++        ordering = ['name']  # This should NOT be included in GROUP BY
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++
++# Add test data
++Author.objects.create(name='Author A', age=30)
++Author.objects.create(name='Author B', age=25)
++Author.objects.create(name='Author C', age=30)
++
++print("Testing the fix for Meta.ordering fields in GROUP BY clause...")
++
++# This is the key test: when we do aggregation on a model with Meta.ordering,
++# the Meta.ordering fields should NOT be included in GROUP BY
++queryset = Author.objects.values('age').annotate(count=Count('id'))
++print("Query SQL:")
++print(str(queryset.query))
++
++sql = str(queryset.query)
++if 'GROUP BY' in sql:
++    group_by_clause = sql.split('GROUP BY')[1].split(' ORDER BY')[0].split(' LIMIT')[0].strip()
++    print("\nGROUP BY clause:", group_by_clause)
++    
++    # The GROUP BY should only include 'age' (what we explicitly grouped by)
++    # It should NOT include 'name' (from Meta.ordering)
++    if 'age' in group_by_clause and 'name' not in group_by_clause:
++        print("SUCCESS: Meta.ordering field 'name' correctly excluded from GROUP BY!")
++        print("Only the explicitly grouped field 'age' is in GROUP BY clause.")
++    elif 'name' in group_by_clause:
++        print("ERROR: Meta.ordering field 'name' incorrectly included in GROUP BY!")
++        print("This would cause wrong aggregation results.")
++        sys.exit(1)
++    else:
++        print("Unexpected GROUP BY clause structure")
++        print("Group by clause:", repr(group_by_clause))
++        sys.exit(1)
++else:
++    print("No GROUP BY clause found")
++
++print("\nTest completed successfully! The fix is working correctly.")
+diff --git a/simple_aggregation_test.py b/simple_aggregation_test.py
+new file mode 100644
+index 0000000000..0c66674138
+--- /dev/null
++++ b/simple_aggregation_test.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models import Count, Sum
++
++# Define a simple test model
++class SimpleModel(models.Model):
++    name = models.CharField(max_length=100)
++    category = models.CharField(max_length=50)
++    value = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(SimpleModel)
++
++# Add some test data
++SimpleModel.objects.create(name='A', category='X', value=10)
++SimpleModel.objects.create(name='B', category='X', value=20)
++SimpleModel.objects.create(name='C', category='Y', value=30)
++
++print("Testing basic aggregation functionality...")
++
++# Test basic aggregation
++result = SimpleModel.objects.values('category').annotate(count=Count('id'), total=Sum('value'))
++print("Aggregation result:", list(result))
++
++# Test that we get expected results
++expected_categories = {'X', 'Y'}
++actual_categories = {item['category'] for item in result}
++if actual_categories == expected_categories:
++    print("SUCCESS: Basic aggregation works correctly!")
++else:
++    print("ERROR: Basic aggregation is broken!")
++    sys.exit(1)
++
++print("All tests passed!")
+diff --git a/test_meta_ordering_detailed.py b/test_meta_ordering_detailed.py
+new file mode 100644
+index 0000000000..68814cd41d
+--- /dev/null
++++ b/test_meta_ordering_detailed.py
+@@ -0,0 +1,75 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models import Count
++
++# Define a test model with Meta.ordering
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    category = models.CharField(max_length=50)
++    value = models.IntegerField()
++    
++    class Meta:
++        ordering = ['name']  # This should not be included in GROUP BY
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Add some test data
++TestModel.objects.create(name='A', category='X', value=10)
++TestModel.objects.create(name='B', category='X', value=20)
++TestModel.objects.create(name='C', category='Y', value=30)
++
++print("Testing aggregation with Meta.ordering...")
++
++# Test case 1: Simple aggregation - should only GROUP BY fields we explicitly group by
++print("\n1. Simple values() + annotate():")
++queryset1 = TestModel.objects.values('category').annotate(total=Count('id'))
++print("SQL:", str(queryset1.query))
++sql1 = str(queryset1.query)
++if 'GROUP BY' in sql1:
++    group_by_clause = sql1.split('GROUP BY')[1].split(' ORDER BY')[0].split(' LIMIT')[0].strip()
++    print("GROUP BY clause:", group_by_clause)
++    if 'name' in group_by_clause:
++        print("ERROR: Meta.ordering field 'name' incorrectly included!")
++    else:
++        print("SUCCESS: Meta.ordering field 'name' correctly excluded!")
++
++# Test case 2: Aggregation with explicit ordering - should include ordering fields in GROUP BY
++print("\n2. Aggregation with explicit order_by():")
++queryset2 = TestModel.objects.values('category').annotate(total=Count('id')).order_by('name')
++print("SQL:", str(queryset2.query))
++sql2 = str(queryset2.query)
++if 'GROUP BY' in sql2:
++    group_by_clause = sql2.split('GROUP BY')[1].split(' ORDER BY')[0].split(' LIMIT')[0].strip()
++    print("GROUP BY clause:", group_by_clause)
++    # In this case, 'name' might be included because of explicit order_by(), which is correct
++
++print("\nTest completed!")
+diff --git a/test_meta_ordering_groupby.py b/test_meta_ordering_groupby.py
+new file mode 100644
+index 0000000000..604cc73ef2
+--- /dev/null
++++ b/test_meta_ordering_groupby.py
+@@ -0,0 +1,80 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models import Count
++
++# Define a test model with Meta.ordering
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    category = models.CharField(max_length=50)
++    
++    class Meta:
++        ordering = ['name']  # This should not be included in GROUP BY
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Add some test data
++TestModel.objects.create(name='A', category='X')
++TestModel.objects.create(name='B', category='X')
++TestModel.objects.create(name='C', category='Y')
++
++# Test the fix - when using aggregation, Meta.ordering should not affect GROUP BY
++print("Testing aggregation with Meta.ordering...")
++
++# This should not include 'name' in GROUP BY since it comes from Meta.ordering
++queryset = TestModel.objects.values('category').annotate(count=Count('id'))
++print("Query SQL:")
++print(str(queryset.query))
++
++# Check if the GROUP BY clause contains the Meta.ordering field
++sql = str(queryset.query)
++if 'GROUP BY' in sql:
++    print("\nGROUP BY clause found:")
++    # Extract GROUP BY clause
++    parts = sql.split('GROUP BY')
++    if len(parts) > 1:
++        group_by_part = parts[1].split(' ORDER BY')[0].split(' LIMIT')[0]
++        print(group_by_part.strip())
++        
++        if 'name' in group_by_part and 'category' in group_by_part:
++            # Both fields are present, which might be correct since we're grouping by category
++            # but the Meta.ordering field should not be added
++            # Let's check more carefully
++            print("Checking if 'name' is incorrectly included due to Meta.ordering...")
++            # In this case, 'name' might be included for other reasons, so let's test differently
++        else:
++            print("SUCCESS: GROUP BY clause structure looks correct!")
++    else:
++        print("Could not parse GROUP BY clause")
++else:
++    print("No GROUP BY clause found")
++
++print("\nTest completed!")

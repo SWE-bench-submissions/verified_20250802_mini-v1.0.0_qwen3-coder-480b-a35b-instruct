@@ -1,0 +1,270 @@
+diff --git a/django/core/mail/message.py b/django/core/mail/message.py
+index e393b4cf5c..9180ad3cbf 100644
+--- a/django/core/mail/message.py
++++ b/django/core/mail/message.py
+@@ -22,6 +22,17 @@ from django.utils.encoding import force_str
+ # some spam filters.
+ utf8_charset = Charset.Charset('utf-8')
+ utf8_charset.body_encoding = None  # Python defaults to BASE64
++
++def punycode_encode_domain(domain):
++    """
++    Encode a domain name to punycode (IDNA) if it contains non-ASCII characters.
++    """
++    try:
++        return domain.encode("idna").decode("ascii")
++    except UnicodeError:
++        # If encoding fails, return the original domain
++        return domain
++
+ utf8_charset_qp = Charset.Charset('utf-8')
+ utf8_charset_qp.body_encoding = Charset.QP
+ 
+@@ -257,7 +268,7 @@ class EmailMessage:
+             msg['Date'] = formatdate(localtime=settings.EMAIL_USE_LOCALTIME)
+         if 'message-id' not in header_names:
+             # Use cached DNS_NAME for performance
+-            msg['Message-ID'] = make_msgid(domain=DNS_NAME)
++            msg["Message-ID"] = make_msgid(domain=punycode_encode_domain(str(DNS_NAME)))
+         for name, value in self.extra_headers.items():
+             if name.lower() != 'from':  # From is already handled
+                 msg[name] = value
+diff --git a/test_ascii.py b/test_ascii.py
+new file mode 100644
+index 0000000000..47b80fc623
+--- /dev/null
++++ b/test_ascii.py
+@@ -0,0 +1,30 @@
++#!/usr/bin/env python
++import sys
++import os
++sys.path.insert(0, '.')
++
++from django.conf import settings
++
++# Configure minimal settings
++settings.configure(
++    EMAIL_USE_LOCALTIME=False,
++    USE_I18N=False,
++    USE_L10N=False,
++    USE_TZ=False,
++)
++
++from unittest.mock import patch
++from django.core.mail import EmailMessage
++
++# Test with an ASCII domain name
++with patch("django.core.mail.message.DNS_NAME", "example.com"):
++    email = EmailMessage('subject', '', 'from@example.com', ['to@example.com'])
++    email.encoding = 'iso-8859-1'
++    message = email.message()
++    print("Message-ID:", message['Message-ID'])
++    
++    # Check that the domain is preserved for ASCII domains
++    if 'example.com' in message['Message-ID']:
++        print("SUCCESS: ASCII domain was preserved")
++    else:
++        print("FAILURE: ASCII domain was not preserved")
+diff --git a/test_edge_case.py b/test_edge_case.py
+new file mode 100644
+index 0000000000..50f7dab1bb
+--- /dev/null
++++ b/test_edge_case.py
+@@ -0,0 +1,33 @@
++#!/usr/bin/env python
++import sys
++import os
++sys.path.insert(0, '.')
++
++from django.conf import settings
++
++# Configure minimal settings
++settings.configure(
++    EMAIL_USE_LOCALTIME=False,
++    USE_I18N=False,
++    USE_L10N=False,
++    USE_TZ=False,
++)
++
++# Test the punycode_encode_domain function directly
++from django.core.mail.message import punycode_encode_domain
++
++# Test with a valid non-ASCII domain
++result1 = punycode_encode_domain("漢字")
++print("Non-ASCII domain encoded to:", result1)
++
++# Test with a valid ASCII domain
++result2 = punycode_encode_domain("example.com")
++print("ASCII domain 'example.com' encoded to:", result2)
++
++# Test with an invalid domain that can't be encoded
++# This should return the original domain due to exception handling
++try:
++    result3 = punycode_encode_domain("\udcff")  # Invalid surrogate
++    print("Invalid domain encoded to:", result3)
++except Exception as e:
++    print("Exception caught:", type(e).__name__)
+diff --git a/test_exact.py b/test_exact.py
+new file mode 100644
+index 0000000000..c75d5506c7
+--- /dev/null
++++ b/test_exact.py
+@@ -0,0 +1,36 @@
++#!/usr/bin/env python
++import sys
++import os
++sys.path.insert(0, '.')
++
++from django.conf import settings
++
++# Configure minimal settings
++settings.configure(
++    EMAIL_USE_LOCALTIME=False,
++    USE_I18N=False,
++    USE_L10N=False,
++    USE_TZ=False,
++    SECRET_KEY='test-secret-key'
++)
++
++import django
++django.setup()
++
++from unittest.mock import patch
++from django.core.mail import EmailMessage
++
++# Exact test case from the issue description
++with patch("django.core.mail.message.DNS_NAME", "漢字"):
++    email = EmailMessage('subject', '', 'from@example.com', ['to@example.com'])
++    email.encoding = 'iso-8859-1'
++    message = email.message()
++    message_id = message['Message-ID']
++    
++    # Check if 'xn--p8s937b' is in the Message-ID (punycode for '漢字')
++    if 'xn--p8s937b' in message_id:
++        print("SUCCESS: Test case from issue description passes")
++        print(f"Message-ID: {message_id}")
++    else:
++        print("FAILURE: Test case from issue description fails")
++        print(f"Message-ID: {message_id}")
+diff --git a/test_final.py b/test_final.py
+new file mode 100644
+index 0000000000..886470d8cd
+--- /dev/null
++++ b/test_final.py
+@@ -0,0 +1,80 @@
++#!/usr/bin/env python
++import sys
++import os
++sys.path.insert(0, '.')
++
++from django.conf import settings
++
++# Configure minimal settings
++settings.configure(
++    EMAIL_USE_LOCALTIME=False,
++    USE_I18N=False,
++    USE_L10N=False,
++    USE_TZ=False,
++    SECRET_KEY='test-secret-key'
++)
++
++import django
++django.setup()
++
++from unittest.mock import patch
++from django.core.mail import EmailMessage
++
++def test_non_ascii_dns_with_iso_encoding():
++    """Test that non-ASCII DNS names work with iso-8859-1 encoding"""
++    print("Testing non-ASCII DNS name with iso-8859-1 encoding...")
++    
++    # Mock DNS_NAME to be a non-ASCII domain
++    with patch("django.core.mail.message.DNS_NAME", "漢字"):
++        email = EmailMessage('subject', '', 'from@example.com', ['to@example.com'])
++        email.encoding = 'iso-8859-1'
++        try:
++            message = email.message()
++            message_id = message['Message-ID']
++            print(f"SUCCESS: Generated Message-ID: {message_id}")
++            
++            # Check if the domain was properly encoded to punycode
++            if 'xn--' in message_id:
++                print("SUCCESS: Domain was properly encoded to punycode")
++                return True
++            else:
++                print("FAILURE: Domain was not encoded to punycode")
++                return False
++        except Exception as e:
++            print(f"FAILURE: Exception occurred: {e}")
++            return False
++
++def test_ascii_dns_with_iso_encoding():
++    """Test that ASCII DNS names still work with iso-8859-1 encoding"""
++    print("\nTesting ASCII DNS name with iso-8859-1 encoding...")
++    
++    # Mock DNS_NAME to be an ASCII domain
++    with patch("django.core.mail.message.DNS_NAME", "example.com"):
++        email = EmailMessage('subject', '', 'from@example.com', ['to@example.com'])
++        email.encoding = 'iso-8859-1'
++        try:
++            message = email.message()
++            message_id = message['Message-ID']
++            print(f"SUCCESS: Generated Message-ID: {message_id}")
++            
++            # Check that the domain is preserved for ASCII domains
++            if 'example.com' in message_id:
++                print("SUCCESS: ASCII domain was preserved")
++                return True
++            else:
++                print("FAILURE: ASCII domain was not preserved")
++                return False
++        except Exception as e:
++            print(f"FAILURE: Exception occurred: {e}")
++            return False
++
++if __name__ == "__main__":
++    result1 = test_non_ascii_dns_with_iso_encoding()
++    result2 = test_ascii_dns_with_iso_encoding()
++    
++    if result1 and result2:
++        print("\nAll tests passed!")
++        sys.exit(0)
++    else:
++        print("\nSome tests failed!")
++        sys.exit(1)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..9b7ed6a06a
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,30 @@
++#!/usr/bin/env python
++import sys
++import os
++sys.path.insert(0, '.')
++
++from django.conf import settings
++
++# Configure minimal settings
++settings.configure(
++    EMAIL_USE_LOCALTIME=False,
++    USE_I18N=False,
++    USE_L10N=False,
++    USE_TZ=False,
++)
++
++from unittest.mock import patch
++from django.core.mail import EmailMessage
++
++# Test with a non-ASCII domain name
++with patch("django.core.mail.message.DNS_NAME", "漢字"):
++    email = EmailMessage('subject', '', 'from@example.com', ['to@example.com'])
++    email.encoding = 'iso-8859-1'
++    message = email.message()
++    print("Message-ID:", message['Message-ID'])
++    
++    # Check if the domain was properly encoded to punycode
++    if 'xn--' in message['Message-ID']:
++        print("SUCCESS: Domain was properly encoded to punycode")
++    else:
++        print("FAILURE: Domain was not encoded to punycode")

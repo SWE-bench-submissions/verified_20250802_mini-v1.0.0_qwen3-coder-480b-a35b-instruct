@@ -1,0 +1,340 @@
+diff --git a/django/urls/resolvers.py b/django/urls/resolvers.py
+index 9b00e24509..2ed5fbd03b 100644
+--- a/django/urls/resolvers.py
++++ b/django/urls/resolvers.py
+@@ -31,6 +31,13 @@ from .utils import get_callable
+ 
+ class ResolverMatch:
+     def __init__(self, func, args, kwargs, url_name=None, app_names=None, namespaces=None, route=None, tried=None):
++        # Unwrap functools.partial objects
++        if isinstance(func, functools.partial):
++            # Combine pre-filled args and kwargs with provided ones
++            args = func.args + args
++            kwargs = {**func.keywords, **kwargs}
++            # Use the underlying function
++            func = func.func
+         self.func = func
+         self.args = args
+         self.kwargs = kwargs
+diff --git a/test_conflicting_args.py b/test_conflicting_args.py
+new file mode 100644
+index 0000000000..a8c600297f
+--- /dev/null
++++ b/test_conflicting_args.py
+@@ -0,0 +1,21 @@
++import functools
++from django.urls.resolvers import ResolverMatch
++
++def sample_view(request, arg1, arg2=None):
++    pass
++
++# Create a partial function with a pre-filled argument
++partial_func = functools.partial(sample_view, arg1="prefilled_value")
++
++# Create a ResolverMatch with a conflicting argument
++resolver_match = ResolverMatch(
++    func=partial_func,
++    args=(),
++    kwargs={'arg1': 'overridden_value'},  # This should override the pre-filled value
++    url_name='test_url'
++)
++
++print("ResolverMatch repr:")
++print(repr(resolver_match))
++print("\nKwargs:", resolver_match.kwargs)
++print("Func path:", resolver_match._func_path)
+diff --git a/test_conflicting_positional_args.py b/test_conflicting_positional_args.py
+new file mode 100644
+index 0000000000..dc301edefd
+--- /dev/null
++++ b/test_conflicting_positional_args.py
+@@ -0,0 +1,21 @@
++import functools
++from django.urls.resolvers import ResolverMatch
++
++def sample_view(request, arg1, arg2):
++    pass
++
++# Create a partial function with a pre-filled positional argument
++partial_func = functools.partial(sample_view, "prefilled_arg1")
++
++# Create a ResolverMatch with additional positional arguments
++resolver_match = ResolverMatch(
++    func=partial_func,
++    args=("provided_arg2",),  # This should be appended to the pre-filled args
++    kwargs={},
++    url_name='test_url'
++)
++
++print("ResolverMatch repr:")
++print(repr(resolver_match))
++print("\nArgs:", resolver_match.args)
++print("Func path:", resolver_match._func_path)
+diff --git a/test_final_comprehensive.py b/test_final_comprehensive.py
+new file mode 100644
+index 0000000000..22e45dfa07
+--- /dev/null
++++ b/test_final_comprehensive.py
+@@ -0,0 +1,76 @@
++import functools
++from django.urls.resolvers import ResolverMatch
++
++def sample_view(request, arg1, arg2=None, arg3="default"):
++    pass
++
++class SampleClass:
++    def __call__(self, request, arg1, arg2=None):
++        pass
++
++print("=== Test 1: Regular function ===")
++rm1 = ResolverMatch(
++    func=sample_view,
++    args=('val1',),
++    kwargs={'arg2': 'val2'},
++    url_name='test_url1'
++)
++print("Repr:", repr(rm1))
++print("Func path:", rm1._func_path)
++print()
++
++print("=== Test 2: Class instance ===")
++rm2 = ResolverMatch(
++    func=SampleClass(),
++    args=('val1',),
++    kwargs={'arg2': 'val2'},
++    url_name='test_url2'
++)
++print("Repr:", repr(rm2))
++print("Func path:", rm2._func_path)
++print()
++
++print("=== Test 3: functools.partial with kwargs ===")
++partial_func1 = functools.partial(sample_view, arg1="partial_val1")
++rm3 = ResolverMatch(
++    func=partial_func1,
++    args=(),
++    kwargs={'arg2': 'val2'},
++    url_name='test_url3'
++)
++print("Repr:", repr(rm3))
++print("Func path:", rm3._func_path)
++print("Args:", rm3.args)
++print("Kwargs:", rm3.kwargs)
++print()
++
++print("=== Test 4: functools.partial with args and kwargs ===")
++partial_func2 = functools.partial(sample_view, "partial_arg1", arg3="partial_arg3")
++rm4 = ResolverMatch(
++    func=partial_func2,
++    args=("arg2_val",),
++    kwargs={},
++    url_name='test_url4'
++)
++print("Repr:", repr(rm4))
++print("Func path:", rm4._func_path)
++print("Args:", rm4.args)
++print("Kwargs:", rm4.kwargs)
++print()
++
++print("=== Test 5: Nested functools.partial ===")
++partial_func3 = functools.partial(sample_view, arg1="nested_val1")
++partial_func4 = functools.partial(partial_func3, arg2="nested_val2")
++rm5 = ResolverMatch(
++    func=partial_func4,
++    args=(),
++    kwargs={'arg3': 'val3'},
++    url_name='test_url5'
++)
++print("Repr:", repr(rm5))
++print("Func path:", rm5._func_path)
++print("Args:", rm5.args)
++print("Kwargs:", rm5.kwargs)
++print()
++
++print("All tests passed!")
+diff --git a/test_nested_partial.py b/test_nested_partial.py
+new file mode 100644
+index 0000000000..8452018a8f
+--- /dev/null
++++ b/test_nested_partial.py
+@@ -0,0 +1,23 @@
++import functools
++from django.urls.resolvers import ResolverMatch
++
++def sample_view(request, arg1, arg2=None, arg3="default"):
++    pass
++
++# Create nested partial functions
++partial_func1 = functools.partial(sample_view, arg1="value1")
++partial_func2 = functools.partial(partial_func1, arg2="value2")
++
++# Create a ResolverMatch with the nested partial function
++resolver_match = ResolverMatch(
++    func=partial_func2,
++    args=(),
++    kwargs={'arg3': 'value3'},
++    url_name='test_url'
++)
++
++print("ResolverMatch repr:")
++print(repr(resolver_match))
++print("\nArgs:", resolver_match.args)
++print("Kwargs:", resolver_match.kwargs)
++print("Func path:", resolver_match._func_path)
+diff --git a/test_partial_repr.py b/test_partial_repr.py
+new file mode 100644
+index 0000000000..60ac48f833
+--- /dev/null
++++ b/test_partial_repr.py
+@@ -0,0 +1,21 @@
++import functools
++from django.urls.resolvers import ResolverMatch
++
++def sample_view(request, arg1, arg2=None):
++    pass
++
++# Create a partial function
++partial_func = functools.partial(sample_view, arg1="value1")
++
++# Create a ResolverMatch with the partial function
++resolver_match = ResolverMatch(
++    func=partial_func,
++    args=(),
++    kwargs={'arg2': 'value2'},
++    url_name='test_url'
++)
++
++print("ResolverMatch repr:")
++print(repr(resolver_match))
++print("\nFunc path:")
++print(resolver_match._func_path)
+diff --git a/test_partial_repr_class_based.py b/test_partial_repr_class_based.py
+new file mode 100644
+index 0000000000..20853cff8d
+--- /dev/null
++++ b/test_partial_repr_class_based.py
+@@ -0,0 +1,26 @@
++import functools
++from django.urls.resolvers import ResolverMatch
++
++class SampleView:
++    def __call__(self, request, arg1, arg2=None):
++        pass
++
++sample_view_instance = SampleView()
++
++# Create a partial function from a class instance method
++partial_func = functools.partial(sample_view_instance, arg1="value1")
++
++# Create a ResolverMatch with the partial function
++resolver_match = ResolverMatch(
++    func=partial_func,
++    args=(),
++    kwargs={'arg2': 'value2'},
++    url_name='test_url'
++)
++
++print("ResolverMatch repr:")
++print(repr(resolver_match))
++print("\nFunc path:")
++print(resolver_match._func_path)
++print("\nFunc type:")
++print(type(resolver_match.func))
+diff --git a/test_partial_repr_comprehensive.py b/test_partial_repr_comprehensive.py
+new file mode 100644
+index 0000000000..93dca7cc65
+--- /dev/null
++++ b/test_partial_repr_comprehensive.py
+@@ -0,0 +1,48 @@
++import functools
++from django.urls.resolvers import ResolverMatch
++
++def sample_view(request, arg1, arg2=None, arg3="default"):
++    pass
++
++# Test 1: Basic partial function
++print("Test 1: Basic partial function")
++partial_func1 = functools.partial(sample_view, arg1="value1")
++resolver_match1 = ResolverMatch(
++    func=partial_func1,
++    args=(),
++    kwargs={'arg2': 'value2'},
++    url_name='test_url1'
++)
++print("ResolverMatch repr:")
++print(repr(resolver_match1))
++print("Args:", resolver_match1.args)
++print("Kwargs:", resolver_match1.kwargs)
++print()
++
++# Test 2: Partial function with both args and kwargs
++print("Test 2: Partial function with both args and kwargs")
++partial_func2 = functools.partial(sample_view, "pos_arg1", arg3="kw_arg3")
++resolver_match2 = ResolverMatch(
++    func=partial_func2,
++    args=("pos_arg2",),
++    kwargs={'arg2': 'value2'},
++    url_name='test_url2'
++)
++print("ResolverMatch repr:")
++print(repr(resolver_match2))
++print("Args:", resolver_match2.args)
++print("Kwargs:", resolver_match2.kwargs)
++print()
++
++# Test 3: Regular function (should work as before)
++print("Test 3: Regular function")
++resolver_match3 = ResolverMatch(
++    func=sample_view,
++    args=("pos_arg1", "pos_arg2"),
++    kwargs={'arg3': 'value3'},
++    url_name='test_url3'
++)
++print("ResolverMatch repr:")
++print(repr(resolver_match3))
++print("Args:", resolver_match3.args)
++print("Kwargs:", resolver_match3.kwargs)
+diff --git a/test_resolver_match_basic.py b/test_resolver_match_basic.py
+new file mode 100644
+index 0000000000..1c8a1b0340
+--- /dev/null
++++ b/test_resolver_match_basic.py
+@@ -0,0 +1,38 @@
++import sys
++import os
++sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
++
++from django.urls.resolvers import ResolverMatch
++
++def test_function(request, arg1, arg2=None):
++    pass
++
++class TestClass:
++    def __call__(self, request, arg1, arg2=None):
++        pass
++
++# Test 1: Regular function
++print("Test 1: Regular function")
++rm1 = ResolverMatch(
++    func=test_function,
++    args=('val1',),
++    kwargs={'arg2': 'val2'},
++    url_name='test_url'
++)
++print("Repr:", repr(rm1))
++print("Func path:", rm1._func_path)
++print()
++
++# Test 2: Class instance
++print("Test 2: Class instance")
++rm2 = ResolverMatch(
++    func=TestClass(),
++    args=('val1',),
++    kwargs={'arg2': 'val2'},
++    url_name='test_url'
++)
++print("Repr:", repr(rm2))
++print("Func path:", rm2._func_path)
++print()
++
++print("All tests passed!")

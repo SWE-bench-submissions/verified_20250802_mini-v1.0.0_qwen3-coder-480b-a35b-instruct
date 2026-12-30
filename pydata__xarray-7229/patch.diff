@@ -1,0 +1,127 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 00000000..840dd139
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,23 @@
++import xarray as xr
++
++# Test the original issue from the GitHub issue
++ds = xr.tutorial.load_dataset("air_temperature")
++result = xr.where(True, ds.air, ds.air, keep_attrs=True)
++
++# Check that coordinate attributes are preserved
++original_time_attrs = ds.time.attrs
++result_time_attrs = result.time.attrs
++
++print("Original time attributes:", original_time_attrs)
++print("Result time attributes:", result_time_attrs)
++print("Attributes preserved:", original_time_attrs == result_time_attrs)
++
++# The original issue showed that the result had data variable attributes instead of coordinate attributes
++# Let's check that we don't have the data variable attributes in the coordinate
++data_var_attrs = ds.air.attrs
++print("Data variable attributes:", data_var_attrs)
++print("Result doesn't have data var attrs:", result_time_attrs != data_var_attrs)
++
++# Verify the specific attributes mentioned in the issue
++expected_attrs = {'standard_name': 'time', 'long_name': 'Time'}
++print("Has expected attributes:", result_time_attrs == expected_attrs)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 00000000..9d8e6a9a
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,19 @@
++import xarray as xr
++
++# Load the tutorial dataset
++ds = xr.tutorial.load_dataset("air_temperature")
++
++# Check the original time attributes
++print("Original time attributes:")
++print(ds.time.attrs)
++
++# Apply where with keep_attrs=True
++result = xr.where(True, ds.air, ds.air, keep_attrs=True)
++
++# Check the resulting time attributes
++print("\nResulting time attributes:")
++print(result.time.attrs)
++
++# Check if they are the same
++print("\nAre they the same?")
++print(ds.time.attrs == result.time.attrs)
+diff --git a/test_attrs_order.py b/test_attrs_order.py
+new file mode 100644
+index 00000000..83fa495c
+--- /dev/null
++++ b/test_attrs_order.py
+@@ -0,0 +1,24 @@
++import xarray as xr
++
++# Create a simple dataset
++ds = xr.Dataset(
++    {"data": (["x"], [1, 2, 3])},
++    coords={"x": [0, 1, 2]}
++)
++
++# Add attributes to the coordinate
++ds.x.attrs = {"coord_attr": "coord_value"}
++
++# Add attributes to the data variable
++ds.data.attrs = {"data_attr": "data_value"}
++
++# Print the attributes to understand the structure
++print("Coordinate attributes:", ds.x.attrs)
++print("Data variable attributes:", ds.data.attrs)
++
++# Apply where with keep_attrs=True
++result = xr.where(True, ds, ds, keep_attrs=True)
++
++# Print the result attributes
++print("Result coordinate attributes:", result.x.attrs)
++print("Result data variable attributes:", result.data.attrs)
+diff --git a/test_attrs_order_original.py b/test_attrs_order_original.py
+new file mode 100644
+index 00000000..94890a54
+--- /dev/null
++++ b/test_attrs_order_original.py
+@@ -0,0 +1,24 @@
++import xarray as xr
++
++# Create a simple dataset
++ds = xr.Dataset(
++    {"data": (["x"], [1, 2, 3])},
++    coords={"x": [0, 1, 2]}
++)
++
++# Add attributes to the coordinate
++ds.x.attrs = {"coord_attr": "coord_value"}
++
++# Add attributes to the data variable
++ds.data.attrs = {"data_attr": "data_value"}
++
++# Print the attributes to understand the structure
++print("Coordinate attributes:", ds.x.attrs)
++print("Data variable attributes:", ds.data.attrs)
++
++# Apply where with keep_attrs=lambda that mimics the original behavior
++result = xr.where(True, ds, ds, keep_attrs=lambda attrs, context: attrs[1] if len(attrs) > 1 else {})
++
++# Print the result attributes
++print("Result coordinate attributes:", result.x.attrs)
++print("Result data variable attributes:", result.data.attrs)
+diff --git a/xarray/core/computation.py b/xarray/core/computation.py
+index 3f7e8f74..1ebe7a72 100644
+--- a/xarray/core/computation.py
++++ b/xarray/core/computation.py
+@@ -1860,7 +1860,7 @@ def where(cond, x, y, keep_attrs=None):
+     if keep_attrs is True:
+         # keep the attributes of x, the second parameter, by default to
+         # be consistent with the `where` method of `DataArray` and `Dataset`
+-        keep_attrs = lambda attrs, context: getattr(x, "attrs", {})
++        keep_attrs = lambda attrs, context: attrs[1] if len(attrs) > 1 else {}
+ 
+     # alignment for three arguments is complicated, so don't support it yet
+     return apply_ufunc(

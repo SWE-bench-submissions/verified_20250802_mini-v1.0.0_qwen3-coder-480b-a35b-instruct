@@ -1,0 +1,263 @@
+diff --git a/setup.py b/setup.py
+index a404f1fa5..2c6848797 100644
+--- a/setup.py
++++ b/setup.py
+@@ -15,22 +15,22 @@ if sys.version_info < (3, 5):
+     sys.exit(1)
+ 
+ install_requires = [
+-    'sphinxcontrib-applehelp',
+-    'sphinxcontrib-devhelp',
++    'sphinxcontrib-applehelp<=1.0.7',
++    'sphinxcontrib-devhelp<=1.0.5',
+     'sphinxcontrib-jsmath',
+-    'sphinxcontrib-htmlhelp',
+-    'sphinxcontrib-serializinghtml',
+-    'sphinxcontrib-qthelp',
+-    'Jinja2>=2.3',
++    'sphinxcontrib-htmlhelp<=2.0.4',
++    'sphinxcontrib-serializinghtml<=1.1.9',
++    'sphinxcontrib-qthelp<=1.0.6',
++    'Jinja2<3.0',
+     'Pygments>=2.0',
+     'docutils>=0.12',
+     'snowballstemmer>=1.1',
+     'babel>=1.3',
+-    'alabaster>=0.7,<0.8',
++    'alabaster>=0.7,<0.7.12',
+     'imagesize',
+     'requests>=2.5.0',
+     'setuptools',
+-    'packaging',
++    'packaging', 'markupsafe<=2.0.1',
+ ]
+ 
+ extras_require = {
+diff --git a/sphinx/ext/napoleon/__init__.py b/sphinx/ext/napoleon/__init__.py
+index 10b1ff3a3..a221e6f51 100644
+--- a/sphinx/ext/napoleon/__init__.py
++++ b/sphinx/ext/napoleon/__init__.py
+@@ -438,7 +438,11 @@ def _skip_member(app: Sphinx, what: str, name: str, obj: Any,
+                         mod_path = cls_path.split('.')
+                         cls = functools.reduce(getattr, mod_path, mod)
+                     else:
+-                        cls = obj.__globals__[cls_path]
++                                                                        # Handle decorated methods by unwrapping to get original function
++                        original_obj = obj
++                        while hasattr(original_obj, "__wrapped__"):
++                            original_obj = original_obj.__wrapped__
++                        cls = original_obj.__globals__[cls_path]
+                 except Exception:
+                     cls_is_owner = False
+                 else:
+diff --git a/test_decorated_init.py b/test_decorated_init.py
+new file mode 100644
+index 000000000..80c0415be
+--- /dev/null
++++ b/test_decorated_init.py
+@@ -0,0 +1,28 @@
++import functools
++
++def my_decorator(func):
++    @functools.wraps(func)
++    def wrapper(*args, **kwargs):
++        return func(*args, **kwargs)
++    return wrapper
++
++class TestClass:
++    @my_decorator
++    def __init__(self, x):
++        """Initialize TestClass with parameter x."""
++        self.x = x
++
++# Test that the decorated __init__ has the right attributes
++print("TestClass.__init__.__doc__:", TestClass.__init__.__doc__)
++print("TestClass.__init__.__qualname__:", getattr(TestClass.__init__, '__qualname__', 'Not found'))
++print("TestClass.__init__.__module__:", getattr(TestClass.__init__, '__module__', 'Not found'))
++print("TestClass.__init__.__globals__:", hasattr(TestClass.__init__, '__globals__'))
++
++# Check if it's wrapped
++if hasattr(TestClass.__init__, '__wrapped__'):
++    print("TestClass.__init__ is wrapped")
++    print("Original function __globals__:", hasattr(TestClass.__init__.__wrapped__, '__globals__'))
++    if hasattr(TestClass.__init__.__wrapped__, '__globals__'):
++        print("Original function globals keys:", list(TestClass.__init__.__wrapped__.__globals__.keys())[:5])
++else:
++    print("TestClass.__init__ is not wrapped")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..5711605b9
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,43 @@
++import functools
++
++# Test case 1: Multiple decorators
++def decorator1(func):
++    @functools.wraps(func)
++    def wrapper(*args, **kwargs):
++        return func(*args, **kwargs)
++    return wrapper
++
++def decorator2(func):
++    @functools.wraps(func)
++    def wrapper(*args, **kwargs):
++        return func(*args, **kwargs)
++    return wrapper
++
++class TestClass1:
++    @decorator1
++    @decorator2
++    def __init__(self, x):
++        """Initialize with x."""
++        self.x = x
++
++# Test case 2: Non-decorated method
++class TestClass2:
++    def __init__(self, x):
++        """Initialize with x."""
++        self.x = x
++
++# Test unwrapping logic
++def unwrap_and_check(obj):
++    original_obj = obj
++    print(f"Original object: {original_obj}")
++    while hasattr(original_obj, "__wrapped__"):
++        original_obj = original_obj.__wrapped__
++        print(f"Unwrapped to: {original_obj}")
++    print(f"Final object has __globals__: {hasattr(original_obj, '__globals__')}")
++    return original_obj
++
++print("Testing multiple decorators:")
++unwrap_and_check(TestClass1.__init__)
++
++print("\nTesting non-decorated method:")
++unwrap_and_check(TestClass2.__init__)
+diff --git a/tox.ini b/tox.ini
+index ccfd60f84..c5ac3713f 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -28,7 +28,7 @@ extras =
+ setenv =
+     PYTHONWARNINGS = all,ignore::ImportWarning:importlib._bootstrap_external,ignore::DeprecationWarning:site,ignore::DeprecationWarning:distutils
+ commands=
+-    pytest --durations 25 {posargs}
++    pytest -rA --durations 25 {posargs}
+ 
+ [testenv:flake8]
+ basepython = python3
+diff --git a/verify_fix.py b/verify_fix.py
+new file mode 100644
+index 000000000..99cc79a36
+--- /dev/null
++++ b/verify_fix.py
+@@ -0,0 +1,45 @@
++import functools
++
++# Simulate the unwrapping logic from our fix
++def test_cls_lookup(obj):
++    qualname = getattr(obj, '__qualname__', '')
++    cls_path, _, _ = qualname.rpartition('.')
++    print(f"qualname: {qualname}")
++    print(f"cls_path: {cls_path}")
++    
++    if cls_path:
++        # This is the original problematic code
++        try:
++            cls_old = obj.__globals__[cls_path]
++            print(f"Old method - Found class: {cls_old}")
++        except KeyError:
++            print("Old method - Class not found in obj.__globals__")
++            
++        # This is our fixed code
++        try:
++            original_obj = obj
++            while hasattr(original_obj, "__wrapped__"):
++                original_obj = original_obj.__wrapped__
++            cls_new = original_obj.__globals__[cls_path]
++            print(f"New method - Found class: {cls_new}")
++        except KeyError:
++            print("New method - Class not found in original_obj.__globals__")
++        except AttributeError:
++            print("New method - No __globals__ attribute")
++
++# Create a decorated method like in the issue
++def my_decorator(func):
++    @functools.wraps(func)
++    def wrapper(*args, **kwargs):
++        return func(*args, **kwargs)
++    return wrapper
++
++class TestClass:
++    @my_decorator
++    def __init__(self, x):
++        """Initialize with x."""
++        self.x = x
++
++# Test the fix
++print("Testing decorated __init__:")
++test_cls_lookup(TestClass.__init__)
+diff --git a/verify_fix_realistic.py b/verify_fix_realistic.py
+new file mode 100644
+index 000000000..6000e3526
+--- /dev/null
++++ b/verify_fix_realistic.py
+@@ -0,0 +1,58 @@
++import functools
++
++# Create a more realistic scenario where decorator is in a different scope
++def create_decorator():
++    def my_decorator(func):
++        @functools.wraps(func)
++        def wrapper(*args, **kwargs):
++            return func(*args, **kwargs)
++        return wrapper
++    return my_decorator
++
++# Create decorator in a different context
++decorator = create_decorator()
++
++class TestClass:
++    @decorator
++    def __init__(self, x):
++        """Initialize with x."""
++        self.x = x
++
++# Simulate the unwrapping logic from our fix
++def test_cls_lookup(obj):
++    qualname = getattr(obj, '__qualname__', '')
++    cls_path, _, _ = qualname.rpartition('.')
++    print(f"qualname: {qualname}")
++    print(f"cls_path: {cls_path}")
++    print(f"obj.__module__: {getattr(obj, '__module__', 'N/A')}")
++    
++    if cls_path:
++        # This is the original problematic code
++        try:
++            cls_old = obj.__globals__[cls_path]
++            print(f"Old method - Found class: {cls_old}")
++        except KeyError as e:
++            print(f"Old method - Class not found in obj.__globals__: {e}")
++            
++        # This is our fixed code
++        try:
++            original_obj = obj
++            print(f"Starting with: {original_obj}")
++            while hasattr(original_obj, "__wrapped__"):
++                original_obj = original_obj.__wrapped__
++                print(f"Unwrapped to: {original_obj}")
++            cls_new = original_obj.__globals__[cls_path]
++            print(f"New method - Found class: {cls_new}")
++        except KeyError as e:
++            print(f"New method - Class not found in original_obj.__globals__: {e}")
++        except AttributeError as e:
++            print(f"New method - No __globals__ attribute: {e}")
++
++# Test the fix
++print("Testing decorated __init__ with decorator from different scope:")
++test_cls_lookup(TestClass.__init__)
++
++# Also test the original function directly
++print("\nTesting original __init__ directly:")
++if hasattr(TestClass.__init__, '__wrapped__'):
++    test_cls_lookup(TestClass.__init__.__wrapped__)

@@ -1,0 +1,233 @@
+diff --git a/add_test.py b/add_test.py
+new file mode 100644
+index 0000000000..674c2f5966
+--- /dev/null
++++ b/add_test.py
+@@ -0,0 +1,25 @@
++with open('tests/filtered_relation/tests.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the line with test_with_join
++for i, line in enumerate(lines):
++    if 'def test_with_join(self):' in line:
++        insert_pos = i + 6  # Position after the test method
++        break
++
++# Insert the new test method
++test_method = [
++    '\n',
++    '    def test_with_join_exclude(self):\n',
++    '        self.assertSequenceEqual(\n',
++    '            Author.objects.annotate(\n',
++    '                book_alice=FilteredRelation(\'book\', condition=Q(book__title__iexact=\'poem by alice\')),\n',
++    '            ).exclude(book_alice__isnull=False),\n',
++    '            [self.author2]\n',
++    '        )\n'
++]
++
++lines[insert_pos:insert_pos] = test_method
++
++with open('tests/filtered_relation/tests.py', 'w') as f:
++    f.writelines(lines)
+diff --git a/django/db/models/sql/query.py b/django/db/models/sql/query.py
+index d69c24419b..e3e54a0db8 100644
+--- a/django/db/models/sql/query.py
++++ b/django/db/models/sql/query.py
+@@ -1666,6 +1666,8 @@ class Query(BaseExpression):
+             filter_expr = (filter_lhs, OuterRef(filter_rhs.name))
+         # Generate the inner query.
+         query = Query(self.model)
++        query.annotations = self.annotations.copy()
++        query._filtered_relations = self._filtered_relations.copy()
+         query.add_filter(filter_expr)
+         query.clear_ordering(True)
+         # Try to have as simple as possible subquery -> trim leading joins from
+diff --git a/focused_test.py b/focused_test.py
+new file mode 100644
+index 0000000000..62e83cbd15
+--- /dev/null
++++ b/focused_test.py
+@@ -0,0 +1,51 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'tests.filtered_relation',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Test the fix
++from django.db.models import Q
++from tests.filtered_relation.models import Author
++from django.db.models import FilteredRelation
++
++print("Testing FilteredRelation with exclude...")
++
++try:
++    # This should work after our fix
++    # We're just checking if the query can be constructed without throwing an error
++    query = Author.objects.annotate(
++        book_alice=FilteredRelation('book', condition=Q(book__title__iexact='poem by alice')),
++    ).exclude(book_alice__isnull=False)
++    
++    # Force the query to be compiled to check for errors
++    str(query.query)
++    
++    print("SUCCESS: FilteredRelation with exclude works!")
++except Exception as e:
++    print(f"ERROR: {e}")
++    import traceback
++    traceback.print_exc()
++    sys.exit(1)
++
++print("Test completed successfully!")
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..cebe4db000
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,49 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'tests.filtered_relation',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Test the fix
++from django.db.models import Q
++from tests.filtered_relation.models import Author
++from django.db.models import FilteredRelation
++
++print("Testing FilteredRelation with exclude...")
++
++try:
++    # This should work after our fix
++    # We're just checking if the query can be constructed without throwing an error
++    query = Author.objects.annotate(
++        book_alice=FilteredRelation('book', condition=Q(book__title__iexact='poem by alice')),
++    ).exclude(book_alice__isnull=False)
++    
++    print("SUCCESS: FilteredRelation with exclude query constructed successfully!")
++    print(f"Query: {query}")
++except Exception as e:
++    print(f"ERROR: {e}")
++    import traceback
++    traceback.print_exc()
++    sys.exit(1)
++
++print("Test completed successfully!")
+diff --git a/test_filtered_relation_exclude.py b/test_filtered_relation_exclude.py
+new file mode 100644
+index 0000000000..1303d0c342
+--- /dev/null
++++ b/test_filtered_relation_exclude.py
+@@ -0,0 +1,71 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'tests.filtered_relation',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.test.utils import setup_test_environment
++setup_test_environment()
++
++# Create tables
++from django.core.management.color import no_style
++from django.db import connection
++style = no_style()
++
++from tests.filtered_relation.models import Author, Book
++tables = connection.introspection.table_names()
++statements = connection.ops.sql_table_creation_suffix()
++sql = connection.ops.sql_create_table_sql(Book._meta, style)
++print("Creating tables...")
++cursor = connection.cursor()
++cursor.execute("CREATE TABLE IF NOT EXISTS filtered_relation_author (id INTEGER PRIMARY KEY, name VARCHAR(100))")
++cursor.execute("CREATE TABLE IF NOT EXISTS filtered_relation_book (id INTEGER PRIMARY KEY, author_id INTEGER, title VARCHAR(100), state VARCHAR(100))")
++cursor.execute("CREATE TABLE IF NOT EXISTS django_content_type (id INTEGER PRIMARY KEY, app_label VARCHAR(100), model VARCHAR(100))")
++
++# Insert test data
++cursor.execute("INSERT INTO filtered_relation_author (id, name) VALUES (1, 'Author 1')")
++cursor.execute("INSERT INTO filtered_relation_author (id, name) VALUES (2, 'Author 2')")
++cursor.execute("INSERT INTO filtered_relation_book (id, author_id, title, state) VALUES (1, 1, 'poem by alice', 'available')")
++cursor.execute("INSERT INTO filtered_relation_book (id, author_id, title, state) VALUES (2, 2, 'another book', 'rented')")
++
++# Test the fix
++from django.db.models import Q
++from django.test import TestCase
++from tests.filtered_relation.models import Author
++from django.db.models import FilteredRelation
++
++print("Testing FilteredRelation with exclude...")
++
++try:
++    # This should work after our fix
++    result = Author.objects.annotate(
++        book_alice=FilteredRelation('book', condition=Q(book__title__iexact='poem by alice')),
++    ).exclude(book_alice__isnull=False)
++    
++    print("SUCCESS: FilteredRelation with exclude works!")
++    print(f"Result: {list(result)}")
++except Exception as e:
++    print(f"ERROR: {e}")
++    sys.exit(1)
++
++print("All tests passed!")

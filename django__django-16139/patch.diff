@@ -1,0 +1,202 @@
+diff --git a/django/contrib/auth/forms.py b/django/contrib/auth/forms.py
+index b3cfc6723c..23416b4b78 100644
+--- a/django/contrib/auth/forms.py
++++ b/django/contrib/auth/forms.py
+@@ -163,7 +163,8 @@ class UserChangeForm(forms.ModelForm):
+         super().__init__(*args, **kwargs)
+         password = self.fields.get("password")
+         if password:
+-            password.help_text = password.help_text.format("../password/")
++            password_help_url = "../../{}/password/".format(self.instance.pk) if self.instance.pk else "../password/"
++            password.help_text = password.help_text.format(password_help_url)
+         user_permissions = self.fields.get("user_permissions")
+         if user_permissions:
+             user_permissions.queryset = user_permissions.queryset.select_related(
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..2fb7c16ee2
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,110 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    INSTALLED_APPS=[
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++    ],
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.dummy',
++        }
++    },
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.contrib.auth.forms import UserChangeForm
++
++def test_with_pk():
++    print("Testing with instance.pk = 123")
++    # Create a simple test by directly manipulating the form
++    form = UserChangeForm()
++
++    # Set up a mock instance with a pk
++    class MockInstance:
++        pk = 123
++
++    form.instance = MockInstance()
++
++    # Now call the __init__ method logic directly
++    password = form.fields.get("password")
++    if password:
++        # Store original help text
++        original_help_text = password.help_text
++        
++        # Apply our fix - but first we need the original template
++        # The help_text should contain {} for formatting
++        template = "Raw passwords are not stored, so there is no way to see this user’s password, but you can change the password using <a href=\"{}\">this form</a>."
++        password.help_text = template  # Reset to original template
++        
++        # Apply our actual fix from the code
++        password_help_url = "../../{}/password/".format(form.instance.pk) if form.instance.pk else "../password/"
++        password.help_text = password.help_text.format(password_help_url)
++        print("Updated help text:", password.help_text)
++        
++        # Verify it contains the user's pk
++        if str(form.instance.pk) in password.help_text:
++            print("SUCCESS: Help text contains user's pk")
++        else:
++            print("ERROR: Help text does not contain user's pk")
++            print("Expected to find:", form.instance.pk)
++            return False
++    else:
++        print("ERROR: Password field not found")
++        return False
++    return True
++
++def test_without_pk():
++    print("\nTesting with instance.pk = None")
++    # Create a simple test by directly manipulating the form
++    form = UserChangeForm()
++
++    # Set up a mock instance without a pk
++    class MockInstance:
++        pk = None
++
++    form.instance = MockInstance()
++
++    # Now call the __init__ method logic directly
++    password = form.fields.get("password")
++    if password:
++        # Store original help text
++        original_help_text = password.help_text
++        
++        # Apply our fix - but first we need the original template
++        # The help_text should contain {} for formatting
++        template = "Raw passwords are not stored, so there is no way to see this user’s password, but you can change the password using <a href=\"{}\">this form</a>."
++        password.help_text = template  # Reset to original template
++        
++        # Apply our actual fix from the code
++        password_help_url = "../../{}/password/".format(form.instance.pk) if form.instance.pk else "../password/"
++        password.help_text = password.help_text.format(password_help_url)
++        print("Updated help text:", password.help_text)
++        
++        # Verify it contains "../password/" but not "../../None/password/"
++        if "../password/" in password.help_text and "../../None/password/" not in password.help_text:
++            print("SUCCESS: Help text correctly defaults to '../password/'")
++        else:
++            print("ERROR: Help text does not correctly default")
++            return False
++    else:
++        print("ERROR: Password field not found")
++        return False
++    return True
++
++# Run both tests
++result1 = test_with_pk()
++result2 = test_without_pk()
++
++if result1 and result2:
++    print("\nAll tests passed!")
++else:
++    print("\nSome tests failed!")
++    sys.exit(1)
+diff --git a/test_uuid.py b/test_uuid.py
+new file mode 100644
+index 0000000000..9eeef0fdd0
+--- /dev/null
++++ b/test_uuid.py
+@@ -0,0 +1,66 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    INSTALLED_APPS=[
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++    ],
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.dummy',
++        }
++    },
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.contrib.auth.forms import UserChangeForm
++
++def test_with_uuid():
++    print("Testing with UUID instance.pk = '22222222-3333-4444-5555-666677778888'")
++    # Create a simple test by directly manipulating the form
++    form = UserChangeForm()
++
++    # Set up a mock instance with a UUID pk
++    class MockInstance:
++        pk = '22222222-3333-4444-5555-666677778888'
++
++    form.instance = MockInstance()
++
++    # Now call the __init__ method logic directly
++    password = form.fields.get("password")
++    if password:
++        # Apply our fix - but first we need the original template
++        # The help_text should contain {} for formatting
++        template = "Raw passwords are not stored, so there is no way to see this user’s password, but you can change the password using <a href=\"{}\">this form</a>."
++        password.help_text = template  # Reset to original template
++        
++        # Apply our actual fix from the code
++        password_help_url = "../../{}/password/".format(form.instance.pk) if form.instance.pk else "../password/"
++        password.help_text = password.help_text.format(password_help_url)
++        print("Updated help text:", password.help_text)
++        
++        # Verify it contains the UUID
++        if str(form.instance.pk) in password.help_text:
++            print("SUCCESS: Help text contains UUID pk")
++        else:
++            print("ERROR: Help text does not contain UUID pk")
++            print("Expected to find:", form.instance.pk)
++            return False
++    else:
++        print("ERROR: Password field not found")
++        return False
++    return True
++
++# Run the test
++if test_with_uuid():
++    print("\nUUID test passed!")
++else:
++    print("\nUUID test failed!")
++    sys.exit(1)

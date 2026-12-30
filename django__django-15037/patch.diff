@@ -1,0 +1,430 @@
+diff --git a/django/core/management/commands/inspectdb.py b/django/core/management/commands/inspectdb.py
+index f9b4bfb477..7d066ddf37 100644
+--- a/django/core/management/commands/inspectdb.py
++++ b/django/core/management/commands/inspectdb.py
+@@ -124,6 +124,13 @@ class Command(BaseCommand):
+                             "self" if relations[column_name][1] == table_name
+                             else table2model(relations[column_name][1])
+                         )
++                        # Add to_field parameter if the foreign key references a specific column
++                        referenced_column = relations[column_name][0]
++                        referenced_table = relations[column_name][1]
++                        if referenced_table != table_name:  # Not a self-reference
++                            referenced_pk = connection.introspection.get_primary_key_column(cursor, referenced_table)
++                            if referenced_column != referenced_pk:
++                                extra_params["to_field"] = referenced_column
+                         if rel_to in known_models:
+                             field_type = '%s(%s' % (rel_type, rel_to)
+                         else:
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..3c304ae232
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,117 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create comprehensive test tables
++from django.db import connection
++
++with connection.cursor() as cursor:
++    # Clean up first
++    cursor.execute("DROP TABLE IF EXISTS table4")
++    cursor.execute("DROP TABLE IF EXISTS table3")
++    cursor.execute("DROP TABLE IF EXISTS table2")
++    cursor.execute("DROP TABLE IF EXISTS table1")
++    
++    # Table with primary key and unique column
++    cursor.execute("""CREATE TABLE table1 ( 
++        id integer primary key, 
++        unique_col int UNIQUE,
++        name text
++    )""")
++    
++    # Table with foreign key to primary key (should not have to_field)
++    cursor.execute("""CREATE TABLE table2 (
++        id integer primary key, 
++        table1_id int,
++        FOREIGN KEY(table1_id) references table1(id)
++    )""")
++    
++    # Table with foreign key to unique column (should have to_field)
++    cursor.execute("""CREATE TABLE table3 (
++        id integer primary key, 
++        table1_unique_col int,
++        FOREIGN KEY(table1_unique_col) references table1(unique_col)
++    )""")
++    
++    # Table with self-referencing foreign key (should not have to_field)
++    cursor.execute("""CREATE TABLE table4 (
++        id integer primary key, 
++        parent_id int,
++        FOREIGN KEY(parent_id) references table4(id)
++    )""")
++
++# Run inspectdb
++from django.core.management import call_command
++from io import StringIO
++
++out = StringIO()
++call_command('inspectdb', stdout=out)
++output = out.getvalue()
++
++# Verify the output
++print("Generated models:")
++print(output)
++
++# Check that table2's foreign key does NOT have to_field
++table2_line = None
++for line in output.split('\n'):
++    if "table1 = models.ForeignKey(" in line:
++        table2_line = line
++        break
++
++if table2_line and "to_field" not in table2_line:
++    print("✓ Table2 foreign key to primary key correctly does not have to_field")
++else:
++    print("✗ Table2 foreign key to primary key incorrectly has to_field")
++    print("Line:", table2_line)
++    sys.exit(1)
++
++# Check that table3's foreign key DOES have to_field
++table3_line = None
++for line in output.split('\n'):
++    if "to_field='unique_col'" in line:
++        table3_line = line
++        break
++
++if table3_line:
++    print("✓ Table3 foreign key to unique column correctly has to_field")
++else:
++    print("✗ Table3 foreign key to unique column incorrectly does not have to_field")
++    sys.exit(1)
++
++# Check that table4's self-referencing foreign key does NOT have to_field
++table4_line = None
++for line in output.split('\n'):
++    if "parent = models.ForeignKey('self'" in line:
++        table4_line = line
++        break
++
++if table4_line and "to_field" not in table4_line:
++    print("✓ Table4 self-referencing foreign key correctly does not have to_field")
++else:
++    print("✗ Table4 self-referencing foreign key incorrectly has to_field")
++    print("Line:", table4_line)
++    sys.exit(1)
++
++print("\nAll tests passed! The fix is working correctly.")
+diff --git a/inspectdb_patch.diff b/inspectdb_patch.diff
+new file mode 100644
+index 0000000000..bd0522bc09
+--- /dev/null
++++ b/inspectdb_patch.diff
+@@ -0,0 +1,26 @@
++--- django/core/management/commands/inspectdb.py
+++++ django/core/management/commands/inspectdb.py
++@@ -120,15 +120,23 @@
++                     if is_relation:
++                         if extra_params.pop('unique', False) or extra_params.get('primary_key'):
++                             rel_type = 'OneToOneField'
++                         else:
++                             rel_type = 'ForeignKey'
++                         rel_to = (
++                             "self" if relations[column_name][1] == table_name
++                             else table2model(relations[column_name][1])
++                         )
+++                        # Add to_field parameter if the foreign key references a specific column
+++                        referenced_column = relations[column_name][0]
+++                        referenced_table = relations[column_name][1]
+++                        if referenced_table != table_name:  # Not a self-reference
+++                            referenced_pk = connection.introspection.get_primary_key_column(cursor, referenced_table)
+++                            if referenced_column != referenced_pk:
+++                                extra_params['to_field'] = referenced_column
++                         if rel_to in known_models:
++                             field_type = '%s(%s' % (rel_type, rel_to)
++                         else:
++                             field_type = "%s('%s'" % (rel_type, rel_to)
++                     else:
++                         # Calling `get_field_type` to get the field type string and any
++                         # additional parameters and notes.
+diff --git a/test_fk_comprehensive.py b/test_fk_comprehensive.py
+new file mode 100644
+index 0000000000..5efbe86f9c
+--- /dev/null
++++ b/test_fk_comprehensive.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create the tables with various foreign key scenarios
++from django.db import connection
++
++with connection.cursor() as cursor:
++    # Clean up first
++    cursor.execute("DROP TABLE IF EXISTS table3")
++    cursor.execute("DROP TABLE IF EXISTS table2")
++    cursor.execute("DROP TABLE IF EXISTS table1")
++    
++    # Table with primary key and unique column
++    cursor.execute("""CREATE TABLE table1 ( 
++        id integer primary key, 
++        unique_col int UNIQUE,
++        name text
++    )""")
++    
++    # Table with foreign key to primary key (should not have to_field)
++    cursor.execute("""CREATE TABLE table2 (
++        id integer primary key, 
++        table1_id int,
++        self_ref_id int,
++        FOREIGN KEY(table1_id) references table1(id),
++        FOREIGN KEY(self_ref_id) references table2(id)
++    )""")
++    
++    # Table with foreign key to unique column (should have to_field)
++    cursor.execute("""CREATE TABLE table3 (
++        id integer primary key, 
++        table1_unique_col int,
++        FOREIGN KEY(table1_unique_col) references table1(unique_col)
++    )""")
++
++# Run inspectdb
++from django.core.management import call_command
++from io import StringIO
++
++out = StringIO()
++call_command('inspectdb', stdout=out)
++print(out.getvalue())
+diff --git a/test_fk_issue.py b/test_fk_issue.py
+new file mode 100644
+index 0000000000..0973069e56
+--- /dev/null
++++ b/test_fk_issue.py
+@@ -0,0 +1,51 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.management import execute_from_command_line
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create the tables as described in the PR
++from django.db import connection
++
++with connection.cursor() as cursor:
++    cursor.execute("DROP TABLE IF EXISTS bar")
++    cursor.execute("DROP TABLE IF EXISTS foo")
++    
++    cursor.execute("""CREATE TABLE foo ( 
++        id integer primary key, 
++        other_id int UNIQUE
++    )""")
++    
++    cursor.execute("""CREATE TABLE bar (
++        id integer primary key, 
++        other_id int,
++        FOREIGN KEY(other_id) references foo(other_id)
++    )""")
++
++# Run inspectdb
++from django.core.management import call_command
++from io import StringIO
++
++out = StringIO()
++call_command('inspectdb', stdout=out)
++print(out.getvalue())
+diff --git a/verify_existing_behavior.py b/verify_existing_behavior.py
+new file mode 100644
+index 0000000000..50fb0e7afb
+--- /dev/null
++++ b/verify_existing_behavior.py
+@@ -0,0 +1,62 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create tables with foreign keys that reference primary keys (existing behavior)
++from django.db import connection
++
++with connection.cursor() as cursor:
++    # Clean up first
++    cursor.execute("DROP TABLE IF EXISTS child")
++    cursor.execute("DROP TABLE IF EXISTS parent")
++    
++    # Parent table with primary key
++    cursor.execute("""CREATE TABLE parent ( 
++        id integer primary key, 
++        name text
++    )""")
++    
++    # Child table with foreign key to parent's primary key
++    cursor.execute("""CREATE TABLE child (
++        id integer primary key, 
++        parent_id int,
++        FOREIGN KEY(parent_id) references parent(id)
++    )""")
++
++# Run inspectdb
++from django.core.management import call_command
++from io import StringIO
++
++out = StringIO()
++call_command('inspectdb', stdout=out)
++output = out.getvalue()
++
++# Check that the foreign key does NOT have to_field
++if "to_field" in output:
++    print("ERROR: Foreign key to primary key incorrectly has to_field parameter")
++    print(output)
++    sys.exit(1)
++else:
++    print("SUCCESS: Foreign key to primary key correctly does not have to_field parameter")
++    print(output)
+diff --git a/verify_self_ref.py b/verify_self_ref.py
+new file mode 100644
+index 0000000000..6804d62f52
+--- /dev/null
++++ b/verify_self_ref.py
+@@ -0,0 +1,56 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create table with self-referencing foreign key
++from django.db import connection
++
++with connection.cursor() as cursor:
++    # Clean up first
++    cursor.execute("DROP TABLE IF EXISTS node")
++    
++    # Node table with self-referencing foreign key
++    cursor.execute("""CREATE TABLE node ( 
++        id integer primary key, 
++        parent_id int,
++        name text,
++        FOREIGN KEY(parent_id) references node(id)
++    )""")
++
++# Run inspectdb
++from django.core.management import call_command
++from io import StringIO
++
++out = StringIO()
++call_command('inspectdb', stdout=out)
++output = out.getvalue()
++
++# Check that the self-referencing foreign key does NOT have to_field
++if "to_field" in output:
++    print("ERROR: Self-referencing foreign key incorrectly has to_field parameter")
++    print(output)
++    sys.exit(1)
++else:
++    print("SUCCESS: Self-referencing foreign key correctly does not have to_field parameter")
++    print(output)

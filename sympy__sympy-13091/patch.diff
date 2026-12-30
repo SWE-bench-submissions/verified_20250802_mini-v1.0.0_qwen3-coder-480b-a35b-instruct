@@ -1,0 +1,749 @@
+diff --git a/better_test.py b/better_test.py
+new file mode 100644
+index 0000000000..399aa68af7
+--- /dev/null
++++ b/better_test.py
+@@ -0,0 +1,29 @@
++# Test with an object that can't be sympified
++
++class TrulyIncompatible:
++    def __eq__(self, other):
++        print("TrulyIncompatible.__eq__ called with:", other)
++        return "TrulyIncompatible.__eq__ was called"
++    
++    def __sympify__(self):
++        # Raise an error to prevent sympification
++        raise Exception("Cannot sympify this object")
++
++try:
++    from sympy import Integer
++    
++    # Create instances
++    incompatible_obj = TrulyIncompatible()
++    sympy_obj = Integer(5)
++    
++    # Test the comparison
++    print("Testing sympy_obj == incompatible_obj:")
++    result = sympy_obj == incompatible_obj
++    print("Result:", result)
++    
++    print("\nTesting incompatible_obj == sympy_obj:")
++    result = incompatible_obj == sympy_obj
++    print("Result:", result)
++    
++except ImportError:
++    print("SymPy not available for testing")
+diff --git a/debug_test.py b/debug_test.py
+new file mode 100644
+index 0000000000..1189b9d1ff
+--- /dev/null
++++ b/debug_test.py
+@@ -0,0 +1,30 @@
++# Debug test to see what's happening in Integer.__eq__
++
++class CustomClass:
++    def __eq__(self, other):
++        print("CustomClass.__eq__ called with:", other)
++        return "CustomClass.__eq__ was called"
++    
++    def __ne__(self, other):
++        print("CustomClass.__ne__ called with:", other)
++        return "CustomClass.__ne__ was called"
++
++try:
++    from sympy import Integer
++    
++    # Create instances
++    custom_obj = CustomClass()
++    sympy_obj = Integer(5)
++    
++    # Test direct call to Integer.__eq__
++    print("Direct call to Integer.__eq__:")
++    result = sympy_obj.__eq__(custom_obj)
++    print("Result:", result)
++    
++    # Test the actual comparison
++    print("\nActual comparison:")
++    result = sympy_obj == custom_obj
++    print("Result:", result)
++    
++except ImportError:
++    print("SymPy not available for testing")
+diff --git a/debug_test2.py b/debug_test2.py
+new file mode 100644
+index 0000000000..552d4f47d9
+--- /dev/null
++++ b/debug_test2.py
+@@ -0,0 +1,100 @@
++# More detailed debug test
++
++class CustomClass:
++    def __eq__(self, other):
++        print("CustomClass.__eq__ called with:", other, "type:", type(other))
++        return "CustomClass.__eq__ was called"
++    
++    def __ne__(self, other):
++        print("CustomClass.__ne__ called with:", other, "type:", type(other))
++        return "CustomClass.__ne__ was called"
++
++# Monkey patch to add debug prints
++import sympy.core.numbers as numbers_module
++
++original_rational_eq = numbers_module.Rational.__eq__
++def debug_rational_eq(self, other):
++    print("Rational.__eq__ called with:", other, "type:", type(other))
++    try:
++        other = numbers_module._sympify(other)
++        print("_sympify succeeded, other is now:", other, "type:", type(other))
++    except numbers_module.SympifyError:
++        print("_sympify failed")
++        result = NotImplemented
++        print("Returning:", result)
++        return result
++    
++    if isinstance(other, numbers_module.NumberSymbol):
++        print("other is NumberSymbol")
++        if other.is_irrational:
++            result = False
++            print("Returning:", result)
++            return result
++        result = other.__eq__(self)
++        print("Returning:", result)
++        return result
++    if isinstance(other, numbers_module.Float):
++        print("other is Float")
++        import mlib
++        result = bool(mlib.mpf_eq(self._mpf_, other._mpf_))
++        print("Returning:", result)
++        return result
++    if isinstance(other, numbers_module.Number):
++        print("other is Number")
++        # numbers should compare at the same precision;
++        # all _as_mpf_val routines should be sure to abide
++        # by the request to change the prec if necessary; if
++        # they don't, the equality test will fail since it compares
++        # the mpf tuples
++        ompf = other._as_mpf_val(self._prec)
++        import mlib
++        result = bool(mlib.mpf_eq(self._mpf_, ompf))
++        print("Returning:", result)
++        return result
++    result = NotImplemented
++    print("Returning:", result)
++    return result
++
++numbers_module.Rational.__eq__ = debug_rational_eq
++
++# Monkey patch Integer.__eq__ as well
++original_integer_eq = numbers_module.Integer.__eq__
++def debug_integer_eq(self, other):
++    print("Integer.__eq__ called with:", other, "type:", type(other))
++    if isinstance(other, numbers_module.integer_types):
++        print("other is integer_types")
++        result = (self.p == other)
++        print("Returning:", result)
++        return result
++    elif isinstance(other, numbers_module.Integer):
++        print("other is Integer")
++        result = (self.p == other.p)
++        print("Returning:", result)
++        return result
++    print("Delegating to Rational.__eq__")
++    result = numbers_module.Rational.__eq__(self, other)
++    print("Rational.__eq__ returned:", result)
++    print("Returning:", result)
++    return result
++
++numbers_module.Integer.__eq__ = debug_integer_eq
++
++try:
++    from sympy import Integer
++    
++    # Create instances
++    custom_obj = CustomClass()
++    sympy_obj = Integer(5)
++    
++    # Test direct call to Integer.__eq__
++    print("=== Direct call to Integer.__eq__ ===")
++    result = sympy_obj.__eq__(custom_obj)
++    print("Final result:", result)
++    
++    # Test the actual comparison
++    print("\n=== Actual comparison ===")
++    result = sympy_obj == custom_obj
++    print("Final result:", result)
++    
++except ImportError:
++    print("SymPy not available for testing")
+diff --git a/debug_test3.py b/debug_test3.py
+new file mode 100644
+index 0000000000..13037c2b81
+--- /dev/null
++++ b/debug_test3.py
+@@ -0,0 +1,102 @@
++# More detailed debug test
++
++class CustomClass:
++    def __eq__(self, other):
++        print("CustomClass.__eq__ called with:", other, "type:", type(other))
++        return "CustomClass.__eq__ was called"
++    
++    def __ne__(self, other):
++        print("CustomClass.__ne__ called with:", other, "type:", type(other))
++        return "CustomClass.__ne__ was called"
++
++# Monkey patch to add debug prints
++import sys
++sys.path.insert(0, '/testbed')
++import sympy.core.numbers
++
++original_rational_eq = sympy.core.numbers.Rational.__eq__
++def debug_rational_eq(self, other):
++    print("Rational.__eq__ called with:", other, "type:", type(other))
++    try:
++        other = sympy.core.numbers._sympify(other)
++        print("_sympify succeeded, other is now:", other, "type:", type(other))
++    except sympy.core.numbers.SympifyError:
++        print("_sympify failed")
++        result = NotImplemented
++        print("Returning:", result)
++        return result
++    
++    if isinstance(other, sympy.core.numbers.NumberSymbol):
++        print("other is NumberSymbol")
++        if other.is_irrational:
++            result = False
++            print("Returning:", result)
++            return result
++        result = other.__eq__(self)
++        print("Returning:", result)
++        return result
++    if isinstance(other, sympy.core.numbers.Float):
++        print("other is Float")
++        import mlib
++        result = bool(mlib.mpf_eq(self._mpf_, other._mpf_))
++        print("Returning:", result)
++        return result
++    if isinstance(other, sympy.core.numbers.Number):
++        print("other is Number")
++        # numbers should compare at the same precision;
++        # all _as_mpf_val routines should be sure to abide
++        # by the request to change the prec if necessary; if
++        # they don't, the equality test will fail since it compares
++        # the mpf tuples
++        ompf = other._as_mpf_val(self._prec)
++        import mlib
++        result = bool(mlib.mpf_eq(self._mpf_, ompf))
++        print("Returning:", result)
++        return result
++    result = NotImplemented
++    print("Returning:", result)
++    return result
++
++sympy.core.numbers.Rational.__eq__ = debug_rational_eq
++
++# Monkey patch Integer.__eq__ as well
++original_integer_eq = sympy.core.numbers.Integer.__eq__
++def debug_integer_eq(self, other):
++    print("Integer.__eq__ called with:", other, "type:", type(other))
++    if isinstance(other, sympy.core.numbers.integer_types):
++        print("other is integer_types")
++        result = (self.p == other)
++        print("Returning:", result)
++        return result
++    elif isinstance(other, sympy.core.numbers.Integer):
++        print("other is Integer")
++        result = (self.p == other.p)
++        print("Returning:", result)
++        return result
++    print("Delegating to Rational.__eq__")
++    result = sympy.core.numbers.Rational.__eq__(self, other)
++    print("Rational.__eq__ returned:", result)
++    print("Returning:", result)
++    return result
++
++sympy.core.numbers.Integer.__eq__ = debug_integer_eq
++
++try:
++    from sympy import Integer
++    
++    # Create instances
++    custom_obj = CustomClass()
++    sympy_obj = Integer(5)
++    
++    # Test direct call to Integer.__eq__
++    print("=== Direct call to Integer.__eq__ ===")
++    result = sympy_obj.__eq__(custom_obj)
++    print("Final result:", result)
++    
++    # Test the actual comparison
++    print("\n=== Actual comparison ===")
++    result = sympy_obj == custom_obj
++    print("Final result:", result)
++    
++except ImportError:
++    print("SymPy not available for testing")
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..b5e86edab9
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,55 @@
++# Test with an object that truly can't be sympified
++
++class TrulyIncompatible:
++    def __eq__(self, other):
++        print("TrulyIncompatible.__eq__ called with:", other)
++        return "TrulyIncompatible.__eq__ was called"
++    
++    def __sympify__(self):
++        # Raise an error to prevent sympification
++        raise Exception("Cannot sympify this object")
++    
++    def __float__(self):
++        # Raise an error to prevent float conversion
++        raise TypeError("Cannot convert to float")
++    
++    def __int__(self):
++        # Raise an error to prevent int conversion
++        raise TypeError("Cannot convert to int")
++    
++    def __str__(self):
++        # Return something that can't be parsed as a SymPy expression
++        return "This is not a valid SymPy expression @#$%^&*()"
++    
++    def __repr__(self):
++        return self.__str__()
++
++try:
++    from sympy import Integer
++    from sympy.core.sympify import _sympify, SympifyError
++    
++    # Create instances
++    incompatible_obj = TrulyIncompatible()
++    sympy_obj = Integer(5)
++    
++    # Test _sympify directly
++    print("Testing _sympify directly:")
++    try:
++        result = _sympify(incompatible_obj)
++        print("_sympify succeeded:", result)
++    except SympifyError as e:
++        print("_sympify failed with SympifyError:", e)
++    except Exception as e:
++        print("_sympify failed with other exception:", e)
++    
++    # Test the comparison
++    print("\nTesting sympy_obj == incompatible_obj:")
++    result = sympy_obj == incompatible_obj
++    print("Result:", result)
++    
++    print("\nTesting incompatible_obj == sympy_obj:")
++    result = incompatible_obj == sympy_obj
++    print("Result:", result)
++    
++except ImportError:
++    print("SymPy not available for testing")
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..b043704f8e
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,14 @@
++class CustomClass:
++    def __eq__(self, other):
++        print("CustomClass.__eq__ called")
++        return "CustomClass.__eq__ was called"
++
++try:
++    from sympy import Integer
++    custom_obj = CustomClass()
++    sympy_obj = Integer(5)
++    result = sympy_obj == custom_obj
++    print("Result:", result)
++except:
++    import traceback
++    traceback.print_exc()
+diff --git a/step_by_step.py b/step_by_step.py
+new file mode 100644
+index 0000000000..f2ae2d3729
+--- /dev/null
++++ b/step_by_step.py
+@@ -0,0 +1,41 @@
++# Step by step test
++
++class CustomClass:
++    def __eq__(self, other):
++        print("CustomClass.__eq__ called with:", other)
++        return "CustomClass.__eq__ was called"
++    
++    def __ne__(self, other):
++        print("CustomClass.__ne__ called with:", other)
++        return "CustomClass.__ne__ was called"
++
++try:
++    from sympy import Integer
++    from sympy.core.sympify import _sympify, SympifyError
++    
++    # Create instances
++    custom_obj = CustomClass()
++    sympy_int = Integer(5)
++    
++    # Test Integer.__eq__ directly
++    print("Testing Integer.__eq__ directly:")
++    result = sympy_int.__eq__(custom_obj)
++    print("Result:", result)
++    
++    # Test _sympify directly
++    print("\nTesting _sympify directly:")
++    try:
++        result = _sympify(custom_obj)
++        print("_sympify succeeded:", result)
++    except SympifyError as e:
++        print("_sympify failed with SympifyError:", e)
++    except Exception as e:
++        print("_sympify failed with other exception:", e)
++    
++    # Test the actual comparison
++    print("\nTesting actual comparison:")
++    result = sympy_int == custom_obj
++    print("Result:", result)
++    
++except ImportError:
++    print("SymPy not available for testing")
+diff --git a/sympy/core/basic.py b/sympy/core/basic.py
+index db4e971848..25390f44f2 100644
+--- a/sympy/core/basic.py
++++ b/sympy/core/basic.py
+@@ -313,10 +313,10 @@ def __eq__(self, other):
+             try:
+                 other = _sympify(other)
+             except SympifyError:
+-                return False    # sympy != other
++                return NotImplemented    # sympy != other
+ 
+             if type(self) != type(other):
+-                return False
++                return NotImplemented
+ 
+         return self._hashable_content() == other._hashable_content()
+ 
+diff --git a/sympy/core/function.py b/sympy/core/function.py
+index 75dd9ec150..581ee434a6 100644
+--- a/sympy/core/function.py
++++ b/sympy/core/function.py
+@@ -1596,9 +1596,9 @@ def __call__(self, *args):
+ 
+     def __eq__(self, other):
+         if not isinstance(other, Lambda):
+-            return False
++            return NotImplemented
+         if self.nargs != other.nargs:
+-            return False
++            return NotImplemented
+ 
+         selfexpr = self.args[1]
+         otherexpr = other.args[1]
+@@ -1756,7 +1756,7 @@ def _has(self, pattern):
+ 
+     def __eq__(self, other):
+         if not isinstance(other, Subs):
+-            return False
++            return NotImplemented
+         return self._expr == other._expr
+ 
+     def __ne__(self, other):
+diff --git a/sympy/core/numbers.py b/sympy/core/numbers.py
+index 864d055087..42f19702f2 100644
+--- a/sympy/core/numbers.py
++++ b/sympy/core/numbers.py
+@@ -1258,7 +1258,7 @@ def __eq__(self, other):
+         try:
+             other = _sympify(other)
+         except SympifyError:
+-            return False    # sympy != other  -->  not ==
++            return NotImplemented    # sympy != other  -->  not ==
+         if isinstance(other, NumberSymbol):
+             if other.is_irrational:
+                 return False
+@@ -1271,9 +1271,8 @@ def __eq__(self, other):
+             # by the request to change the prec if necessary; if
+             # they don't, the equality test will fail since it compares
+             # the mpf tuples
+-            ompf = other._as_mpf_val(self._prec)
+             return bool(mlib.mpf_eq(self._mpf_, ompf))
+-        return False    # Float != non-Number
++        return NotImplemented    # Float != non-Number
+ 
+     def __ne__(self, other):
+         return not self.__eq__(other)
+@@ -2107,22 +2106,8 @@ def __rmod__(self, other):
+     def __eq__(self, other):
+         if isinstance(other, integer_types):
+             return (self.p == other)
+-        elif isinstance(other, Integer):
+-            return (self.p == other.p)
+         return Rational.__eq__(self, other)
+ 
+-    def __ne__(self, other):
+-        return not self.__eq__(other)
+-
+-    def __gt__(self, other):
+-        try:
+-            other = _sympify(other)
+-        except SympifyError:
+-            raise TypeError("Invalid comparison %s > %s" % (self, other))
+-        if isinstance(other, Integer):
+-            return _sympify(self.p > other.p)
+-        return Rational.__gt__(self, other)
+-
+     def __lt__(self, other):
+         try:
+             other = _sympify(other)
+diff --git a/sympy/holonomic/holonomic.py b/sympy/holonomic/holonomic.py
+index e015d557e1..eb768f5b42 100644
+--- a/sympy/holonomic/holonomic.py
++++ b/sympy/holonomic/holonomic.py
+@@ -132,7 +132,7 @@ def __eq__(self, other):
+         if self.base == other.base and self.gen_symbol == other.gen_symbol:
+             return True
+         else:
+-            return False
++            return NotImplemented
+ 
+ 
+ class DifferentialOperator(object):
+@@ -353,7 +353,7 @@ def __eq__(self, other):
+             if self.listofpoly == other.listofpoly and self.parent == other.parent:
+                 return True
+             else:
+-                return False
++                return NotImplemented
+         else:
+             if self.listofpoly[0] == other:
+                 for i in listofpoly[1:]:
+@@ -361,7 +361,7 @@ def __eq__(self, other):
+                         return False
+                 return True
+             else:
+-                return False
++                return NotImplemented
+ 
+     def is_singular(self, x0):
+         """
+@@ -919,13 +919,13 @@ def __eq__(self, other):
+                     if self.x0 == other.x0 and self.y0 == other.y0:
+                         return True
+                     else:
+-                        return False
++                        return NotImplemented
+                 else:
+                     return True
+             else:
+-                return False
++                return NotImplemented
+         else:
+-            return False
++            return NotImplemented
+ 
+     def __mul__(self, other):
+         ann_self = self.annihilator
+diff --git a/sympy/holonomic/recurrence.py b/sympy/holonomic/recurrence.py
+index 17a3b5fe2f..ab0abc5842 100644
+--- a/sympy/holonomic/recurrence.py
++++ b/sympy/holonomic/recurrence.py
+@@ -86,7 +86,7 @@ def __eq__(self, other):
+         if self.base == other.base and self.gen_symbol == other.gen_symbol:
+             return True
+         else:
+-            return False
++            return NotImplemented
+ 
+ 
+ def _add_lists(list1, list2):
+@@ -301,7 +301,7 @@ def __eq__(self, other):
+             if self.listofpoly == other.listofpoly and self.parent == other.parent:
+                 return True
+             else:
+-                return False
++                return NotImplemented
+         else:
+             if self.listofpoly[0] == other:
+                 for i in listofpoly[1:]:
+@@ -309,7 +309,7 @@ def __eq__(self, other):
+                         return False
+                 return True
+             else:
+-                return False
++                return NotImplemented
+ 
+ 
+ class HolonomicSequence(object):
+@@ -355,10 +355,10 @@ def __eq__(self, other):
+                     if self.u0 == other.u0:
+                         return True
+                     else:
+-                        return False
++                        return NotImplemented
+                 else:
+                     return True
+             else:
+-                return False
++                return NotImplemented
+         else:
+-            return False
++            return NotImplemented
+diff --git a/sympy/tensor/array/ndim_array.py b/sympy/tensor/array/ndim_array.py
+index 36eb27719b..0469b7d70d 100644
+--- a/sympy/tensor/array/ndim_array.py
++++ b/sympy/tensor/array/ndim_array.py
+@@ -363,7 +363,7 @@ def __eq__(self, other):
+         False
+         """
+         if not isinstance(other, NDimArray):
+-            return False
++            return NotImplemented
+         return (self.shape == other.shape) and (list(self) == list(other))
+ 
+     def __ne__(self, other):
+diff --git a/test_comparison.py b/test_comparison.py
+new file mode 100644
+index 0000000000..28327fc192
+--- /dev/null
++++ b/test_comparison.py
+@@ -0,0 +1,47 @@
++class Foo:
++    def __init__(self, value):
++        self.value = value
++    
++    def __eq__(self, other):
++        # Custom class that knows how to compare with SymPy objects
++        try:
++            from sympy import Integer
++            if isinstance(other, Integer):
++                return self.value == other.p
++        except ImportError:
++            pass
++        return NotImplemented
++    
++    def __ne__(self, other):
++        result = self.__eq__(other)
++        if result is NotImplemented:
++            return NotImplemented
++        return not result
++
++# Test the fix
++try:
++    from sympy import Integer
++    
++    # Create instances
++    f = Foo(5)
++    s = Integer(5)
++    
++    # Test symmetric comparison
++    print("f == s:", f == s)
++    print("s == f:", s == f)
++    print("f != s:", f != s)
++    print("s != f:", s != f)
++    
++    # Test with different values
++    f2 = Foo(3)
++    s2 = Integer(3)
++    
++    print("f2 == s2:", f2 == s2)
++    print("s2 == f2:", s2 == f2)
++    
++    # Test with non-matching values
++    print("f == s2:", f == s2)
++    print("s == f2:", s == f2)
++    
++except ImportError:
++    print("SymPy not available for testing")
+diff --git a/test_comparison2.py b/test_comparison2.py
+new file mode 100644
+index 0000000000..9bd4748796
+--- /dev/null
++++ b/test_comparison2.py
+@@ -0,0 +1,35 @@
++# Test to verify that SymPy's __eq__ methods return NotImplemented for unknown types
++
++class CustomClass:
++    def __eq__(self, other):
++        # This should be called when SymPy returns NotImplemented
++        return "CustomClass.__eq__ was called"
++    
++    def __ne__(self, other):
++        return "CustomClass.__ne__ was called"
++
++try:
++    from sympy import Integer, Symbol
++    
++    # Create instances
++    custom_obj = CustomClass()
++    sympy_obj = Integer(5)
++    
++    # Test that SymPy's __eq__ returns NotImplemented for unknown types
++    result1 = sympy_obj.__eq__(custom_obj)
++    print("sympy_obj.__eq__(custom_obj):", result1)
++    
++    # Test the actual comparison which should delegate to CustomClass.__eq__
++    result2 = sympy_obj == custom_obj
++    print("sympy_obj == custom_obj:", result2)
++    
++    # Test with Symbol as well
++    sympy_symbol = Symbol('x')
++    result3 = sympy_symbol.__eq__(custom_obj)
++    print("sympy_symbol.__eq__(custom_obj):", result3)
++    
++    result4 = sympy_symbol == custom_obj
++    print("sympy_symbol == custom_obj:", result4)
++    
++except ImportError:
++    print("SymPy not available for testing")
+diff --git a/verify_fix.py b/verify_fix.py
+new file mode 100644
+index 0000000000..e7c3b087ff
+--- /dev/null
++++ b/verify_fix.py
+@@ -0,0 +1,41 @@
++# Final test to verify the fix
++
++class CustomClass:
++    def __init__(self, value):
++        self.value = value
++    
++    def __eq__(self, other):
++        # This should be called when SymPy returns NotImplemented
++        try:
++            from sympy import Integer
++            if isinstance(other, Integer):
++                return self.value == other.p
++        except ImportError:
++            pass
++        return NotImplemented
++    
++    def __ne__(self, other):
++        result = self.__eq__(other)
++        if result is NotImplemented:
++            return NotImplemented
++        return not result
++
++# Test the fix
++try:
++    from sympy import Integer, Symbol
++    
++    # Create instances
++    custom_obj = CustomClass(5)
++    sympy_int = Integer(5)
++    sympy_symbol = Symbol('x')
++    
++    print("Testing Integer comparison:")
++    print("custom_obj == sympy_int:", custom_obj == sympy_int)
++    print("sympy_int == custom_obj:", sympy_int == custom_obj)
++    
++    print("\nTesting Symbol comparison:")
++    print("custom_obj == sympy_symbol:", custom_obj == sympy_symbol)
++    print("sympy_symbol == custom_obj:", sympy_symbol == custom_obj)
++    
++except ImportError:
++    print("SymPy not available for testing")

@@ -1,0 +1,151 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 000000000..fb98fa005
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,26 @@
++"""
++Final test to verify the fix for KMeans n_jobs consistency
++"""
++from sklearn.cluster import KMeans
++from sklearn.datasets import make_blobs
++import numpy as np
++
++def test_original_issue():
++    """Test the exact case from the issue report"""
++    # Generate some data
++    X, y = make_blobs(n_samples=10000, centers=10, n_features=2, random_state=2)
++
++    # Run KMeans with various n_jobs values
++    inertias = []
++    for n_jobs in range(1, 5):
++        kmeans = KMeans(n_clusters=10, random_state=2, n_jobs=n_jobs)
++        kmeans.fit(X)
++        inertias.append(kmeans.inertia_)
++        print(f'(n_jobs={n_jobs}) kmeans.inertia_ = {kmeans.inertia_}')
++    
++    # Check all values are the same
++    assert len(set(inertias)) == 1, f"Inertias are not consistent: {inertias}"
++    print("SUCCESS: All n_jobs values produce the same result!")
++
++if __name__ == "__main__":
++    test_original_issue()
+diff --git a/sklearn/cluster/k_means_.py b/sklearn/cluster/k_means_.py
+index b7fbdf7da..a26219cd8 100644
+--- a/sklearn/cluster/k_means_.py
++++ b/sklearn/cluster/k_means_.py
+@@ -363,13 +363,14 @@ def k_means(X, n_clusters, sample_weight=None, init='k-means++',
+     if effective_n_jobs(n_jobs) == 1:
+         # For a single thread, less memory is needed if we just store one set
+         # of the best results (as opposed to one set per run per thread).
+-        for it in range(n_init):
++        seeds = random_state.randint(np.iinfo(np.int32).max, size=n_init)
++        for it, seed in enumerate(seeds):
+             # run a k-means once
+             labels, inertia, centers, n_iter_ = kmeans_single(
+                 X, sample_weight, n_clusters, max_iter=max_iter, init=init,
+                 verbose=verbose, precompute_distances=precompute_distances,
+                 tol=tol, x_squared_norms=x_squared_norms,
+-                random_state=random_state)
++                random_state=check_random_state(seed))
+             # determine if these results are the best so far
+             if best_inertia is None or inertia < best_inertia:
+                 best_labels = labels.copy()
+diff --git a/test_kmeans_fix.py b/test_kmeans_fix.py
+new file mode 100644
+index 000000000..72a9eb7ff
+--- /dev/null
++++ b/test_kmeans_fix.py
+@@ -0,0 +1,11 @@
++from sklearn.cluster import KMeans
++from sklearn.datasets import make_blobs
++
++# Generate some data
++X, y = make_blobs(n_samples=10000, centers=10, n_features=2, random_state=2)
++
++# Run KMeans with various n_jobs values
++for n_jobs in range(1, 5):
++    kmeans = KMeans(n_clusters=10, random_state=2, n_jobs=n_jobs)
++    kmeans.fit(X)
++    print(f'(n_jobs={n_jobs}) kmeans.inertia_ = {kmeans.inertia_}')
+diff --git a/test_kmeans_fix_multiple_seeds.py b/test_kmeans_fix_multiple_seeds.py
+new file mode 100644
+index 000000000..d7d0b19d7
+--- /dev/null
++++ b/test_kmeans_fix_multiple_seeds.py
+@@ -0,0 +1,24 @@
++from sklearn.cluster import KMeans
++from sklearn.datasets import make_blobs
++import numpy as np
++
++# Test with multiple random seeds
++for seed in [1, 2, 3, 42, 100]:
++    print(f"Testing with random_state={seed}")
++    # Generate some data
++    X, y = make_blobs(n_samples=1000, centers=5, n_features=2, random_state=seed)
++    
++    # Run KMeans with various n_jobs values
++    inertias = []
++    for n_jobs in range(1, 4):
++        kmeans = KMeans(n_clusters=5, random_state=seed, n_jobs=n_jobs)
++        kmeans.fit(X)
++        inertias.append(kmeans.inertia_)
++        print(f'  (n_jobs={n_jobs}) kmeans.inertia_ = {kmeans.inertia_}')
++    
++    # Check if all inertias are the same
++    if len(set(inertias)) == 1:
++        print("  All n_jobs values produce the same result - PASS")
++    else:
++        print("  Different n_jobs values produce different results - FAIL")
++    print()
+diff --git a/test_minibatch_n_jobs.py b/test_minibatch_n_jobs.py
+new file mode 100644
+index 000000000..54c5fd9b4
+--- /dev/null
++++ b/test_minibatch_n_jobs.py
+@@ -0,0 +1,11 @@
++from sklearn.cluster import MiniBatchKMeans
++from sklearn.datasets import make_blobs
++
++# Generate some data
++X, y = make_blobs(n_samples=10000, centers=10, n_features=2, random_state=2)
++
++# Run MiniBatchKMeans with various n_jobs values
++for n_jobs in range(1, 5):
++    kmeans = MiniBatchKMeans(n_clusters=10, random_state=2, n_jobs=n_jobs, n_init=3)
++    kmeans.fit(X)
++    print(f'(n_jobs={n_jobs}) kmeans.inertia_ = {kmeans.inertia_}')
+diff --git a/test_n_jobs_consistency.py b/test_n_jobs_consistency.py
+new file mode 100644
+index 000000000..4125d3ae4
+--- /dev/null
++++ b/test_n_jobs_consistency.py
+@@ -0,0 +1,28 @@
++"""
++Test to ensure KMeans gives consistent results regardless of n_jobs value
++"""
++import numpy as np
++from sklearn.cluster import KMeans
++from sklearn.datasets import make_blobs
++
++
++def test_kmeans_n_jobs_consistency():
++    """Test that KMeans produces the same results for different n_jobs values."""
++    # Generate test data
++    X, _ = make_blobs(n_samples=1000, centers=5, n_features=2, random_state=42)
++    
++    # Test with different random states
++    for random_state in [1, 2, 3, 42, 100]:
++        inertias = []
++        for n_jobs in [1, 2, 3, 4]:
++            kmeans = KMeans(n_clusters=5, random_state=random_state, n_jobs=n_jobs)
++            kmeans.fit(X)
++            inertias.append(kmeans.inertia_)
++        
++        # Check that all inertias are the same
++        assert len(set(inertias)) == 1, f"Inconsistent results for random_state={random_state}: {inertias}"
++
++
++if __name__ == "__main__":
++    test_kmeans_n_jobs_consistency()
++    print("All tests passed!")

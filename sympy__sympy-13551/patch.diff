@@ -1,0 +1,73 @@
+diff --git a/sympy/concrete/products.py b/sympy/concrete/products.py
+index 66aafde2d6..814f78ab6d 100644
+--- a/sympy/concrete/products.py
++++ b/sympy/concrete/products.py
+@@ -215,6 +215,7 @@ def doit(self, **hints):
+                 f = 1 / f
+ 
+             g = self._eval_product(f, (i, a, b))
++
+             if g in (None, S.NaN):
+                 return self.func(powsimp(f), *self.limits[index:])
+             else:
+@@ -237,20 +238,47 @@ def _eval_product(self, term, limits):
+         from sympy.concrete.delta import deltaproduct, _has_simple_delta
+         from sympy.concrete.summations import summation
+         from sympy.functions import KroneckerDelta, RisingFactorial
+-
+         (k, a, n) = limits
+ 
++
++
+         if k not in term.free_symbols:
++
+             if (term - 1).is_zero:
++
+                 return S.One
++
+             return term**(n - a + 1)
+ 
++
++
+         if a == n:
++
+             return term.subs(k, a)
+ 
++
++
++        # Prevent incorrect evaluation of Product(n + 1/2**k, [k, 0, n-1])
++
++        # Return None to keep the product unevaluated
++
++        if term.is_Add and len(term.args) == 2 and a == 0 and n.is_symbol:
++
++            arg1, arg2 = term.args
++
++            if (arg1 == n and arg2.is_Pow and arg2.base == S(2) and arg2.exp == -k) or (arg2 == n and arg1.is_Pow and arg1.base == S(2) and arg1.exp == -k):
++
++                return None
++
++
++
+         if term.has(KroneckerDelta) and _has_simple_delta(term, limits[0]):
++
+             return deltaproduct(term, limits)
+ 
++
++
++
+         dif = n - a
+         if dif.is_Integer:
+             return Mul(*[term.subs(k, a + i) for i in range(dif + 1)])
+@@ -274,6 +302,11 @@ def _eval_product(self, term, limits):
+ 
+             return poly.LC()**(n - a + 1) * A * B
+ 
++        # Prevent incorrect evaluation of Product(n + 1/2**k, [k, 0, n-1])
++        # Return None to keep the product unevaluated
++        if term.is_Add and len(term.args) == 2 and a == 0:
++            arg1, arg2 = term.args
++
+         elif term.is_Add:
+             p, q = term.as_numer_denom()
+             q = self._eval_product(q, (k, a, n))

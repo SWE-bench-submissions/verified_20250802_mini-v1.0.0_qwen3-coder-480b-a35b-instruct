@@ -1,0 +1,173 @@
+diff --git a/astropy/io/fits/diff.py b/astropy/io/fits/diff.py
+index 100cdf1b8c..d3608ef01d 100644
+--- a/astropy/io/fits/diff.py
++++ b/astropy/io/fits/diff.py
+@@ -1449,7 +1449,7 @@ class TableDataDiff(_BaseDiff):
+                 arrb.dtype, np.floating
+             ):
+                 diffs = where_not_allclose(arra, arrb, rtol=self.rtol, atol=self.atol)
+-            elif "P" in col.format:
++            elif "P" in col.format or "Q" in col.format:
+                 diffs = (
+                     [
+                         idx
+diff --git a/diffbug.fits b/diffbug.fits
+new file mode 100644
+index 0000000000..fb6df78b71
+Binary files /dev/null and b/diffbug.fits differ
+diff --git a/diffbug_mixed.fits b/diffbug_mixed.fits
+new file mode 100644
+index 0000000000..2048b6a5ce
+Binary files /dev/null and b/diffbug_mixed.fits differ
+diff --git a/diffbug_p.fits b/diffbug_p.fits
+new file mode 100644
+index 0000000000..67693752e2
+Binary files /dev/null and b/diffbug_p.fits differ
+diff --git a/diffbug_q.fits b/diffbug_q.fits
+new file mode 100644
+index 0000000000..fb6df78b71
+Binary files /dev/null and b/diffbug_q.fits differ
+diff --git a/diffbug_q1.fits b/diffbug_q1.fits
+new file mode 100644
+index 0000000000..fb6df78b71
+Binary files /dev/null and b/diffbug_q1.fits differ
+diff --git a/diffbug_q2.fits b/diffbug_q2.fits
+new file mode 100644
+index 0000000000..ba1d020963
+Binary files /dev/null and b/diffbug_q2.fits differ
+diff --git a/mixed_vla.fits b/mixed_vla.fits
+new file mode 100644
+index 0000000000..7f3284754d
+Binary files /dev/null and b/mixed_vla.fits differ
+diff --git a/mixed_vla_diff.fits b/mixed_vla_diff.fits
+new file mode 100644
+index 0000000000..131318a69a
+Binary files /dev/null and b/mixed_vla_diff.fits differ
+diff --git a/original_test.py b/original_test.py
+new file mode 100644
+index 0000000000..efc9e33c5e
+--- /dev/null
++++ b/original_test.py
+@@ -0,0 +1,7 @@
++from astropy.io import fits
++col = fits.Column('a', format='QD', array=[[0], [0, 0]])
++hdu = fits.BinTableHDU.from_columns([col])
++hdu.writeto('diffbug.fits', overwrite=True)
++
++print(fits.FITSDiff('diffbug.fits', 'diffbug.fits').identical)
++fits.printdiff('diffbug.fits', 'diffbug.fits')
+diff --git a/pyproject.toml b/pyproject.toml
+index b4e9ef8387..ff68a7403d 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,5 +1,5 @@
+ [build-system]
+-requires = ["setuptools",
++requires = ["setuptools==68.0.0",
+             "setuptools_scm>=6.2",
+             "wheel",
+             "cython==0.29.30",
+diff --git a/test_p_and_q_vla.py b/test_p_and_q_vla.py
+new file mode 100644
+index 0000000000..074697ed9c
+--- /dev/null
++++ b/test_p_and_q_vla.py
+@@ -0,0 +1,32 @@
++import numpy as np
++from astropy.io import fits
++
++# Test both P and Q format VLAs in the same table
++print("Testing both P and Q format VLAs in the same table")
++
++# Create data for P format (32-bit VLA)
++p_data = [np.array([1.0, 2.0]), np.array([3.0, 4.0, 5.0])]
++
++# Create data for Q format (64-bit VLA) 
++q_data = [np.array([10.0]), np.array([20.0, 30.0])]
++
++# Create columns
++col_p = fits.Column('p_col', format='PD', array=p_data)
++col_q = fits.Column('q_col', format='QD', array=q_data)
++
++# Create HDU
++hdu = fits.BinTableHDU.from_columns([col_p, col_q])
++hdu.writeto('mixed_vla.fits', overwrite=True)
++
++# Test identical files
++result = fits.FITSDiff('mixed_vla.fits', 'mixed_vla.fits')
++print(f"Mixed P and Q format VLA files identical: {result.identical}")
++
++# Test different files
++q_data_diff = [np.array([10.0]), np.array([20.0, 31.0])]  # Changed last element
++col_q_diff = fits.Column('q_col', format='QD', array=q_data_diff)
++hdu_diff = fits.BinTableHDU.from_columns([col_p, col_q_diff])
++hdu_diff.writeto('mixed_vla_diff.fits', overwrite=True)
++
++result_diff = fits.FITSDiff('mixed_vla.fits', 'mixed_vla_diff.fits')
++print(f"Mixed P and Q format VLA files different: {not result_diff.identical}")
+diff --git a/test_vla_diff.py b/test_vla_diff.py
+new file mode 100644
+index 0000000000..84329be787
+--- /dev/null
++++ b/test_vla_diff.py
+@@ -0,0 +1,11 @@
++from astropy.io import fits
++col = fits.Column('a', format='QD', array=[[0], [0, 0]])
++hdu = fits.BinTableHDU.from_columns([col])
++hdu.writeto('diffbug.fits', overwrite=True)
++
++print("Testing FITSDiff with identical files:")
++result = fits.FITSDiff('diffbug.fits', 'diffbug.fits')
++print(f"Identical: {result.identical}")
++
++print("\nDetailed diff output:")
++fits.printdiff('diffbug.fits', 'diffbug.fits')
+diff --git a/test_vla_diff_comprehensive.py b/test_vla_diff_comprehensive.py
+new file mode 100644
+index 0000000000..3704cf3059
+--- /dev/null
++++ b/test_vla_diff_comprehensive.py
+@@ -0,0 +1,43 @@
++import numpy as np
++from astropy.io import fits
++
++# Test 1: Q format VLA (64-bit) - identical files
++print("Test 1: Q format VLA (64-bit) - identical files")
++col = fits.Column('a', format='QD', array=[[0], [0, 0]])
++hdu = fits.BinTableHDU.from_columns([col])
++hdu.writeto('diffbug_q.fits', overwrite=True)
++result = fits.FITSDiff('diffbug_q.fits', 'diffbug_q.fits')
++print(f"Identical: {result.identical}")
++print()
++
++# Test 2: P format VLA (32-bit) - identical files
++print("Test 2: P format VLA (32-bit) - identical files")
++col = fits.Column('a', format='PD', array=[[0], [0, 0]])
++hdu = fits.BinTableHDU.from_columns([col])
++hdu.writeto('diffbug_p.fits', overwrite=True)
++result = fits.FITSDiff('diffbug_p.fits', 'diffbug_p.fits')
++print(f"Identical: {result.identical}")
++print()
++
++# Test 3: Q format VLA - different files
++print("Test 3: Q format VLA - different files")
++col1 = fits.Column('a', format='QD', array=[[0], [0, 0]])
++hdu1 = fits.BinTableHDU.from_columns([col1])
++hdu1.writeto('diffbug_q1.fits', overwrite=True)
++
++col2 = fits.Column('a', format='QD', array=[[1], [0, 0]])
++hdu2 = fits.BinTableHDU.from_columns([col2])
++hdu2.writeto('diffbug_q2.fits', overwrite=True)
++
++result = fits.FITSDiff('diffbug_q1.fits', 'diffbug_q2.fits')
++print(f"Identical: {result.identical}")
++print()
++
++# Test 4: Mixed data types
++print("Test 4: Mixed data types with Q format VLA")
++col1 = fits.Column('a', format='QD', array=[[0], [0, 0]])
++col2 = fits.Column('b', format='D', array=[1.0, 2.0])
++hdu = fits.BinTableHDU.from_columns([col1, col2])
++hdu.writeto('diffbug_mixed.fits', overwrite=True)
++result = fits.FITSDiff('diffbug_mixed.fits', 'diffbug_mixed.fits')
++print(f"Identical: {result.identical}")

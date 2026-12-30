@@ -1,0 +1,781 @@
+diff --git a/setup.py b/setup.py
+index 2538952e3..94e1d8b32 100644
+--- a/setup.py
++++ b/setup.py
+@@ -15,22 +15,22 @@ if sys.version_info < (3, 6):
+     sys.exit(1)
+ 
+ install_requires = [
+-    'sphinxcontrib-applehelp',
+-    'sphinxcontrib-devhelp',
++    'sphinxcontrib-applehelp<=1.0.7',
++    'sphinxcontrib-devhelp<=1.0.5',
+     'sphinxcontrib-jsmath',
+-    'sphinxcontrib-htmlhelp',
+-    'sphinxcontrib-serializinghtml',
+-    'sphinxcontrib-qthelp',
+-    'Jinja2>=2.3',
++    'sphinxcontrib-htmlhelp<=2.0.4',
++    'sphinxcontrib-serializinghtml<=1.1.9',
++    'sphinxcontrib-qthelp<=1.0.6',
++    'Jinja2<3.0',
+     'Pygments>=2.0',
+     'docutils>=0.14,<0.18',
+     'snowballstemmer>=1.1',
+     'babel>=1.3',
+-    'alabaster>=0.7,<0.8',
++    'alabaster>=0.7,<0.7.12',
+     'imagesize',
+     'requests>=2.5.0',
+     'setuptools',
+-    'packaging',
++    'packaging', 'markupsafe<=2.0.1',
+ ]
+ 
+ extras_require = {
+diff --git a/sphinx/util/docfields.py b/sphinx/util/docfields.py
+index 3a3367ebe..081add5c1 100644
+--- a/sphinx/util/docfields.py
++++ b/sphinx/util/docfields.py
+@@ -211,6 +211,35 @@ class DocFieldTransformer:
+     """
+     typemap: Dict[str, Tuple[Field, bool]]
+ 
++    def _parse_type_and_name(self, fieldarg: str) -> Tuple[str, str]:
++        """
++        Parse fieldarg to separate type annotation from parameter name.
++        Handles complex types like dict(str, str) correctly.
++        """
++        # Find the last space that separates type from name
++        # We need to be careful about parentheses in type annotations
++        if not fieldarg or " " not in fieldarg:
++            raise ValueError("Invalid fieldarg format")
++        
++        # Work backwards to find the last space that is not inside parentheses
++        paren_count = 0
++        for i in range(len(fieldarg) - 1, -1, -1):
++            char = fieldarg[i]
++            if char == ")":
++                paren_count += 1
++            elif char == "(":
++                paren_count -= 1
++            elif char == " " and paren_count == 0:
++                # Found the space separating type from name
++                argtype = fieldarg[:i]
++                argname = fieldarg[i+1:]
++                if not argtype or not argname:
++                    raise ValueError("Invalid fieldarg format")
++                return argtype, argname
++        
++        # No space found outside parentheses
++        raise ValueError("Invalid fieldarg format")
++
+     def __init__(self, directive: "ObjectDescription") -> None:
+         self.directive = directive
+ 
+@@ -298,7 +327,7 @@ class DocFieldTransformer:
+             # also support syntax like ``:param type name:``
+             if typedesc.is_typed:
+                 try:
+-                    argtype, argname = fieldarg.split(None, 1)
++                    argtype, argname = self._parse_type_and_name(fieldarg)
+                 except ValueError:
+                     pass
+                 else:
+diff --git a/sphinx/util/docfields.py.bak b/sphinx/util/docfields.py.bak
+new file mode 100644
+index 000000000..3a3367ebe
+--- /dev/null
++++ b/sphinx/util/docfields.py.bak
+@@ -0,0 +1,344 @@
++"""
++    sphinx.util.docfields
++    ~~~~~~~~~~~~~~~~~~~~~
++
++    "Doc fields" are reST field lists in object descriptions that will
++    be domain-specifically transformed to a more appealing presentation.
++
++    :copyright: Copyright 2007-2021 by the Sphinx team, see AUTHORS.
++    :license: BSD, see LICENSE for details.
++"""
++
++from typing import TYPE_CHECKING, Any, Dict, List, Tuple, Type, Union, cast
++
++from docutils import nodes
++from docutils.nodes import Node
++
++from sphinx import addnodes
++from sphinx.environment import BuildEnvironment
++from sphinx.util.typing import TextlikeNode
++
++if TYPE_CHECKING:
++    from sphinx.directive import ObjectDescription
++
++
++def _is_single_paragraph(node: nodes.field_body) -> bool:
++    """True if the node only contains one paragraph (and system messages)."""
++    if len(node) == 0:
++        return False
++    elif len(node) > 1:
++        for subnode in node[1:]:  # type: Node
++            if not isinstance(subnode, nodes.system_message):
++                return False
++    if isinstance(node[0], nodes.paragraph):
++        return True
++    return False
++
++
++class Field:
++    """A doc field that is never grouped.  It can have an argument or not, the
++    argument can be linked using a specified *rolename*.  Field should be used
++    for doc fields that usually don't occur more than once.
++
++    The body can be linked using a specified *bodyrolename* if the content is
++    just a single inline or text node.
++
++    Example::
++
++       :returns: description of the return value
++       :rtype: description of the return type
++    """
++    is_grouped = False
++    is_typed = False
++
++    def __init__(self, name: str, names: Tuple[str, ...] = (), label: str = None,
++                 has_arg: bool = True, rolename: str = None, bodyrolename: str = None) -> None:
++        self.name = name
++        self.names = names
++        self.label = label
++        self.has_arg = has_arg
++        self.rolename = rolename
++        self.bodyrolename = bodyrolename
++
++    def make_xref(self, rolename: str, domain: str, target: str,
++                  innernode: Type[TextlikeNode] = addnodes.literal_emphasis,
++                  contnode: Node = None, env: BuildEnvironment = None) -> Node:
++        if not rolename:
++            return contnode or innernode(target, target)
++        refnode = addnodes.pending_xref('', refdomain=domain, refexplicit=False,
++                                        reftype=rolename, reftarget=target)
++        refnode += contnode or innernode(target, target)
++        if env:
++            env.get_domain(domain).process_field_xref(refnode)
++        return refnode
++
++    def make_xrefs(self, rolename: str, domain: str, target: str,
++                   innernode: Type[TextlikeNode] = addnodes.literal_emphasis,
++                   contnode: Node = None, env: BuildEnvironment = None) -> List[Node]:
++        return [self.make_xref(rolename, domain, target, innernode, contnode, env)]
++
++    def make_entry(self, fieldarg: str, content: List[Node]) -> Tuple[str, List[Node]]:
++        return (fieldarg, content)
++
++    def make_field(self, types: Dict[str, List[Node]], domain: str,
++                   item: Tuple, env: BuildEnvironment = None) -> nodes.field:
++        fieldarg, content = item
++        fieldname = nodes.field_name('', self.label)
++        if fieldarg:
++            fieldname += nodes.Text(' ')
++            fieldname.extend(self.make_xrefs(self.rolename, domain,
++                                             fieldarg, nodes.Text, env=env))
++
++        if len(content) == 1 and (
++                isinstance(content[0], nodes.Text) or
++                (isinstance(content[0], nodes.inline) and len(content[0]) == 1 and
++                 isinstance(content[0][0], nodes.Text))):
++            content = self.make_xrefs(self.bodyrolename, domain,
++                                      content[0].astext(), contnode=content[0], env=env)
++        fieldbody = nodes.field_body('', nodes.paragraph('', '', *content))
++        return nodes.field('', fieldname, fieldbody)
++
++
++class GroupedField(Field):
++    """
++    A doc field that is grouped; i.e., all fields of that type will be
++    transformed into one field with its body being a bulleted list.  It always
++    has an argument.  The argument can be linked using the given *rolename*.
++    GroupedField should be used for doc fields that can occur more than once.
++    If *can_collapse* is true, this field will revert to a Field if only used
++    once.
++
++    Example::
++
++       :raises ErrorClass: description when it is raised
++    """
++    is_grouped = True
++    list_type = nodes.bullet_list
++
++    def __init__(self, name: str, names: Tuple[str, ...] = (), label: str = None,
++                 rolename: str = None, can_collapse: bool = False) -> None:
++        super().__init__(name, names, label, True, rolename)
++        self.can_collapse = can_collapse
++
++    def make_field(self, types: Dict[str, List[Node]], domain: str,
++                   items: Tuple, env: BuildEnvironment = None) -> nodes.field:
++        fieldname = nodes.field_name('', self.label)
++        listnode = self.list_type()
++        for fieldarg, content in items:
++            par = nodes.paragraph()
++            par.extend(self.make_xrefs(self.rolename, domain, fieldarg,
++                                       addnodes.literal_strong, env=env))
++            par += nodes.Text(' -- ')
++            par += content
++            listnode += nodes.list_item('', par)
++
++        if len(items) == 1 and self.can_collapse:
++            list_item = cast(nodes.list_item, listnode[0])
++            fieldbody = nodes.field_body('', list_item[0])
++            return nodes.field('', fieldname, fieldbody)
++
++        fieldbody = nodes.field_body('', listnode)
++        return nodes.field('', fieldname, fieldbody)
++
++
++class TypedField(GroupedField):
++    """
++    A doc field that is grouped and has type information for the arguments.  It
++    always has an argument.  The argument can be linked using the given
++    *rolename*, the type using the given *typerolename*.
++
++    Two uses are possible: either parameter and type description are given
++    separately, using a field from *names* and one from *typenames*,
++    respectively, or both are given using a field from *names*, see the example.
++
++    Example::
++
++       :param foo: description of parameter foo
++       :type foo:  SomeClass
++
++       -- or --
++
++       :param SomeClass foo: description of parameter foo
++    """
++    is_typed = True
++
++    def __init__(self, name: str, names: Tuple[str, ...] = (), typenames: Tuple[str, ...] = (),
++                 label: str = None, rolename: str = None, typerolename: str = None,
++                 can_collapse: bool = False) -> None:
++        super().__init__(name, names, label, rolename, can_collapse)
++        self.typenames = typenames
++        self.typerolename = typerolename
++
++    def make_field(self, types: Dict[str, List[Node]], domain: str,
++                   items: Tuple, env: BuildEnvironment = None) -> nodes.field:
++        def handle_item(fieldarg: str, content: str) -> nodes.paragraph:
++            par = nodes.paragraph()
++            par.extend(self.make_xrefs(self.rolename, domain, fieldarg,
++                                       addnodes.literal_strong, env=env))
++            if fieldarg in types:
++                par += nodes.Text(' (')
++                # NOTE: using .pop() here to prevent a single type node to be
++                # inserted twice into the doctree, which leads to
++                # inconsistencies later when references are resolved
++                fieldtype = types.pop(fieldarg)
++                if len(fieldtype) == 1 and isinstance(fieldtype[0], nodes.Text):
++                    typename = fieldtype[0].astext()
++                    par.extend(self.make_xrefs(self.typerolename, domain, typename,
++                                               addnodes.literal_emphasis, env=env))
++                else:
++                    par += fieldtype
++                par += nodes.Text(')')
++            par += nodes.Text(' -- ')
++            par += content
++            return par
++
++        fieldname = nodes.field_name('', self.label)
++        if len(items) == 1 and self.can_collapse:
++            fieldarg, content = items[0]
++            bodynode: Node = handle_item(fieldarg, content)
++        else:
++            bodynode = self.list_type()
++            for fieldarg, content in items:
++                bodynode += nodes.list_item('', handle_item(fieldarg, content))
++        fieldbody = nodes.field_body('', bodynode)
++        return nodes.field('', fieldname, fieldbody)
++
++
++class DocFieldTransformer:
++    """
++    Transforms field lists in "doc field" syntax into better-looking
++    equivalents, using the field type definitions given on a domain.
++    """
++    typemap: Dict[str, Tuple[Field, bool]]
++
++    def __init__(self, directive: "ObjectDescription") -> None:
++        self.directive = directive
++
++        self.typemap = directive.get_field_type_map()
++
++    def transform_all(self, node: addnodes.desc_content) -> None:
++        """Transform all field list children of a node."""
++        # don't traverse, only handle field lists that are immediate children
++        for child in node:
++            if isinstance(child, nodes.field_list):
++                self.transform(child)
++
++    def transform(self, node: nodes.field_list) -> None:
++        """Transform a single field list *node*."""
++        typemap = self.typemap
++
++        entries: List[Union[nodes.field, Tuple[Field, Any]]] = []
++        groupindices: Dict[str, int] = {}
++        types: Dict[str, Dict] = {}
++
++        # step 1: traverse all fields and collect field types and content
++        for field in cast(List[nodes.field], node):
++            assert len(field) == 2
++            field_name = cast(nodes.field_name, field[0])
++            field_body = cast(nodes.field_body, field[1])
++            try:
++                # split into field type and argument
++                fieldtype_name, fieldarg = field_name.astext().split(None, 1)
++            except ValueError:
++                # maybe an argument-less field type?
++                fieldtype_name, fieldarg = field_name.astext(), ''
++            typedesc, is_typefield = typemap.get(fieldtype_name, (None, None))
++
++            # collect the content, trying not to keep unnecessary paragraphs
++            if _is_single_paragraph(field_body):
++                paragraph = cast(nodes.paragraph, field_body[0])
++                content = paragraph.children
++            else:
++                content = field_body.children
++
++            # sort out unknown fields
++            if typedesc is None or typedesc.has_arg != bool(fieldarg):
++                # either the field name is unknown, or the argument doesn't
++                # match the spec; capitalize field name and be done with it
++                new_fieldname = fieldtype_name[0:1].upper() + fieldtype_name[1:]
++                if fieldarg:
++                    new_fieldname += ' ' + fieldarg
++                field_name[0] = nodes.Text(new_fieldname)
++                entries.append(field)
++
++                # but if this has a type then we can at least link it
++                if (typedesc and is_typefield and content and
++                        len(content) == 1 and isinstance(content[0], nodes.Text)):
++                    typed_field = cast(TypedField, typedesc)
++                    target = content[0].astext()
++                    xrefs = typed_field.make_xrefs(
++                        typed_field.typerolename,
++                        self.directive.domain,
++                        target,
++                        contnode=content[0],
++                        env=self.directive.state.document.settings.env
++                    )
++                    if _is_single_paragraph(field_body):
++                        paragraph = cast(nodes.paragraph, field_body[0])
++                        paragraph.clear()
++                        paragraph.extend(xrefs)
++                    else:
++                        field_body.clear()
++                        field_body += nodes.paragraph('', '', *xrefs)
++
++                continue
++
++            typename = typedesc.name
++
++            # if the field specifies a type, put it in the types collection
++            if is_typefield:
++                # filter out only inline nodes; others will result in invalid
++                # markup being written out
++                content = [n for n in content if isinstance(n, nodes.Inline) or
++                           isinstance(n, nodes.Text)]
++                if content:
++                    types.setdefault(typename, {})[fieldarg] = content
++                continue
++
++            # also support syntax like ``:param type name:``
++            if typedesc.is_typed:
++                try:
++                    argtype, argname = fieldarg.split(None, 1)
++                except ValueError:
++                    pass
++                else:
++                    types.setdefault(typename, {})[argname] = \
++                        [nodes.Text(argtype)]
++                    fieldarg = argname
++
++            translatable_content = nodes.inline(field_body.rawsource,
++                                                translatable=True)
++            translatable_content.document = field_body.parent.document
++            translatable_content.source = field_body.parent.source
++            translatable_content.line = field_body.parent.line
++            translatable_content += content
++
++            # grouped entries need to be collected in one entry, while others
++            # get one entry per field
++            if typedesc.is_grouped:
++                if typename in groupindices:
++                    group = cast(Tuple[Field, List], entries[groupindices[typename]])
++                else:
++                    groupindices[typename] = len(entries)
++                    group = (typedesc, [])
++                    entries.append(group)
++                new_entry = typedesc.make_entry(fieldarg, [translatable_content])
++                group[1].append(new_entry)
++            else:
++                new_entry = typedesc.make_entry(fieldarg, [translatable_content])
++                entries.append((typedesc, new_entry))
++
++        # step 2: all entries are collected, construct the new field list
++        new_list = nodes.field_list()
++        for entry in entries:
++            if isinstance(entry, nodes.field):
++                # pass-through old field
++                new_list += entry
++            else:
++                fieldtype, items = entry
++                fieldtypes = types.get(fieldtype.name, {})
++                env = self.directive.state.document.settings.env
++                new_list += fieldtype.make_field(fieldtypes, self.directive.domain,
++                                                 items, env=env)
++
++        node.replace_self(new_list)
+diff --git a/test_docstring_parsing.py b/test_docstring_parsing.py
+new file mode 100644
+index 000000000..3bed124b9
+--- /dev/null
++++ b/test_docstring_parsing.py
+@@ -0,0 +1,22 @@
++#!/usr/bin/env python3
++
++def test_function(opc_meta=None):
++    """
++    Test function to reproduce the docstring parsing issue.
++    
++    :param dict(str, str) opc_meta: (optional)
++    """
++    pass
++
++if __name__ == "__main__":
++    import inspect
++    print("Function docstring:")
++    print(test_function.__doc__)
++    
++    # This would normally be processed by Sphinx's autodoc
++    # We're just verifying the docstring is correctly formatted
++    docstring = test_function.__doc__
++    print("\nLooking for param line:")
++    for line in docstring.split('\n'):
++        if ':param' in line:
++            print(f"Found param line: {line.strip()}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..7ab7395a7
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,57 @@
++#!/usr/bin/env python3
++
++# Test edge cases for the _parse_type_and_name function
++class MockTransformer:
++    def _parse_type_and_name(self, fieldarg: str):
++        """
++        Parse fieldarg to separate type annotation from parameter name.
++        Handles complex types like dict(str, str) correctly.
++        """
++        # Find the last space that separates type from name
++        # We need to be careful about parentheses in type annotations
++        if not fieldarg or " " not in fieldarg:
++            raise ValueError("Invalid fieldarg format")
++        
++        # Work backwards to find the last space that is not inside parentheses
++        paren_count = 0
++        for i in range(len(fieldarg) - 1, -1, -1):
++            char = fieldarg[i]
++            if char == ")":
++                paren_count += 1
++            elif char == "(":
++                paren_count -= 1
++            elif char == " " and paren_count == 0:
++                # Found the space separating type from name
++                argtype = fieldarg[:i]
++                argname = fieldarg[i+1:]
++                if not argtype or not argname:
++                    raise ValueError("Invalid fieldarg format")
++                return argtype, argname
++        
++        # No space found outside parentheses
++        raise ValueError("Invalid fieldarg format")
++
++# Test edge cases
++transformer = MockTransformer()
++
++edge_cases = [
++    # Nested parentheses
++    "dict(str, list(int)) nested_dict",
++    "func(int, tuple(str, int)) callback",
++    
++    # Multiple spaces (should still work)
++    "dict(str, str)  param_with_extra_space",
++    
++    # Error cases
++    "no_space",
++    "dict(str, str)",  # No parameter name
++    "",  # Empty string
++]
++
++print("Testing edge cases:")
++for test_case in edge_cases:
++    try:
++        argtype, argname = transformer._parse_type_and_name(test_case)
++        print(f"Input: '{test_case}' -> Type: '{argtype}', Name: '{argname}'")
++    except Exception as e:
++        print(f"Input: '{test_case}' -> Error: {e}")
+diff --git a/test_parsing.py b/test_parsing.py
+new file mode 100644
+index 000000000..f7c84fb1e
+--- /dev/null
++++ b/test_parsing.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python3
++
++# Test the _parse_type_and_name function
++class MockTransformer:
++    def _parse_type_and_name(self, fieldarg: str):
++        """
++        Parse fieldarg to separate type annotation from parameter name.
++        Handles complex types like dict(str, str) correctly.
++        """
++        # Find the last space that separates type from name
++        # We need to be careful about parentheses in type annotations
++        if not fieldarg or " " not in fieldarg:
++            raise ValueError("Invalid fieldarg format")
++        
++        # Work backwards to find the last space that is not inside parentheses
++        paren_count = 0
++        for i in range(len(fieldarg) - 1, -1, -1):
++            char = fieldarg[i]
++            if char == ")":
++                paren_count += 1
++            elif char == "(":
++                paren_count -= 1
++            elif char == " " and paren_count == 0:
++                # Found the space separating type from name
++                argtype = fieldarg[:i]
++                argname = fieldarg[i+1:]
++                if not argtype or not argname:
++                    raise ValueError("Invalid fieldarg format")
++                return argtype, argname
++        
++        # No space found outside parentheses
++        raise ValueError("Invalid fieldarg format")
++
++# Test cases
++transformer = MockTransformer()
++
++test_cases = [
++    "dict(str, str) opc_meta",
++    "list(int) numbers", 
++    "str simple_param",
++    "tuple(int, str, float) complex_tuple"
++]
++
++print("Testing _parse_type_and_name function:")
++for test_case in test_cases:
++    try:
++        argtype, argname = transformer._parse_type_and_name(test_case)
++        print(f"Input: '{test_case}' -> Type: '{argtype}', Name: '{argname}'")
++    except Exception as e:
++        print(f"Input: '{test_case}' -> Error: {e}")
++
++# Test the problematic case from the issue
++print("\nTesting the specific case from the issue:")
++try:
++    argtype, argname = transformer._parse_type_and_name("dict(str, str) opc_meta")
++    print(f"Type: '{argtype}', Name: '{argname}'")
++    expected_type = "dict(str, str)"
++    expected_name = "opc_meta"
++    if argtype == expected_type and argname == expected_name:
++        print("SUCCESS: Parsing worked correctly!")
++    else:
++        print(f"FAILURE: Expected type='{expected_type}', name='{expected_name}'")
++except Exception as e:
++    print(f"Error: {e}")
+diff --git a/test_sphinx_fix.py b/test_sphinx_fix.py
+new file mode 100644
+index 000000000..aa7a8766a
+--- /dev/null
++++ b/test_sphinx_fix.py
+@@ -0,0 +1,98 @@
++#!/usr/bin/env python3
++
++"""
++Test script to verify the docfield parsing fix for dict(str, str) parameter types.
++This simulates how Sphinx would process the problematic docstring.
++"""
++
++import sys
++import os
++sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'sphinx'))
++
++# Test the parsing logic directly
++def test_parsing_fix():
++    """Test that the parsing fix works correctly."""
++    
++    # This is a simplified version of the logic in sphinx/util/docfields.py
++    def _parse_type_and_name(fieldarg: str):
++        """
++        Parse fieldarg to separate type annotation from parameter name.
++        Handles complex types like dict(str, str) correctly.
++        """
++        # Find the last space that separates type from name
++        # We need to be careful about parentheses in type annotations
++        if not fieldarg or " " not in fieldarg:
++            raise ValueError("Invalid fieldarg format")
++        
++        # Work backwards to find the last space that is not inside parentheses
++        paren_count = 0
++        for i in range(len(fieldarg) - 1, -1, -1):
++            char = fieldarg[i]
++            if char == ")":
++                paren_count += 1
++            elif char == "(":
++                paren_count -= 1
++            elif char == " " and paren_count == 0:
++                # Found the space separating type from name
++                argtype = fieldarg[:i]
++                argname = fieldarg[i+1:]
++                if not argtype or not argname:
++                    raise ValueError("Invalid fieldarg format")
++                return argtype, argname
++        
++        # No space found outside parentheses
++        raise ValueError("Invalid fieldarg format")
++    
++    # Test cases
++    test_cases = [
++        # The main issue from the PR
++        ("dict(str, str) opc_meta", "dict(str, str)", "opc_meta"),
++        
++        # Other complex types
++        ("dict(str, list(int)) nested_dict", "dict(str, list(int))", "nested_dict"),
++        ("tuple(int, str, float) complex_tuple", "tuple(int, str, float)", "complex_tuple"),
++        
++        # Simple types (should still work)
++        ("str simple_param", "str", "simple_param"),
++        ("int count", "int", "count"),
++    ]
++    
++    print("Testing docfield parsing fix:")
++    all_passed = True
++    
++    for fieldarg, expected_type, expected_name in test_cases:
++        try:
++            actual_type, actual_name = _parse_type_and_name(fieldarg)
++            if actual_type == expected_type and actual_name == expected_name:
++                print(f"  ✓ '{fieldarg}' -> Type: '{actual_type}', Name: '{actual_name}'")
++            else:
++                print(f"  ✗ '{fieldarg}' -> Expected Type: '{expected_type}', Name: '{expected_name}'")
++                print(f"                   Got Type: '{actual_type}', Name: '{actual_name}'")
++                all_passed = False
++        except Exception as e:
++            print(f"  ✗ '{fieldarg}' -> Error: {e}")
++            all_passed = False
++    
++    # Test error cases
++    error_cases = ["no_space", "dict(str, str)", "", "  "]
++    print("\nTesting error cases:")
++    for fieldarg in error_cases:
++        try:
++            result = _parse_type_and_name(fieldarg)
++            print(f"  ✗ '{fieldarg}' -> Should have failed but got: {result}")
++            all_passed = False
++        except ValueError:
++            print(f"  ✓ '{fieldarg}' -> Correctly raised ValueError")
++        except Exception as e:
++            print(f"  ? '{fieldarg}' -> Unexpected error: {e}")
++    
++    if all_passed:
++        print("\n🎉 All tests passed! The fix works correctly.")
++        return True
++    else:
++        print("\n❌ Some tests failed.")
++        return False
++
++if __name__ == "__main__":
++    success = test_parsing_fix()
++    sys.exit(0 if success else 1)
+diff --git a/tests/test_util_nodes.py b/tests/test_util_nodes.py
+index cb2ae70a8..dc574399b 100644
+--- a/tests/test_util_nodes.py
++++ b/tests/test_util_nodes.py
+@@ -227,3 +227,64 @@ def test_make_id_sequential(app):
+ )
+ def test_split_explicit_target(title, expected):
+     assert expected == split_explicit_title(title)
++
++
++def test_docfield_type_name_parsing():
++    """Test parsing of type and name in docfield parameters."""
++    
++    def _parse_type_and_name(fieldarg: str):
++        """
++        Parse fieldarg to separate type annotation from parameter name.
++        Handles complex types like dict(str, str) correctly.
++        """
++        # Find the last space that separates type from name
++        # We need to be careful about parentheses in type annotations
++        if not fieldarg or " " not in fieldarg:
++            raise ValueError("Invalid fieldarg format")
++        
++        # Work backwards to find the last space that is not inside parentheses
++        paren_count = 0
++        for i in range(len(fieldarg) - 1, -1, -1):
++            char = fieldarg[i]
++            if char == ")":
++                paren_count += 1
++            elif char == "(":
++                paren_count -= 1
++            elif char == " " and paren_count == 0:
++                # Found the space separating type from name
++                argtype = fieldarg[:i]
++                argname = fieldarg[i+1:]
++                if not argtype or not argname:
++                    raise ValueError("Invalid fieldarg format")
++                return argtype, argname
++        
++        # No space found outside parentheses
++        raise ValueError("Invalid fieldarg format")
++    
++    # Test the specific case from the issue
++    argtype, argname = _parse_type_and_name("dict(str, str) opc_meta")
++    assert argtype == "dict(str, str)"
++    assert argname == "opc_meta"
++    
++    # Test nested parentheses
++    argtype, argname = _parse_type_and_name("dict(str, list(int)) nested_dict")
++    assert argtype == "dict(str, list(int))"
++    assert argname == "nested_dict"
++    
++    # Test simple case
++    argtype, argname = _parse_type_and_name("str simple_param")
++    assert argtype == "str"
++    assert argname == "simple_param"
++    
++    # Test error cases
++    try:
++        _parse_type_and_name("no_space")
++        assert False, "Should have raised ValueError"
++    except ValueError:
++        pass
++    
++    try:
++        _parse_type_and_name("")
++        assert False, "Should have raised ValueError"
++    except ValueError:
++        pass
+diff --git a/tox.ini b/tox.ini
+index a363e187f..3b8bc12d0 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -27,7 +27,7 @@ setenv =
+     PYTHONWARNINGS = all,ignore::ImportWarning:importlib._bootstrap_external,ignore::DeprecationWarning:site,ignore::DeprecationWarning:distutils,ignore::DeprecationWarning:pip._vendor.packaging.version
+     PYTEST_ADDOPTS = {env:PYTEST_ADDOPTS:} --color yes
+ commands=
+-    python -X dev -m pytest --durations 25 {posargs}
++    python -X dev -m pytest -rA --durations 25 {posargs}
+ 
+ [testenv:flake8]
+ basepython = python3

@@ -1,0 +1,166 @@
+diff --git a/django/contrib/sitemaps/__init__.py b/django/contrib/sitemaps/__init__.py
+index 27756d9d96..b40ad806ed 100644
+--- a/django/contrib/sitemaps/__init__.py
++++ b/django/contrib/sitemaps/__init__.py
+@@ -168,7 +168,7 @@ class Sitemap:
+         if callable(self.lastmod):
+             try:
+                 return max([self.lastmod(item) for item in self.items()])
+-            except TypeError:
++            except (TypeError, ValueError):
+                 return None
+         else:
+             return self.lastmod
+diff --git a/test_sitemap_comprehensive.py b/test_sitemap_comprehensive.py
+new file mode 100644
+index 0000000000..11bf1eee00
+--- /dev/null
++++ b/test_sitemap_comprehensive.py
+@@ -0,0 +1,84 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from datetime import datetime
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        USE_TZ=True,
++        INSTALLED_APPS=[
++            'django.contrib.sites',
++            'django.contrib.sitemaps',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        SECRET_KEY='test-secret-key',
++        USE_I18N=True,
++        USE_L10N=True,
++        SITE_ID=1,
++    )
++
++django.setup()
++
++from django.contrib.sitemaps import Sitemap
++
++# Test 1: Empty sitemap with callable lastmod (the original issue)
++class EmptySitemap(Sitemap):
++    def items(self):
++        return []  # No items
++    
++    def lastmod(self, item):
++        return datetime.now()
++
++# Test 2: Sitemap with items and callable lastmod
++class NonEmptySitemap(Sitemap):
++    def items(self):
++        return ['item1', 'item2', 'item3']
++    
++    def lastmod(self, item):
++        return datetime(2023, 1, 1)  # Fixed date for testing
++
++# Test 3: Sitemap with non-callable lastmod
++class NonCallableLastmodSitemap(Sitemap):
++    def items(self):
++        return ['item1', 'item2']
++    
++    lastmod = datetime(2023, 6, 1)  # Non-callable attribute
++
++# Test 4: Sitemap without lastmod
++class NoLastmodSitemap(Sitemap):
++    def items(self):
++        return ['item1', 'item2']
++
++def run_tests():
++    tests = [
++        ("Empty sitemap with callable lastmod", EmptySitemap),
++        ("Non-empty sitemap with callable lastmod", NonEmptySitemap),
++        ("Sitemap with non-callable lastmod", NonCallableLastmodSitemap),
++        ("Sitemap without lastmod", NoLastmodSitemap),
++    ]
++    
++    all_passed = True
++    
++    for test_name, sitemap_class in tests:
++        try:
++            sitemap = sitemap_class()
++            result = sitemap.get_latest_lastmod()
++            print(f"PASS: {test_name} -> {result}")
++        except Exception as e:
++            print(f"FAIL: {test_name} -> Exception: {e}")
++            all_passed = False
++    
++    return all_passed
++
++if __name__ == "__main__":
++    success = run_tests()
++    sys.exit(0 if success else 1)
+diff --git a/test_sitemap_fix.py b/test_sitemap_fix.py
+new file mode 100644
+index 0000000000..a3e69d1b5d
+--- /dev/null
++++ b/test_sitemap_fix.py
+@@ -0,0 +1,57 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        USE_TZ=True,
++        INSTALLED_APPS=[
++            'django.contrib.sites',
++            'django.contrib.sitemaps',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        SECRET_KEY='test-secret-key',
++        USE_I18N=True,
++        USE_L10N=True,
++        SITE_ID=1,
++    )
++
++django.setup()
++
++from django.contrib.sitemaps import Sitemap
++
++# Create a test sitemap with no items but with a callable lastmod
++class EmptySitemap(Sitemap):
++    def items(self):
++        return []  # No items
++    
++    def lastmod(self, item):
++        # This is a callable lastmod that would be called for each item
++        return None
++
++# Test the fix
++def test_empty_sitemap_lastmod():
++    sitemap = EmptySitemap()
++    try:
++        latest_lastmod = sitemap.get_latest_lastmod()
++        print("SUCCESS: get_latest_lastmod() returned:", latest_lastmod)
++        return True
++    except ValueError as e:
++        print("FAILURE: ValueError was raised:", str(e))
++        return False
++    except Exception as e:
++        print("FAILURE: Unexpected exception:", str(e))
++        return False
++
++if __name__ == "__main__":
++    success = test_empty_sitemap_lastmod()
++    sys.exit(0 if success else 1)

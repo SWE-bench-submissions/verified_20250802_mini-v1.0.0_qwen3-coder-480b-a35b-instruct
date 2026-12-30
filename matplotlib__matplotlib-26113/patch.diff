@@ -1,0 +1,178 @@
+diff --git a/lib/matplotlib/axes/_axes.py b/lib/matplotlib/axes/_axes.py
+index 5369eadbde..46fb698522 100644
+--- a/lib/matplotlib/axes/_axes.py
++++ b/lib/matplotlib/axes/_axes.py
+@@ -5014,7 +5014,7 @@ default: :rc:`scatter.edgecolors`
+             if mincnt is None:
+                 mincnt = 0
+             accum = np.array(
+-                [reduce_C_function(acc) if len(acc) > mincnt else np.nan
++                [reduce_C_function(acc) if len(acc) >= mincnt else np.nan
+                  for Cs_at_i in [Cs_at_i1, Cs_at_i2]
+                  for acc in Cs_at_i[1:]],  # [1:] drops out-of-range points.
+                 float)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..769993ee51
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,84 @@
++from matplotlib import pyplot
++import numpy as np
++
++np.random.seed(42)
++
++X, Y = np.random.multivariate_normal([0.0, 0.0], [[1.0, 0.1], [0.1, 1.0]], size=250).T
++Z = np.ones_like(X)
++
++extent = [-3., 3., -3., 3.]
++gridsize = (7, 7)
++
++# Case 1: no mincnt specified, no C argument
++fig, ax = pyplot.subplots(1, 1)
++hb1 = ax.hexbin(
++    X, Y,
++    extent=extent,
++    gridsize=gridsize,
++    linewidth=0.0,
++    cmap='Blues',
++)
++ax.set_facecolor("green")
++print("Case 1 - No mincnt, no C: Number of hexagons =", len(hb1.get_offsets()))
++pyplot.close(fig)
++
++# Case 2: mincnt=1 specified, no C argument
++fig, ax = pyplot.subplots(1, 1)
++hb2 = ax.hexbin(
++    X, Y,
++    mincnt=1,
++    extent=extent,
++    gridsize=gridsize,
++    linewidth=0.0,
++    cmap='Blues',
++)
++ax.set_facecolor("green")
++print("Case 2 - mincnt=1, no C: Number of hexagons =", len(hb2.get_offsets()))
++pyplot.close(fig)
++
++# Case 3: no mincnt specified, C argument specified
++fig, ax = pyplot.subplots(1, 1)
++hb3 = ax.hexbin(
++    X, Y,
++    C=Z,
++    reduce_C_function=np.sum,
++    extent=extent,
++    gridsize=gridsize,
++    linewidth=0.0,
++    cmap='Blues',
++)
++ax.set_facecolor("green")
++print("Case 3 - No mincnt, with C: Number of hexagons =", len(hb3.get_offsets()))
++pyplot.close(fig)
++
++# Case 4: mincnt=1 specified, C argument specified
++fig, ax = pyplot.subplots(1, 1)
++hb4 = ax.hexbin(
++    X, Y,
++    C=Z,
++    reduce_C_function=np.sum,
++    mincnt=1,
++    extent=extent,
++    gridsize=gridsize,
++    linewidth=0.0,
++    cmap='Blues',
++)
++ax.set_facecolor("green")
++print("Case 4 - mincnt=1, with C: Number of hexagons =", len(hb4.get_offsets()))
++pyplot.close(fig)
++
++# Case 5: mincnt=0 specified, C argument specified
++fig, ax = pyplot.subplots(1, 1)
++hb5 = ax.hexbin(
++    X, Y,
++    C=Z,
++    reduce_C_function=np.sum,
++    mincnt=0,
++    extent=extent,
++    gridsize=gridsize,
++    linewidth=0.0,
++    cmap='Blues',
++)
++ax.set_facecolor("green")
++print("Case 5 - mincnt=0, with C: Number of hexagons =", len(hb5.get_offsets()))
++pyplot.close(fig)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..c5c4a85771
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,69 @@
++from matplotlib import pyplot
++import numpy as np
++
++def test_hexbin_mincnt_consistency():
++    """Test that mincnt behaves consistently whether C is provided or not."""
++    np.random.seed(42)
++    
++    # Create test data with known distribution
++    # Place 3 points in one hexbin, 2 points in another, 1 point in a third
++    X = np.array([0.1, 0.2, 0.3,  # 3 points close together
++                  1.1, 1.2,       # 2 points close together
++                  2.1])           # 1 point alone
++    Y = np.array([0.1, 0.15, 0.2, # 3 points close together
++                  1.1, 1.15,      # 2 points close together
++                  2.1])           # 1 point alone
++    Z = np.ones_like(X)
++    
++    extent = [-1, 3, -1, 3]
++    gridsize = (5, 5)
++    
++    # Test with mincnt=1, no C
++    fig, ax = pyplot.subplots(1, 1)
++    hb_no_c = ax.hexbin(X, Y, mincnt=1, extent=extent, gridsize=gridsize)
++    count_no_c = len(hb_no_c.get_offsets())
++    pyplot.close(fig)
++    
++    # Test with mincnt=1, with C
++    fig, ax = pyplot.subplots(1, 1)
++    hb_with_c = ax.hexbin(X, Y, C=Z, reduce_C_function=np.sum, mincnt=1, extent=extent, gridsize=gridsize)
++    count_with_c = len(hb_with_c.get_offsets())
++    pyplot.close(fig)
++    
++    # Test with mincnt=2, no C
++    fig, ax = pyplot.subplots(1, 1)
++    hb_no_c_2 = ax.hexbin(X, Y, mincnt=2, extent=extent, gridsize=gridsize)
++    count_no_c_2 = len(hb_no_c_2.get_offsets())
++    pyplot.close(fig)
++    
++    # Test with mincnt=2, with C
++    fig, ax = pyplot.subplots(1, 1)
++    hb_with_c_2 = ax.hexbin(X, Y, C=Z, reduce_C_function=np.sum, mincnt=2, extent=extent, gridsize=gridsize)
++    count_with_c_2 = len(hb_with_c_2.get_offsets())
++    pyplot.close(fig)
++    
++    # Test with mincnt=3, no C
++    fig, ax = pyplot.subplots(1, 1)
++    hb_no_c_3 = ax.hexbin(X, Y, mincnt=3, extent=extent, gridsize=gridsize)
++    count_no_c_3 = len(hb_no_c_3.get_offsets())
++    pyplot.close(fig)
++    
++    # Test with mincnt=3, with C
++    fig, ax = pyplot.subplots(1, 1)
++    hb_with_c_3 = ax.hexbin(X, Y, C=Z, reduce_C_function=np.sum, mincnt=3, extent=extent, gridsize=gridsize)
++    count_with_c_3 = len(hb_with_c_3.get_offsets())
++    pyplot.close(fig)
++    
++    print(f"mincnt=1: No C = {count_no_c}, With C = {count_with_c}")
++    print(f"mincnt=2: No C = {count_no_c_2}, With C = {count_with_c_2}")
++    print(f"mincnt=3: No C = {count_no_c_3}, With C = {count_with_c_3}")
++    
++    # Check consistency
++    assert count_no_c == count_with_c, f"Inconsistent counts for mincnt=1: {count_no_c} vs {count_with_c}"
++    assert count_no_c_2 == count_with_c_2, f"Inconsistent counts for mincnt=2: {count_no_c_2} vs {count_with_c_2}"
++    assert count_no_c_3 == count_with_c_3, f"Inconsistent counts for mincnt=3: {count_no_c_3} vs {count_with_c_3}"
++    
++    print("All tests passed! The fix is working correctly.")
++
++if __name__ == "__main__":
++    test_hexbin_mincnt_consistency()

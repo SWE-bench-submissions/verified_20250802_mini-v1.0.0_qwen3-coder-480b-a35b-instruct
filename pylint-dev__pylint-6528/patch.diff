@@ -1,0 +1,102 @@
+diff --git a/.a/foo.py b/.a/foo.py
+new file mode 100644
+index 000000000..b199df542
+--- /dev/null
++++ b/.a/foo.py
+@@ -0,0 +1 @@
++import re
+diff --git a/bar.py b/bar.py
+new file mode 100644
+index 000000000..b199df542
+--- /dev/null
++++ b/bar.py
+@@ -0,0 +1 @@
++import re
+diff --git a/pylint/lint/pylinter.py b/pylint/lint/pylinter.py
+index 53345a6b1..a0d1ca675 100644
+--- a/pylint/lint/pylinter.py
++++ b/pylint/lint/pylinter.py
+@@ -15,7 +15,7 @@ import warnings
+ from collections import defaultdict
+ from collections.abc import Callable, Iterable, Iterator, Sequence
+ from io import TextIOWrapper
+-from typing import Any
++from typing import Any, Pattern
+ 
+ import astroid
+ from astroid import AstroidError, nodes
+@@ -565,17 +565,40 @@ class PyLinter(
+                 self._msgs_state[msg.msgid] = False
+ 
+     @staticmethod
+-    def _discover_files(files_or_modules: Sequence[str]) -> Iterator[str]:
++
++    def _discover_files(
++        files_or_modules: Sequence[str],
++        ignore_list: list[str],
++        ignore_patterns: list[Pattern[str]],
++        ignore_paths: list[Pattern[str]],
++    ) -> Iterator[str]:
+         """Discover python modules and packages in sub-directory.
+ 
+         Returns iterator of paths to discovered modules and packages.
+         """
++        def _is_in_ignore_list_re(element: str, ignore_list_re: list[Pattern[str]]) -> bool:
++            """Determines if the element is matched in a regex ignore-list."""
++            return any(file_pattern.match(element) for file_pattern in ignore_list_re)
++        
++        def _is_in_ignore_list_re_search(element: str, ignore_list_re: list[Pattern[str]]) -> bool:
++            """Determines if the element is matched in a regex ignore-list using search."""
++            return any(file_pattern.search(element) for file_pattern in ignore_list_re)
++
+         for something in files_or_modules:
+             if os.path.isdir(something) and not os.path.isfile(
+                 os.path.join(something, "__init__.py")
+             ):
+                 skip_subtrees: list[str] = []
+                 for root, _, files in os.walk(something):
++                    # Check if the current directory should be ignored
++                    basename = os.path.basename(root)
++                    if (
++                        basename in ignore_list
++                        or _is_in_ignore_list_re(basename, ignore_patterns)
++                        or _is_in_ignore_list_re_search(root, ignore_paths)
++                    ):
++                        continue
++                    
+                     if any(root.startswith(s) for s in skip_subtrees):
+                         # Skip subtree of already discovered package.
+                         continue
+@@ -587,10 +610,14 @@ class PyLinter(
+                             os.path.join(root, file)
+                             for file in files
+                             if file.endswith(".py")
++                            and not (
++                                file in ignore_list
++                                or _is_in_ignore_list_re(file, ignore_patterns)
++                                or _is_in_ignore_list_re_search(os.path.join(root, file), ignore_paths)
++                            )
+                         )
+             else:
+                 yield something
+-
+     def check(self, files_or_modules: Sequence[str] | str) -> None:
+         """Main checking entry: check a list of files or modules from their name.
+ 
+@@ -605,7 +632,7 @@ class PyLinter(
+             )
+             files_or_modules = (files_or_modules,)  # type: ignore[assignment]
+         if self.config.recursive:
+-            files_or_modules = tuple(self._discover_files(files_or_modules))
++            files_or_modules = tuple(self._discover_files(files_or_modules, self.config.ignore, self.config.ignore_patterns, self.config.ignore_paths))
+         if self.config.from_stdin:
+             if len(files_or_modules) != 1:
+                 raise exceptions.InvalidArgsError(
+diff --git a/test_pylintrc b/test_pylintrc
+new file mode 100644
+index 000000000..91f70045e
+--- /dev/null
++++ b/test_pylintrc
+@@ -0,0 +1,2 @@
++[MASTER]
++recursive=yes

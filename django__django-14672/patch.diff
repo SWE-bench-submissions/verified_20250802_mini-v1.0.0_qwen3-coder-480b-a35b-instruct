@@ -1,0 +1,82 @@
+diff --git a/django/db/models/fields/reverse_related.py b/django/db/models/fields/reverse_related.py
+index ccc2223a5f..65950590e2 100644
+--- a/django/db/models/fields/reverse_related.py
++++ b/django/db/models/fields/reverse_related.py
+@@ -310,7 +310,7 @@ class ManyToManyRel(ForeignObjectRel):
+     def identity(self):
+         return super().identity + (
+             self.through,
+-            self.through_fields,
++            make_hashable(self.through_fields),
+             self.db_constraint,
+         )
+ 
+diff --git a/test_m2m_fix.py b/test_m2m_fix.py
+new file mode 100644
+index 0000000000..33877f0ae1
+--- /dev/null
++++ b/test_m2m_fix.py
+@@ -0,0 +1,63 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models.fields.reverse_related import ManyToManyRel
++
++# Test that we can create a ManyToManyRel with through_fields as list and hash it
++if __name__ == "__main__":
++    try:
++        print("Testing ManyToManyRel with through_fields as list...")
++        
++        # Create mock objects for testing
++        class MockField:
++            pass
++            
++        class MockModel:
++            pass
++            
++        mock_field = MockField()
++        mock_model = MockModel()
++        mock_through_model = MockModel()
++        
++        # Create a ManyToManyRel with through_fields as a list
++        # This would previously fail with "TypeError: unhashable type: 'list'" when hashing
++        rel = ManyToManyRel(
++            field=mock_field,
++            to=mock_model,
++            through=mock_through_model,
++            through_fields=['field1', 'field2'],  # This is a list
++        )
++        
++        # Try to hash the relation - this should now work with our fix
++        hash_value = hash(rel)
++        print(f"Success! Hash value: {hash_value}")
++        
++    except Exception as e:
++        print(f"Error: {e}")
++        import traceback
++        traceback.print_exc()
++        sys.exit(1)
++        
++    print("Test passed!")

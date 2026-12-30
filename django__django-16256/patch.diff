@@ -1,0 +1,124 @@
+diff --git a/django/db/models/fields/related_descriptors.py b/django/db/models/fields/related_descriptors.py
+index c5d87f647a..347f2c67a3 100644
+--- a/django/db/models/fields/related_descriptors.py
++++ b/django/db/models/fields/related_descriptors.py
+@@ -62,6 +62,7 @@ and two directions (forward and reverse) for a total of six combinations.
+    If you're looking for ``ForwardManyToManyDescriptor`` or
+    ``ReverseManyToManyDescriptor``, use ``ManyToManyDescriptor`` instead.
+ """
++from asgiref.sync import sync_to_async
+ 
+ from django.core.exceptions import FieldError
+ from django.db import (
+@@ -883,10 +884,37 @@ def create_reverse_many_to_one_manager(superclass, rel):
+ 
+                         self.remove(*old_objs, bulk=bulk)
+                         self.add(*new_objs, bulk=bulk)
++        async def acreate(self, **kwargs):
++        aupdate_or_create.alters_data = True
++
+             else:
+                 self.add(*objs, bulk=bulk)
+ 
+         set.alters_data = True
++        async def acreate(self, **kwargs):
++            self._check_fk_val()
++            kwargs[self.field.name] = self.instance
++            db = router.db_for_write(self.model, instance=self.instance)
++            return await sync_to_async(super(RelatedManager, self.db_manager(db)).create)(**kwargs)
++
++        acreate.alters_data = True
++
++        async def aget_or_create(self, **kwargs):
++            self._check_fk_val()
++            kwargs[self.field.name] = self.instance
++            db = router.db_for_write(self.model, instance=self.instance)
++            return await sync_to_async(super(RelatedManager, self.db_manager(db)).get_or_create)(**kwargs)
++
++        aget_or_create.alters_data = True
++
++        async def aupdate_or_create(self, **kwargs):
++            self._check_fk_val()
++            kwargs[self.field.name] = self.instance
++            db = router.db_for_write(self.model, instance=self.instance)
++            return await sync_to_async(super(RelatedManager, self.db_manager(db)).update_or_create)(**kwargs)
++
++        aupdate_or_create.alters_data = True
++
+ 
+     return RelatedManager
+ 
+@@ -1395,6 +1423,37 @@ def create_forward_many_to_many_manager(superclass, rel, reverse):
+                 signals.m2m_changed.send(
+                     sender=self.through,
+                     action="pre_remove",
++        async def acreate(self, **kwargs):
++            db = router.db_for_write(self.instance.__class__, instance=self.instance)
++            obj = await sync_to_async(super(ManyRelatedManager, self.db_manager(db)).create)(**kwargs)
++            # Add the object to the relationship
++            await sync_to_async(self.add)(obj)
++            return obj
++
++        acreate.alters_data = True
++
++        async def aget_or_create(self, *, through_defaults=None, **kwargs):
++            db = router.db_for_write(self.instance.__class__, instance=self.instance)
++            obj, created = await sync_to_async(super(ManyRelatedManager, self.db_manager(db)).get_or_create)(**kwargs)
++            # We only need to add() if created because if we got an object back
++            # from get() then the relationship already exists.
++            if created:
++                await sync_to_async(self.add)(obj, through_defaults=through_defaults)
++            return obj, created
++
++        aget_or_create.alters_data = True
++
++        async def aupdate_or_create(self, *, through_defaults=None, **kwargs):
++            db = router.db_for_write(self.instance.__class__, instance=self.instance)
++            obj, created = await sync_to_async(super(ManyRelatedManager, self.db_manager(db)).update_or_create)(**kwargs)
++            # We only need to add() if created because if we got an object back
++            # from get() then the relationship already exists.
++            if created:
++                await sync_to_async(self.add)(obj, through_defaults=through_defaults)
++            return obj, created
++
++        aupdate_or_create.alters_data = True
++
+                     instance=self.instance,
+                     reverse=self.reverse,
+                     model=self.model,
+@@ -1421,4 +1480,35 @@ def create_forward_many_to_many_manager(superclass, rel, reverse):
+                     using=db,
+                 )
+ 
++        async def acreate(self, **kwargs):
++            db = router.db_for_write(self.instance.__class__, instance=self.instance)
++            obj = await sync_to_async(super(ManyRelatedManager, self.db_manager(db)).create)(**kwargs)
++            # Add the object to the relationship
++            await sync_to_async(self.add)(obj)
++            return obj
++
++        acreate.alters_data = True
++
++        async def aget_or_create(self, *, through_defaults=None, **kwargs):
++            db = router.db_for_write(self.instance.__class__, instance=self.instance)
++            obj, created = await sync_to_async(super(ManyRelatedManager, self.db_manager(db)).get_or_create)(**kwargs)
++            # We only need to add() if created because if we got an object back
++            # from get() then the relationship already exists.
++            if created:
++                await sync_to_async(self.add)(obj, through_defaults=through_defaults)
++            return obj, created
++
++        aget_or_create.alters_data = True
++
++        async def aupdate_or_create(self, *, through_defaults=None, **kwargs):
++            db = router.db_for_write(self.instance.__class__, instance=self.instance)
++            obj, created = await sync_to_async(super(ManyRelatedManager, self.db_manager(db)).update_or_create)(**kwargs)
++            # We only need to add() if created because if we got an object back
++            # from get() then the relationship already exists.
++            if created:
++                await sync_to_async(self.add)(obj, through_defaults=through_defaults)
++            return obj, created
++
++        aupdate_or_create.alters_data = True
++
+     return ManyRelatedManager

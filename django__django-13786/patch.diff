@@ -1,0 +1,327 @@
+diff --git a/django/db/migrations/operations/models.py b/django/db/migrations/operations/models.py
+index dddf7c679c..e04e0ab0cb 100644
+--- a/django/db/migrations/operations/models.py
++++ b/django/db/migrations/operations/models.py
+@@ -103,6 +103,17 @@ class CreateModel(ModelOperation):
+     def migration_name_fragment(self):
+         return self.name_lower
+ 
++
++    def _merge_options(self, original_options, new_options):
++        """Merge options like AlterModelOptions does, removing keys not in new_options."""
++        from django.db.migrations.operations.models import AlterModelOptions
++        # Merge options
++        merged = {**original_options, **new_options}
++        # Remove keys that are in ALTER_OPTION_KEYS but not in new_options
++        for key in AlterModelOptions.ALTER_OPTION_KEYS:
++            if key not in new_options:
++                merged.pop(key, None)
++        return merged
+     def references_model(self, name, app_label):
+         name_lower = name.lower()
+         if name_lower == self.name_lower:
+@@ -141,7 +152,7 @@ class CreateModel(ModelOperation):
+                 CreateModel(
+                     self.name,
+                     fields=self.fields,
+-                    options={**self.options, **operation.options},
++                    options=self._merge_options(self.options, operation.options),
+                     bases=self.bases,
+                     managers=self.managers,
+                 ),
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..f412316cf2
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,74 @@
++#!/usr/bin/env python
++import sys
++import os
++
++# Add the current directory to the path so we can import django
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++try:
++    import django
++    django.setup()
++except ImportError:
++    print("Django not available, skipping test")
++    sys.exit(0)
++
++from django.db.migrations.operations.models import CreateModel, AlterModelOptions
++from django.db import models
++
++def test_comprehensive():
++    print("=== Comprehensive Test ===")
++    
++    # Test 1: Clear all options
++    print("\nTest 1: Clear all options")
++    create_model = CreateModel(
++        name="TestModel",
++        fields=[("name", models.CharField(max_length=100))],
++        options={"verbose_name": "Test Model", "ordering": ["name"]}
++    )
++    alter_options = AlterModelOptions(name="TestModel", options={})
++    result = create_model.reduce(alter_options, "test_app")
++    final_model = result[0]
++    print("Original:", create_model.options)
++    print("After clear:", final_model.options)
++    assert final_model.options == {}, "Options should be cleared"
++    print("PASS")
++    
++    # Test 2: Partial update
++    print("\nTest 2: Partial update")
++    create_model = CreateModel(
++        name="TestModel",
++        fields=[("name", models.CharField(max_length=100))],
++        options={"verbose_name": "Test Model", "ordering": ["name"], "managed": True}
++    )
++    alter_options = AlterModelOptions(name="TestModel", options={"verbose_name": "New Name"})
++    result = create_model.reduce(alter_options, "test_app")
++    final_model = result[0]
++    print("Original:", create_model.options)
++    print("After partial update:", final_model.options)
++    assert final_model.options == {"verbose_name": "New Name"}, "Only verbose_name should remain"
++    print("PASS")
++    
++    # Test 3: Preserve non-ALTER_OPTION_KEYS
++    print("\nTest 3: Preserve non-ALTER_OPTION_KEYS")
++    create_model = CreateModel(
++        name="TestModel",
++        fields=[("name", models.CharField(max_length=100))],
++        options={"verbose_name": "Test Model", "db_table": "custom_table", "proxy": True}
++    )
++    alter_options = AlterModelOptions(name="TestModel", options={"verbose_name": "New Name"})
++    result = create_model.reduce(alter_options, "test_app")
++    final_model = result[0]
++    print("Original:", create_model.options)
++    print("After update:", final_model.options)
++    expected = {"verbose_name": "New Name", "db_table": "custom_table", "proxy": True}
++    assert final_model.options == expected, f"Expected {expected}, got {final_model.options}"
++    print("PASS")
++    
++    print("\n=== All tests passed! ===")
++    return True
++
++if __name__ == "__main__":
++    success = test_comprehensive()
++    sys.exit(0 if success else 1)
+diff --git a/test_non_alter_options.py b/test_non_alter_options.py
+new file mode 100644
+index 0000000000..18f4495db8
+--- /dev/null
++++ b/test_non_alter_options.py
+@@ -0,0 +1,61 @@
++#!/usr/bin/env python
++import sys
++import os
++
++# Add the current directory to the path so we can import django
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++try:
++    import django
++    django.setup()
++except ImportError:
++    print("Django not available, skipping test")
++    sys.exit(0)
++
++from django.db.migrations.operations.models import CreateModel, AlterModelOptions
++from django.db import models
++
++# Test that non-ALTER_OPTION_KEYS options are preserved
++def test_non_alter_options():
++    # Create a CreateModel operation with some options
++    # db_table is not in ALTER_OPTION_KEYS, so it should be preserved
++    create_model = CreateModel(
++        name="TestModel",
++        fields=[("name", models.CharField(max_length=100))],
++        options={"verbose_name": "Test Model", "db_table": "custom_table"}
++    )
++    
++    # Create an AlterModelOptions operation that updates only some options
++    alter_options = AlterModelOptions(
++        name="TestModel",
++        options={"verbose_name": "New Test Model"}  # Only update verbose_name
++    )
++    
++    # Apply the reduce operation (this simulates squashing)
++    result = create_model.reduce(alter_options, "test_app")
++    
++    if len(result) == 1 and isinstance(result[0], CreateModel):
++        final_model = result[0]
++        print("Original options:", create_model.options)
++        print("Final options:", final_model.options)
++        
++        # Check if the options were properly updated
++        # db_table should be preserved because it's not in ALTER_OPTION_KEYS
++        expected = {"verbose_name": "New Test Model", "db_table": "custom_table"}
++        if final_model.options == expected:
++            print("SUCCESS: Non-ALTER_OPTION_KEYS options are preserved")
++            return True
++        else:
++            print("FAILURE: Non-ALTER_OPTION_KEYS options were not preserved correctly")
++            print("Expected:", expected)
++            print("Got:", final_model.options)
++            return False
++    else:
++        print("Unexpected result from reduce operation")
++        return False
++
++if __name__ == "__main__":
++    success = test_non_alter_options()
++    sys.exit(0 if success else 1)
+diff --git a/test_partial_options.py b/test_partial_options.py
+new file mode 100644
+index 0000000000..02981ee0f3
+--- /dev/null
++++ b/test_partial_options.py
+@@ -0,0 +1,61 @@
++#!/usr/bin/env python
++import sys
++import os
++
++# Add the current directory to the path so we can import django
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++try:
++    import django
++    django.setup()
++except ImportError:
++    print("Django not available, skipping test")
++    sys.exit(0)
++
++from django.db.migrations.operations.models import CreateModel, AlterModelOptions
++from django.db import models
++
++# Test partial options update
++def test_partial_options():
++    # Create a CreateModel operation with some options
++    create_model = CreateModel(
++        name="TestModel",
++        fields=[("name", models.CharField(max_length=100))],
++        options={"verbose_name": "Test Model", "ordering": ["name"], "managed": True}
++    )
++    
++    # Create an AlterModelOptions operation that updates only some options
++    alter_options = AlterModelOptions(
++        name="TestModel",
++        options={"verbose_name": "New Test Model"}  # Only update verbose_name
++    )
++    
++    # Apply the reduce operation (this simulates squashing)
++    result = create_model.reduce(alter_options, "test_app")
++    
++    if len(result) == 1 and isinstance(result[0], CreateModel):
++        final_model = result[0]
++        print("Original options:", create_model.options)
++        print("Final options:", final_model.options)
++        
++        # Check if the options were properly updated
++        # According to AlterModelOptions.state_forwards(), any key in ALTER_OPTION_KEYS
++        # that's not in the new options should be removed
++        expected = {"verbose_name": "New Test Model"}
++        if final_model.options == expected:
++            print("SUCCESS: Partial options update works correctly")
++            return True
++        else:
++            print("FAILURE: Partial options update failed")
++            print("Expected:", expected)
++            print("Got:", final_model.options)
++            return False
++    else:
++        print("Unexpected result from reduce operation")
++        return False
++
++if __name__ == "__main__":
++    success = test_partial_options()
++    sys.exit(0 if success else 1)
+diff --git a/test_settings.py b/test_settings.py
+new file mode 100644
+index 0000000000..c6b3ab899d
+--- /dev/null
++++ b/test_settings.py
+@@ -0,0 +1,11 @@
++SECRET_KEY = 'test-secret-key'
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
+diff --git a/test_squash_fix.py b/test_squash_fix.py
+new file mode 100644
+index 0000000000..496ba6fc66
+--- /dev/null
++++ b/test_squash_fix.py
+@@ -0,0 +1,59 @@
++#!/usr/bin/env python
++import sys
++import os
++
++# Add the current directory to the path so we can import django
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++try:
++    import django
++    django.setup()
++except ImportError:
++    print("Django not available, skipping test")
++    sys.exit(0)
++
++from django.db.migrations.operations.models import CreateModel, AlterModelOptions
++from django.db import models
++
++# Test the fix
++def test_squash_fix():
++    # Create a CreateModel operation with some options
++    create_model = CreateModel(
++        name="TestModel",
++        fields=[("name", models.CharField(max_length=100))],
++        options={"verbose_name": "Test Model", "ordering": ["name"]}
++    )
++    
++    # Create an AlterModelOptions operation that clears options
++    alter_options = AlterModelOptions(
++        name="TestModel",
++        options={}
++    )
++    
++    # Apply the reduce operation (this simulates squashing)
++    result = create_model.reduce(alter_options, "test_app")
++    
++    if len(result) == 1 and isinstance(result[0], CreateModel):
++        final_model = result[0]
++        print("Original options:", create_model.options)
++        print("Final options:", final_model.options)
++        
++        # Check if the options were properly cleared
++        # After our fix, the options should be empty since AlterModelOptions with empty options
++        # should clear the model options
++        if not final_model.options:
++            print("SUCCESS: Options were properly cleared")
++            return True
++        else:
++            print("FAILURE: Options were not cleared")
++            print("This indicates the fix may not be working correctly")
++            return False
++    else:
++        print("Unexpected result from reduce operation")
++        return False
++
++if __name__ == "__main__":
++    success = test_squash_fix()
++    sys.exit(0 if success else 1)

@@ -1,0 +1,206 @@
+diff --git a/django/core/management/commands/loaddata.py b/django/core/management/commands/loaddata.py
+index ac97f13161..ac38637607 100644
+--- a/django/core/management/commands/loaddata.py
++++ b/django/core/management/commands/loaddata.py
+@@ -362,12 +362,13 @@ class Command(BaseCommand):
+         """
+         dirs = []
+         fixture_dirs = settings.FIXTURE_DIRS
+-        if len(fixture_dirs) != len(set(fixture_dirs)):
++        fixture_dirs_strings = [str(d) for d in fixture_dirs]
++        if len(fixture_dirs_strings) != len(set(fixture_dirs_strings)):
+             raise ImproperlyConfigured("settings.FIXTURE_DIRS contains duplicates.")
+         for app_config in apps.get_app_configs():
+             app_label = app_config.label
+             app_dir = os.path.join(app_config.path, "fixtures")
+-            if app_dir in fixture_dirs:
++            if app_dir in fixture_dirs_strings:
+                 raise ImproperlyConfigured(
+                     "'%s' is a default fixture directory for the '%s' app "
+                     "and cannot be listed in settings.FIXTURE_DIRS."
+diff --git a/test_fixture_dirs.py b/test_fixture_dirs.py
+new file mode 100644
+index 0000000000..3b9f0483c2
+--- /dev/null
++++ b/test_fixture_dirs.py
+@@ -0,0 +1,28 @@
++#!/usr/bin/env python3
++from pathlib import Path
++
++# Simulate the fixed code
++def test_duplicate_check():
++    # Test with Path instances
++    fixture_dirs = [Path("/tmp/fixtures1"), Path("/tmp/fixtures2"), Path("/tmp/fixtures1")]
++    fixture_dirs_strings = [str(d) for d in fixture_dirs]
++    
++    # This should detect duplicates now
++    has_duplicates = len(fixture_dirs_strings) != len(set(fixture_dirs_strings))
++    print(f"Has duplicates (Path instances): {has_duplicates}")
++    
++    # Test with string instances
++    fixture_dirs_str = ["/tmp/fixtures1", "/tmp/fixtures2", "/tmp/fixtures1"]
++    fixture_dirs_str_strings = [str(d) for d in fixture_dirs_str]
++    
++    # This should also detect duplicates
++    has_duplicates_str = len(fixture_dirs_str_strings) != len(set(fixture_dirs_str_strings))
++    print(f"Has duplicates (string instances): {has_duplicates_str}")
++    
++    # Test membership check
++    app_dir = "/tmp/fixtures1"
++    in_fixture_dirs = app_dir in fixture_dirs_strings
++    print(f"App dir in fixture dirs: {in_fixture_dirs}")
++
++if __name__ == "__main__":
++    test_duplicate_check()
+diff --git a/test_membership_fix.py b/test_membership_fix.py
+new file mode 100644
+index 0000000000..38659f8c7c
+--- /dev/null
++++ b/test_membership_fix.py
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python3
++import sys
++import os
++from pathlib import Path
++
++# Add the django directory to the path
++sys.path.insert(0, '.')
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'django.conf.global_settings')
++
++# Import Django modules after setting up the environment
++import django
++from django.conf import settings
++from django.core.exceptions import ImproperlyConfigured
++
++# Configure minimal settings
++settings.configure(
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    }
++)
++
++django.setup()
++
++# Test our fix for membership check
++def test_fixture_dirs_membership_with_path_instances():
++    # Import the Command class
++    from django.core.management.commands.loaddata import Command
++    
++    # Create a mock settings object with Path instances
++    class MockSettings:
++        FIXTURE_DIRS = [Path("/tmp/fixtures1"), Path("/tmp/fixtures2")]
++    
++    # Create a command instance
++    cmd = Command()
++    cmd.app_label = None  # No specific app filter
++    
++    # Mock the settings
++    original_settings = settings._wrapped
++    settings._wrapped = MockSettings()
++    
++    try:
++        # Get the fixture dirs - this should work without exceptions
++        dirs = cmd.fixture_dirs
++        # Check if the dirs contain our fixture directories
++        dir_strings = [str(d) for d in dirs]
++        if "/tmp/fixtures1" in dir_strings and "/tmp/fixtures2" in dir_strings:
++            print("SUCCESS: Membership check works correctly with Path instances")
++            return True
++        else:
++            print("ERROR: Fixture dirs not found in result")
++            return False
++    except Exception as e:
++        print(f"ERROR: Unexpected exception: {e}")
++        return False
++    finally:
++        # Restore original settings
++        settings._wrapped = original_settings
++
++if __name__ == "__main__":
++    success = test_fixture_dirs_membership_with_path_instances()
++    sys.exit(0 if success else 1)
+diff --git a/test_path_fix.py b/test_path_fix.py
+new file mode 100644
+index 0000000000..d847cb2d7c
+--- /dev/null
++++ b/test_path_fix.py
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python3
++import sys
++import os
++from pathlib import Path
++
++# Add the django directory to the path
++sys.path.insert(0, '.')
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'django.conf.global_settings')
++
++# Import Django modules after setting up the environment
++import django
++from django.conf import settings
++from django.core.exceptions import ImproperlyConfigured
++
++# Configure minimal settings
++settings.configure(
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    }
++)
++
++django.setup()
++
++# Test our fix
++def test_fixture_dirs_with_path_instances():
++    # Import the Command class
++    from django.core.management.commands.loaddata import Command
++    
++    # Create a mock settings object with Path instances
++    class MockSettings:
++        FIXTURE_DIRS = [Path("/tmp/fixtures1"), Path("/tmp/fixtures2"), Path("/tmp/fixtures1")]
++    
++    # Create a command instance
++    cmd = Command()
++    
++    # Mock the settings
++    original_settings = settings._wrapped
++    settings._wrapped = MockSettings()
++    
++    try:
++        # This should raise ImproperlyConfigured due to duplicates
++        dirs = cmd.fixture_dirs
++        print("ERROR: Should have raised ImproperlyConfigured for duplicate Path instances")
++        return False
++    except ImproperlyConfigured as e:
++        if "contains duplicates" in str(e):
++            print("SUCCESS: Correctly detected duplicates with Path instances")
++            return True
++        else:
++            print(f"ERROR: Wrong exception message: {e}")
++            return False
++    except Exception as e:
++        print(f"ERROR: Unexpected exception: {e}")
++        return False
++    finally:
++        # Restore original settings
++        settings._wrapped = original_settings
++
++if __name__ == "__main__":
++    success = test_fixture_dirs_with_path_instances()
++    sys.exit(0 if success else 1)

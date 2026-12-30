@@ -1,0 +1,377 @@
+diff --git a/django/template/autoreload.py b/django/template/autoreload.py
+index 84c8554165..f3fd704031 100644
+--- a/django/template/autoreload.py
++++ b/django/template/autoreload.py
+@@ -17,7 +17,7 @@ def get_template_directories():
+         if not isinstance(backend, DjangoTemplates):
+             continue
+ 
+-        items.update(cwd / to_path(dir) for dir in backend.engine.dirs)
++        items.update(cwd / to_path(dir) for dir in backend.engine.dirs if dir)
+ 
+         for loader in backend.engine.template_loaders:
+             if not hasattr(loader, "get_dirs"):
+@@ -25,7 +25,7 @@ def get_template_directories():
+             items.update(
+                 cwd / to_path(directory)
+                 for directory in loader.get_dirs()
+-                if not is_django_path(directory)
++                if directory and not is_django_path(directory)
+             )
+     return items
+ 
+diff --git a/test_empty_string_fix.py b/test_empty_string_fix.py
+new file mode 100644
+index 0000000000..b7dff4bc6d
+--- /dev/null
++++ b/test_empty_string_fix.py
+@@ -0,0 +1,75 @@
++#!/usr/bin/env python
++"""
++Test script to demonstrate the fix for empty string handling in TEMPLATES DIRS.
++This reproduces the issue described in the PR where empty strings in TEMPLATES DIRS
++would cause autoreload to break.
++"""
++
++import os
++import sys
++import tempfile
++from pathlib import Path
++
++# Add Django to path
++sys.path.insert(0, '.')
++
++# Configure Django settings
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        TEMPLATES=[
++            {
++                # This simulates the problematic configuration:
++                # "DIRS": os.getenv("TEMPLATES_DIRS", "").split(",")
++                # When TEMPLATES_DIRS is not set, this becomes [""] (a list with an empty string)
++                "DIRS": [""],  # This is the problematic case
++                "BACKEND": "django.template.backends.django.DjangoTemplates",
++                "OPTIONS": {
++                    "loaders": [
++                        "django.template.loaders.filesystem.Loader",
++                    ],
++                },
++            }
++        ],
++        SECRET_KEY='test-secret-key-for-demo',
++    )
++
++django.setup()
++
++from django.template import autoreload
++
++def test_empty_string_filtering():
++    """Test that empty strings in TEMPLATES DIRS are properly filtered out."""
++    print("Testing empty string filtering in TEMPLATES DIRS...")
++    
++    # Get the template directories
++    directories = autoreload.get_template_directories()
++    print(f"Template directories found: {directories}")
++    
++    # Check that no empty strings made it through
++    # Before the fix, this would include the current working directory
++    # After the fix, it should be an empty set or only valid directories
++    cwd = Path.cwd()
++    
++    # The fix should prevent the current working directory from being included
++    # due to the empty string
++    if cwd in directories:
++        print("❌ FAIL: Current working directory incorrectly included due to empty string")
++        return False
++    else:
++        print("✅ PASS: Empty strings properly filtered out")
++        return True
++
++if __name__ == "__main__":
++    print("Django Template Autoreload Empty String Fix Test")
++    print("=" * 50)
++    success = test_empty_string_filtering()
++    print("=" * 50)
++    if success:
++        print("🎉 Fix is working correctly!")
++        sys.exit(0)
++    else:
++        print("💥 Fix is not working!")
++        sys.exit(1)
+diff --git a/test_mixed_dirs.py b/test_mixed_dirs.py
+new file mode 100644
+index 0000000000..f2c044b911
+--- /dev/null
++++ b/test_mixed_dirs.py
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python
++"""
++Test script to demonstrate the fix works with mixed valid and empty directories.
++"""
++
++import os
++import sys
++import tempfile
++from pathlib import Path
++
++# Add Django to path
++sys.path.insert(0, '.')
++
++# Configure Django settings
++import django
++from django.conf import settings
++
++# Create a temporary directory for testing
++temp_dir = tempfile.mkdtemp()
++
++if not settings.configured:
++    settings.configure(
++        TEMPLATES=[
++            {
++                # Mix of empty strings and valid directories
++                "DIRS": ["", temp_dir, ""],  
++                "BACKEND": "django.template.backends.django.DjangoTemplates",
++                "OPTIONS": {
++                    "loaders": [
++                        "django.template.loaders.filesystem.Loader",
++                    ],
++                },
++            }
++        ],
++        SECRET_KEY='test-secret-key-for-demo',
++    )
++
++django.setup()
++
++from django.template import autoreload
++
++def test_mixed_directories():
++    """Test that empty strings are filtered but valid directories are preserved."""
++    print("Testing mixed directory filtering...")
++    
++    # Get the template directories
++    directories = autoreload.get_template_directories()
++    print(f"Template directories found: {directories}")
++    
++    temp_path = Path(temp_dir)
++    
++    # Check that only the valid directory is included
++    if directories == {temp_path}:
++        print("✅ PASS: Empty strings filtered, valid directories preserved")
++        return True
++    else:
++        print(f"❌ FAIL: Expected {{{temp_path}}}, got {directories}")
++        return False
++
++if __name__ == "__main__":
++    print("Django Template Autoreload Mixed Directories Test")
++    print("=" * 50)
++    success = test_mixed_directories()
++    print("=" * 50)
++    if success:
++        print("🎉 Fix is working correctly with mixed directories!")
++        sys.exit(0)
++    else:
++        print("💥 Fix is not working with mixed directories!")
++        sys.exit(1)
+diff --git a/tests/template_tests/test_autoreloader.py b/tests/template_tests/test_autoreloader.py
+index cc2c3f58a5..30603ee830 100644
+--- a/tests/template_tests/test_autoreloader.py
++++ b/tests/template_tests/test_autoreloader.py
+@@ -103,6 +103,23 @@ class TemplateReloadTests(SimpleTestCase):
+             },
+         )
+ 
++    @override_settings(
++        TEMPLATES=[
++            {
++                "DIRS": ["", str(EXTRA_TEMPLATES_DIR)],
++                "BACKEND": "django.template.backends.django.DjangoTemplates",
++            }
++        ]
++    )
++    def test_template_dirs_filter_empty_strings(self):
++        """Test that empty strings in TEMPLATES DIRS are filtered out."""
++        directories = autoreload.get_template_directories()
++        # Should only contain the non-empty directory
++        self.assertSetEqual(
++            directories,
++            {EXTRA_TEMPLATES_DIR},
++        )
++
+ 
+ @require_jinja2
+ @override_settings(INSTALLED_APPS=["template_tests"])
+diff --git a/tests/template_tests/test_autoreloader.py.backup b/tests/template_tests/test_autoreloader.py.backup
+new file mode 100644
+index 0000000000..1a348e57e9
+--- /dev/null
++++ b/tests/template_tests/test_autoreloader.py.backup
+@@ -0,0 +1,164 @@
++from pathlib import Path
++from unittest import mock
++
++from django.template import autoreload
++from django.test import SimpleTestCase, override_settings
++from django.test.utils import require_jinja2
++
++ROOT = Path(__file__).parent.absolute()
++EXTRA_TEMPLATES_DIR = ROOT / "templates_extra"
++
++
++@override_settings(
++    INSTALLED_APPS=["template_tests"],
++    TEMPLATES=[
++        {
++            "BACKEND": "django.template.backends.dummy.TemplateStrings",
++            "APP_DIRS": True,
++        },
++        {
++            "BACKEND": "django.template.backends.django.DjangoTemplates",
++            "DIRS": [EXTRA_TEMPLATES_DIR],
++            "OPTIONS": {
++                "context_processors": [
++                    "django.template.context_processors.request",
++                ],
++                "loaders": [
++                    "django.template.loaders.filesystem.Loader",
++                    "django.template.loaders.app_directories.Loader",
++                ],
++            },
++        },
++    ],
++)
++class TemplateReloadTests(SimpleTestCase):
++    @mock.patch("django.template.autoreload.reset_loaders")
++    def test_template_changed(self, mock_reset):
++        template_path = Path(__file__).parent / "templates" / "index.html"
++        self.assertTrue(autoreload.template_changed(None, template_path))
++        mock_reset.assert_called_once()
++
++    @mock.patch("django.template.autoreload.reset_loaders")
++    def test_non_template_changed(self, mock_reset):
++        self.assertIsNone(autoreload.template_changed(None, Path(__file__)))
++        mock_reset.assert_not_called()
++
++    @override_settings(
++        TEMPLATES=[
++            {
++                "DIRS": [ROOT],
++                "BACKEND": "django.template.backends.django.DjangoTemplates",
++            }
++        ]
++    )
++    @mock.patch("django.template.autoreload.reset_loaders")
++    def test_non_template_changed_in_template_directory(self, mock_reset):
++        self.assertIsNone(autoreload.template_changed(None, Path(__file__)))
++        mock_reset.assert_not_called()
++
++    def test_watch_for_template_changes(self):
++        mock_reloader = mock.MagicMock()
++        autoreload.watch_for_template_changes(mock_reloader)
++        self.assertSequenceEqual(
++            sorted(mock_reloader.watch_dir.call_args_list),
++            [
++                mock.call(ROOT / "templates", "**/*"),
++                mock.call(ROOT / "templates_extra", "**/*"),
++            ],
++        )
++
++    def test_get_template_directories(self):
++        self.assertSetEqual(
++            autoreload.get_template_directories(),
++            {
++                ROOT / "templates_extra",
++                ROOT / "templates",
++            },
++        )
++
++    @mock.patch("django.template.loaders.base.Loader.reset")
++    def test_reset_all_loaders(self, mock_reset):
++        autoreload.reset_loaders()
++        self.assertEqual(mock_reset.call_count, 2)
++
++    @override_settings(
++        TEMPLATES=[
++            {
++                "DIRS": [
++                    str(ROOT) + "/absolute_str",
++                    "template_tests/relative_str",
++                    Path("template_tests/relative_path"),
++                ],
++                "BACKEND": "django.template.backends.django.DjangoTemplates",
++            }
++        ]
++    )
++    def test_template_dirs_normalized_to_paths(self):
++    @override_settings(
++        TEMPLATES=[
++            {
++                "DIRS": ["", str(EXTRA_TEMPLATES_DIR)],
++                "BACKEND": "django.template.backends.django.DjangoTemplates",
++            }
++        ]
++    )
++        self.assertSetEqual(
++            directories,
++            {EXTRA_TEMPLATES_DIR},
++    @override_settings(
++        TEMPLATES=[
++            {
++                "DIRS": ["", str(EXTRA_TEMPLATES_DIR)],
++                "BACKEND": "django.template.backends.django.DjangoTemplates",
++            }
++        ]
++    )
++    def test_template_dirs_filter_empty_strings(self):
++        """Test that empty strings in TEMPLATES DIRS are filtered out."""
++        directories = autoreload.get_template_directories()
++        # Should only contain the non-empty directory
++        self.assertSetEqual(
++            directories,
++            {EXTRA_TEMPLATES_DIR},
++        )
++
++        )
++        self.assertSetEqual(
++            autoreload.get_template_directories(),
++            {
++                ROOT / "absolute_str",
++                Path.cwd() / "template_tests/relative_str",
++                Path.cwd() / "template_tests/relative_path",
++            },
++        )
++
++    @override_settings(
++        TEMPLATES=[
++            {
++                "DIRS": ["", str(EXTRA_TEMPLATES_DIR)],
++                "BACKEND": "django.template.backends.django.DjangoTemplates",
++            }
++        ]
++    )
++    def test_watch_for_template_changes(self):
++        mock_reloader = mock.MagicMock()
++        autoreload.watch_for_template_changes(mock_reloader)
++        self.assertSequenceEqual(
++            sorted(mock_reloader.watch_dir.call_args_list),
++            [
++                mock.call(ROOT / "templates", "**/*"),
++            ],
++        )
++
++    def test_get_template_directories(self):
++        self.assertSetEqual(
++            autoreload.get_template_directories(),
++            {
++                ROOT / "templates",
++            },
++        )
++
++    @mock.patch("django.template.loaders.base.Loader.reset")
++    def test_reset_all_loaders(self, mock_reset):
++        autoreload.reset_loaders()
++        self.assertEqual(mock_reset.call_count, 0)

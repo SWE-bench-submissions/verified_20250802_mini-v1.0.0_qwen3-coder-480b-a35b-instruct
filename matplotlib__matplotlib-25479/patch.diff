@@ -1,0 +1,220 @@
+diff --git a/lib/matplotlib/pyplot.py b/lib/matplotlib/pyplot.py
+index 58ce4c03fa..305a9d524b 100644
+--- a/lib/matplotlib/pyplot.py
++++ b/lib/matplotlib/pyplot.py
+@@ -2278,9 +2278,22 @@ def set_cmap(cmap: Colormap | str) -> None:
+     matplotlib.cm.register_cmap
+     matplotlib.cm.get_cmap
+     """
+-    cmap = get_cmap(cmap)
+-
+-    rc('image', cmap=cmap.name)
++    # Store the name used to look up the colormap
++    if isinstance(cmap, str):
++        # Store the string name directly
++        cmap_name = cmap
++        cmap = get_cmap(cmap)
++    else:
++        # cmap is already a Colormap object, find its registered name
++        cmap_name = cmap.name
++        # Look for the registered name in the colormap registry
++        for name, registered_cmap in matplotlib.colormaps.items():
++            if registered_cmap is cmap or registered_cmap == cmap:
++                cmap_name = name
++                break
++        cmap = get_cmap(cmap)
++
++    rc('image', cmap=cmap_name)
+     im = gci()
+ 
+     if im is not None:
+diff --git a/test_builtin.py b/test_builtin.py
+new file mode 100644
+index 0000000000..32a9b98267
+--- /dev/null
++++ b/test_builtin.py
+@@ -0,0 +1,24 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++print("=== Test with built-in colormap ===")
++# Test with a built-in colormap
++data = np.random.rand(10, 10)
++
++try:
++    plt.set_cmap('viridis')
++    print("Successfully set cmap to 'viridis'")
++    
++    plt.imshow(data)
++    print("Successfully called imshow")
++    
++    plt.set_cmap('plasma')
++    print("Successfully changed cmap to 'plasma'")
++    
++    plt.imshow(data)
++    print("Successfully called imshow again")
++    
++except Exception as e:
++    print(f"Error: {e}")
++
++print("Test completed!")
+diff --git a/test_colormap_issue.py b/test_colormap_issue.py
+new file mode 100644
+index 0000000000..2bc2183a77
+--- /dev/null
++++ b/test_colormap_issue.py
+@@ -0,0 +1,36 @@
++from matplotlib import cm
++from matplotlib.colors import LinearSegmentedColormap
++import matplotlib.pyplot as plt
++import matplotlib
++
++# Create a colormap with one name
++my_cmap_data = [[1.5e-03, 4.7e-04, 1.4e-02],
++                [2.3e-03, 1.3e-03, 1.8e-02],
++                [3.3e-03, 2.3e-03, 2.4e-02]]
++my_cmap = LinearSegmentedColormap.from_list('some_cmap_name', my_cmap_data)
++
++print(f"Original cmap name: {my_cmap.name}")
++
++# Register it with a different name
++cm.register_cmap(name='my_cmap_name', cmap=my_cmap)
++
++print(f"Registered cmap name: my_cmap_name")
++print(f"Available colormaps: {list(matplotlib.colormaps)}")
++
++# Try to use the registered name
++try:
++    plt.set_cmap('my_cmap_name')
++    print("Successfully set cmap to 'my_cmap_name'")
++    
++    # This should fail according to the issue
++    plt.imshow([[1, 1], [2, 2]])
++    print("Successfully called imshow")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Verify we can manually get the cmap
++try:
++    cmap = cm.get_cmap('my_cmap_name')
++    print(f"Successfully retrieved cmap manually: {cmap}")
++except Exception as e:
++    print(f"Error retrieving cmap manually: {e}")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..3d12b320e8
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,54 @@
++from matplotlib import cm
++from matplotlib.colors import LinearSegmentedColormap
++import matplotlib.pyplot as plt
++import matplotlib
++
++print("=== Test 1: Register with different name ===")
++# Create a colormap with one name
++my_cmap_data = [[1.5e-03, 4.7e-04, 1.4e-02],
++                [2.3e-03, 1.3e-03, 1.8e-02],
++                [3.3e-03, 2.3e-03, 2.4e-02]]
++my_cmap = LinearSegmentedColormap.from_list('original_name', my_cmap_data)
++
++print(f"Original cmap name: {my_cmap.name}")
++
++# Register it with a different name
++cm.register_cmap(name='registered_name', cmap=my_cmap)
++
++# Try to use the registered name
++try:
++    plt.set_cmap('registered_name')
++    print("Successfully set cmap to 'registered_name'")
++    
++    # This should now work
++    plt.imshow([[1, 1], [2, 2]])
++    print("Successfully called imshow")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\n=== Test 2: Register with same name ===")
++# Create another colormap
++my_cmap2 = LinearSegmentedColormap.from_list('same_name', my_cmap_data)
++cm.register_cmap(name='same_name', cmap=my_cmap2)
++
++try:
++    plt.set_cmap('same_name')
++    print("Successfully set cmap to 'same_name'")
++    
++    plt.imshow([[1, 1], [2, 2]])
++    print("Successfully called imshow")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\n=== Test 3: Direct colormap object ===")
++# Try setting cmap directly with a colormap object
++try:
++    plt.set_cmap(my_cmap)
++    print("Successfully set cmap to colormap object")
++    
++    plt.imshow([[1, 1], [2, 2]])
++    print("Successfully called imshow")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\nAll tests completed!")
+diff --git a/test_edge_case.py b/test_edge_case.py
+new file mode 100644
+index 0000000000..02fe2c82b3
+--- /dev/null
++++ b/test_edge_case.py
+@@ -0,0 +1,21 @@
++import matplotlib.pyplot as plt
++from matplotlib.colors import LinearSegmentedColormap
++
++print("=== Test with unregistered colormap object ===")
++# Create a colormap but don't register it
++my_cmap_data = [[1.5e-03, 4.7e-04, 1.4e-02],
++                [2.3e-03, 1.3e-03, 1.8e-02],
++                [3.3e-03, 2.3e-03, 2.4e-02]]
++my_cmap = LinearSegmentedColormap.from_list('unregistered_name', my_cmap_data)
++
++# Try to use the unregistered colormap object directly
++try:
++    plt.set_cmap(my_cmap)
++    print("Successfully set cmap to unregistered colormap object")
++    
++    plt.imshow([[1, 1], [2, 2]])
++    print("Successfully called imshow")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("Test completed!")
+diff --git a/test_modern_api.py b/test_modern_api.py
+new file mode 100644
+index 0000000000..8773438cf7
+--- /dev/null
++++ b/test_modern_api.py
+@@ -0,0 +1,25 @@
++import matplotlib.pyplot as plt
++import matplotlib
++from matplotlib.colors import LinearSegmentedColormap
++
++print("=== Test with modern API ===")
++# Create a colormap
++my_cmap_data = [[1.5e-03, 4.7e-04, 1.4e-02],
++                [2.3e-03, 1.3e-03, 1.8e-02],
++                [3.3e-03, 2.3e-03, 2.4e-02]]
++my_cmap = LinearSegmentedColormap.from_list('original_name', my_cmap_data)
++
++# Register it with the modern API
++matplotlib.colormaps.register(my_cmap, name='registered_name')
++
++# Try to use the registered name
++try:
++    plt.set_cmap('registered_name')
++    print("Successfully set cmap to 'registered_name'")
++    
++    plt.imshow([[1, 1], [2, 2]])
++    print("Successfully called imshow")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("Test completed!")

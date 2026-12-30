@@ -1,0 +1,212 @@
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index 0fd69059ee..28374272f4 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -1501,7 +1501,7 @@ class DecimalField(Field):
+             return self.context.create_decimal_from_float(value)
+         try:
+             return decimal.Decimal(value)
+-        except decimal.InvalidOperation:
++        except (decimal.InvalidOperation, TypeError, ValueError):
+             raise exceptions.ValidationError(
+                 self.error_messages['invalid'],
+                 code='invalid',
+diff --git a/test_decimal_field_comprehensive.py b/test_decimal_field_comprehensive.py
+new file mode 100644
+index 0000000000..8c7d95e478
+--- /dev/null
++++ b/test_decimal_field_comprehensive.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++from django.db.models.fields import DecimalField
++from django.core.exceptions import ValidationError
++
++def test_decimal_field_to_python():
++    """Test DecimalField.to_python() with various inputs."""
++    field = DecimalField(max_digits=10, decimal_places=2)
++    
++    # Test valid inputs
++    assert field.to_python(None) is None
++    assert str(field.to_python(10)) == "10"
++    assert str(field.to_python("10.5")) == "10.5"
++    assert str(field.to_python(10.5)) == "10.5"
++    
++    # Test invalid inputs that should raise ValidationError
++    invalid_inputs = [
++        {'key': 'value'},  # dict
++        ['1', '2'],        # list
++        'invalid',         # string that can't be converted
++        '',                # empty string
++    ]
++    
++    for invalid_input in invalid_inputs:
++        try:
++            result = field.to_python(invalid_input)
++            print(f"ERROR: Expected ValidationError for input {invalid_input} but got result: {result}")
++            return False
++        except ValidationError:
++            # This is what we expect
++            pass
++        except Exception as e:
++            print(f"ERROR: Got unexpected exception for input {invalid_input}: {type(e).__name__}: {e}")
++            return False
++    
++    print("SUCCESS: All tests passed")
++    return True
++
++if __name__ == "__main__":
++    success = test_decimal_field_to_python()
++    sys.exit(0 if success else 1)
+diff --git a/test_decimal_field_fix.py b/test_decimal_field_fix.py
+new file mode 100644
+index 0000000000..173bbe4699
+--- /dev/null
++++ b/test_decimal_field_fix.py
+@@ -0,0 +1,49 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++from django.db.models.fields import DecimalField
++from django.core.exceptions import ValidationError
++
++def test_decimal_field_to_python_with_dict():
++    """Test that DecimalField.to_python() raises ValidationError for dict values instead of TypeError."""
++    field = DecimalField(max_digits=10, decimal_places=2)
++    
++    try:
++        result = field.to_python({'key': 'value'})
++        print("ERROR: Expected ValidationError but got result:", result)
++        return False
++    except ValidationError as e:
++        print("SUCCESS: Got expected ValidationError")
++        return True
++    except TypeError as e:
++        print("ERROR: Got TypeError instead of ValidationError:", str(e))
++        return False
++    except Exception as e:
++        print("ERROR: Got unexpected exception:", type(e).__name__, str(e))
++        return False
++
++if __name__ == "__main__":
++    success = test_decimal_field_to_python_with_dict()
++    sys.exit(0 if success else 1)
+diff --git a/test_exceptions.py b/test_exceptions.py
+new file mode 100644
+index 0000000000..c1e3632192
+--- /dev/null
++++ b/test_exceptions.py
+@@ -0,0 +1,16 @@
++#!/usr/bin/env python
++import decimal
++
++# Test what exceptions are raised by decimal.Decimal() with different inputs
++test_values = [
++    {'key': 'value'},  # dict
++    ['1', '2'],        # list
++    'invalid',         # string that can't be converted
++]
++
++for value in test_values:
++    try:
++        result = decimal.Decimal(value)
++        print(f"Value {value} resulted in: {result}")
++    except Exception as e:
++        print(f"Value {value} raised {type(e).__name__}: {e}")
+diff --git a/test_normal_functionality.py b/test_normal_functionality.py
+new file mode 100644
+index 0000000000..bbd872adda
+--- /dev/null
++++ b/test_normal_functionality.py
+@@ -0,0 +1,46 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++from django.db.models.fields import DecimalField
++from decimal import Decimal
++
++def test_normal_functionality():
++    """Test that normal DecimalField functionality still works."""
++    field = DecimalField(max_digits=10, decimal_places=2)
++    
++    # Test valid inputs
++    assert field.to_python(None) is None
++    assert field.to_python(10) == Decimal('10')
++    assert field.to_python("10.5") == Decimal('10.5')
++    assert field.to_python(10.5) == Decimal('10.5')
++    assert field.to_python("0") == Decimal('0')
++    assert field.to_python("-123.45") == Decimal('-123.45')
++    
++    print("SUCCESS: Normal functionality works correctly")
++    return True
++
++if __name__ == "__main__":
++    success = test_normal_functionality()
++    sys.exit(0 if success else 1)

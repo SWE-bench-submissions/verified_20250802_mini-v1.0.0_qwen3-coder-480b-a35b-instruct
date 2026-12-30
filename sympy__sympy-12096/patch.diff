@@ -1,0 +1,142 @@
+diff --git a/sympy/core/function.py b/sympy/core/function.py
+index 1b8005e1d2..fbaa8f1253 100644
+--- a/sympy/core/function.py
++++ b/sympy/core/function.py
+@@ -507,7 +507,7 @@ def _eval_evalf(self, prec):
+             func = getattr(mpmath, fname)
+         except (AttributeError, KeyError):
+             try:
+-                return Float(self._imp_(*self.args), prec)
++                return Float(self._imp_(*[arg.evalf(prec) for arg in self.args]), prec)
+             except (AttributeError, TypeError, ValueError):
+                 return
+ 
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..cc2619d6a5
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,29 @@
++from sympy.utilities.lambdify import implemented_function
++from sympy import *
++
++# Test the original issue
++f = implemented_function('f', lambda x: x ** 2)
++g = implemented_function('g', lambda x: 2 * x)
++
++print("Testing f(g(2)).evalf():")
++result = f(g(2)).evalf()
++print(result)
++print("Expected: 16.0000000000000")
++print("Match:", abs(result - 16) < 1e-10)
++print()
++
++# Test with three-level composition
++h = implemented_function('h', lambda x: x + 1)
++print("Testing f(g(h(1))).evalf():")
++result2 = f(g(h(1))).evalf()
++print(result2)
++print("Expected: 16.0000000000000 (h(1)=2, g(2)=4, f(4)=16)")
++print("Match:", abs(result2 - 16) < 1e-10)
++print()
++
++# Test with numerical precision
++print("Testing with higher precision:")
++result3 = f(g(2)).evalf(50)
++print(result3)
++print("Expected: 16.000000000000000000000000000000000000000000000000")
++print("Match:", abs(result3 - 16) < 1e-40)
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..21317e0254
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,27 @@
++from sympy.utilities.lambdify import implemented_function
++from sympy import *
++
++# Test with regular functions (should still work)
++f = implemented_function('f', lambda x: x ** 2)
++print("Testing f(3).evalf():")
++result1 = f(3).evalf()
++print(result1)
++print("Expected: 9.00000000000000")
++print("Match:", abs(result1 - 9) < 1e-10)
++print()
++
++# Test with symbolic arguments (should not evaluate)
++x = symbols('x')
++print("Testing f(x).evalf():")
++result2 = f(x).evalf()
++print(result2)
++print("Expected: f(x) (unevaluated)")
++print("Match:", str(result2) == "f(x)")
++print()
++
++# Test with mixed arguments
++print("Testing f(x + 1).evalf():")
++result3 = f(x + 1).evalf()
++print(result3)
++print("Expected: f(x + 1) (unevaluated)")
++print("Match:", str(result3) == "f(x + 1)")
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..4c9451906b
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,27 @@
++from sympy.utilities.lambdify import implemented_function
++from sympy import *
++
++f = implemented_function('f', lambda x: x ** 2)
++g = implemented_function('g', lambda x: 2 * x)
++
++print("Testing f(2).evalf():")
++result1 = f(2).evalf()
++print(result1)
++
++print("\nTesting g(2).evalf():")
++result2 = g(2).evalf()
++print(result2)
++
++print("\nTesting f(g(2)).evalf():")
++result3 = f(g(2)).evalf()
++print(result3)
++print("Type:", type(result3))
++
++# Let's also check what _imp_ returns
++print("\nChecking what f(g(2))._imp_() returns:")
++try:
++    imp_result = f(g(2))._imp_()
++    print(imp_result)
++    print("Type:", type(imp_result))
++except Exception as e:
++    print("Error:", e)
+diff --git a/test_pr_issue.py b/test_pr_issue.py
+new file mode 100644
+index 0000000000..f840e91bd8
+--- /dev/null
++++ b/test_pr_issue.py
+@@ -0,0 +1,22 @@
++from sympy.utilities.lambdify import implemented_function
++from sympy import *
++
++# Exact example from the PR/StackOverflow post
++f = implemented_function('f', lambda x: x ** 2)
++g = implemented_function('g', lambda x: 2 * x)
++
++result1 = f(2).evalf()
++result2 = g(2).evalf()
++result3 = f(g(2)).evalf()
++
++print("f(2).evalf() =", result1)
++print("g(2).evalf() =", result2)
++print("f(g(2)).evalf() =", result3)
++
++# Verify the results
++assert result1 == 4.00000000000000, f"Expected 4.00000000000000, got {result1}"
++assert result2 == 4.00000000000000, f"Expected 4.00000000000000, got {result2}"
++assert result3 == 16.0000000000000, f"Expected 16.0000000000000, got {result3}"
++assert isinstance(result3, Float), f"Expected Float, got {type(result3)}"
++
++print("All tests passed! The PR issue has been resolved.")

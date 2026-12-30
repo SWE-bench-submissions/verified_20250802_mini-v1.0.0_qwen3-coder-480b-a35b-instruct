@@ -1,0 +1,187 @@
+diff --git a/django/contrib/admin/options.py b/django/contrib/admin/options.py
+index 69a5fbf389..8505a02e6e 100644
+--- a/django/contrib/admin/options.py
++++ b/django/contrib/admin/options.py
+@@ -250,15 +250,16 @@ class BaseModelAdmin(metaclass=forms.MediaDefiningClass):
+         db = kwargs.get('using')
+ 
+         autocomplete_fields = self.get_autocomplete_fields(request)
+-        if db_field.name in autocomplete_fields:
+-            kwargs['widget'] = AutocompleteSelectMultiple(db_field.remote_field, self.admin_site, using=db)
+-        elif db_field.name in self.raw_id_fields:
+-            kwargs['widget'] = widgets.ManyToManyRawIdWidget(db_field.remote_field, self.admin_site, using=db)
+-        elif db_field.name in [*self.filter_vertical, *self.filter_horizontal]:
+-            kwargs['widget'] = widgets.FilteredSelectMultiple(
+-                db_field.verbose_name,
+-                db_field.name in self.filter_vertical
+-            )
++        if 'widget' not in kwargs:
++                if db_field.name in autocomplete_fields:
++                    kwargs['widget'] = AutocompleteSelectMultiple(db_field.remote_field, self.admin_site, using=db)
++                elif db_field.name in self.raw_id_fields:
++                    kwargs['widget'] = widgets.ManyToManyRawIdWidget(db_field.remote_field, self.admin_site, using=db)
++                elif db_field.name in [*self.filter_vertical, *self.filter_horizontal]:
++                    kwargs['widget'] = widgets.FilteredSelectMultiple(
++                        db_field.verbose_name,
++                        db_field.name in self.filter_vertical
++                    )
+ 
+         if 'queryset' not in kwargs:
+             queryset = self.get_field_queryset(db, db_field, request)
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..4b621a92df
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,42 @@
++#!/usr/bin/env python
++# Test the logic change in formfield_for_manytomany
++
++# Simulate the old behavior (without widget override protection)
++def old_formfield_for_manytomany(kwargs, field_name, raw_id_fields):
++    """Simulates the old behavior without widget override protection"""
++    if field_name in raw_id_fields:
++        kwargs['widget'] = "ManyToManyRawIdWidget"  # Always sets widget
++    return kwargs
++
++# Simulate the new behavior (with widget override protection)
++def new_formfield_for_manytomany(kwargs, field_name, raw_id_fields):
++    """Simulates the new behavior with widget override protection"""
++    if 'widget' not in kwargs:  # This is the fix
++        if field_name in raw_id_fields:
++            kwargs['widget'] = "ManyToManyRawIdWidget"
++    return kwargs
++
++# Test cases
++print("Testing old behavior (without fix):")
++test_kwargs1 = {}
++result1 = old_formfield_for_manytomany(test_kwargs1, 'related_field', ['related_field'])
++print(f"  Default widget: {result1.get('widget', 'None')}")
++
++test_kwargs2 = {'widget': 'CustomWidget'}
++result2 = old_formfield_for_manytomany(test_kwargs2, 'related_field', ['related_field'])
++print(f"  Overridden widget: {result2.get('widget', 'None')} (should be 'ManyToManyRawIdWidget' - WRONG)")
++
++print("\nTesting new behavior (with fix):")
++test_kwargs3 = {}
++result3 = new_formfield_for_manytomany(test_kwargs3, 'related_field', ['related_field'])
++print(f"  Default widget: {result3.get('widget', 'None')}")
++
++test_kwargs4 = {'widget': 'CustomWidget'}
++result4 = new_formfield_for_manytomany(test_kwargs4, 'related_field', ['related_field'])
++print(f"  Overridden widget: {result4.get('widget', 'None')} (should be 'CustomWidget' - CORRECT)")
++
++# Verify the fix works
++if result4.get('widget') == 'CustomWidget':
++    print("\nSUCCESS: Widget override protection works!")
++else:
++    print("\nFAILURE: Widget override protection failed!")
+diff --git a/test_settings.py b/test_settings.py
+new file mode 100644
+index 0000000000..b40c9e1336
+--- /dev/null
++++ b/test_settings.py
+@@ -0,0 +1,13 @@
++SECRET_KEY = 'test-secret-key'
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++    'django.contrib.admin',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++USE_TZ = True
+diff --git a/test_widget_override.py b/test_widget_override.py
+new file mode 100644
+index 0000000000..154fdb363b
+--- /dev/null
++++ b/test_widget_override.py
+@@ -0,0 +1,84 @@
++#!/usr/bin/env python
++import sys
++import os
++
++# Add the current directory to the path so we can import django
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++try:
++    import django
++    django.setup()
++    
++    from django.contrib.admin.options import ModelAdmin
++    from django.db import models
++    from django import forms
++    from django.contrib.admin.sites import AdminSite
++    
++    # Create a custom widget for testing
++    class CustomWidget(forms.Widget):
++        pass
++    
++    # Create a mock request
++    class MockRequest:
++        pass
++    
++    # Create a simple test by directly testing the function logic
++    def test_formfield_for_manytomany_widget_override():
++        # Mock the db_field
++        class MockDbField:
++            class RemoteField:
++                pass
++            
++            def __init__(self):
++                self.name = 'test_field'
++                self.remote_field = self.RemoteField()
++                self.remote_field.through = type('Through', (), {
++                    '_meta': type('Meta', (), {'auto_created': True})
++                })()
++            
++            def formfield(self, **kwargs):
++                class MockFormField:
++                    def __init__(self, widget=None):
++                        self.widget = widget or forms.SelectMultiple()
++                return MockFormField(kwargs.get('widget'))
++        
++        db_field = MockDbField()
++        request = MockRequest()
++        
++        # Create a minimal ModelAdmin subclass
++        class TestModelAdmin(ModelAdmin):
++            raw_id_fields = ('test_field',)
++            
++            def get_autocomplete_fields(self, request):
++                return []
++        
++        admin = TestModelAdmin(MockDbField, AdminSite())
++        
++        # Test 1: Default behavior (should use ManyToManyRawIdWidget because of raw_id_fields)
++        formfield1 = admin.formfield_for_manytomany(db_field, request)
++        print(f"Default widget type: {type(formfield1.widget).__name__}")
++        
++        # Test 2: Override widget parameter (this should now work with our fix)
++        formfield2 = admin.formfield_for_manytomany(db_field, request, widget=CustomWidget())
++        print(f"Overridden widget type: {type(formfield2.widget).__name__}")
++        
++        # Check if the override worked
++        if isinstance(formfield2.widget, CustomWidget):
++            print("SUCCESS: Widget override works!")
++            return True
++        else:
++            print("FAILURE: Widget override did not work!")
++            return False
++    
++    success = test_formfield_for_manytomany_widget_override()
++    if not success:
++        sys.exit(1)
++        
++except Exception as e:
++    print(f"Error during test: {e}")
++    import traceback
++    traceback.print_exc()
++    sys.exit(1)

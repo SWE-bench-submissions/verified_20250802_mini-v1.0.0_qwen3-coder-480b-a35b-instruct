@@ -1,0 +1,204 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 000000000..79768ea09
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,64 @@
++import sklearn.datasets
++import sklearn.model_selection
++import sklearn.ensemble
++import time
++
++print("=== Comprehensive Test of refit_time_ attribute ===")
++
++# Load data
++X, y = sklearn.datasets.load_iris(return_X_y=True)
++
++# Test 1: Basic functionality with refit=True
++print("\n1. Testing with refit=True (default):")
++rs1 = sklearn.model_selection.GridSearchCV(
++    estimator=sklearn.ensemble.RandomForestClassifier(random_state=42),
++    param_grid={'n_estimators': [2, 3, 4]},
++    cv=3
++)
++
++start = time.time()
++rs1.fit(X, y)
++total_time = time.time() - start
++
++print(f"   Total time: {total_time:.4f}s")
++print(f"   Best params: {rs1.best_params_}")
++print(f"   Refit time: {rs1.refit_time_:.4f}s")
++print(f"   Has refit_time_: {hasattr(rs1, 'refit_time_')}")
++
++# Test 2: With n_jobs > 1
++print("\n2. Testing with n_jobs=2:")
++rs2 = sklearn.model_selection.GridSearchCV(
++    estimator=sklearn.ensemble.RandomForestClassifier(random_state=42),
++    param_grid={'n_estimators': [2, 3, 4]},
++    cv=3,
++    n_jobs=2
++)
++
++start = time.time()
++rs2.fit(X, y)
++total_time = time.time() - start
++
++print(f"   Total time: {total_time:.4f}s")
++print(f"   Best params: {rs2.best_params_}")
++print(f"   Refit time: {rs2.refit_time_:.4f}s")
++print(f"   Has refit_time_: {hasattr(rs2, 'refit_time_')}")
++
++# Test 3: With refit=False
++print("\n3. Testing with refit=False:")
++rs3 = sklearn.model_selection.GridSearchCV(
++    estimator=sklearn.ensemble.RandomForestClassifier(random_state=42),
++    param_grid={'n_estimators': [2, 3, 4]},
++    cv=3,
++    refit=False
++)
++
++start = time.time()
++rs3.fit(X, y)
++total_time = time.time() - start
++
++print(f"   Total time: {total_time:.4f}s")
++print(f"   Has best_params_: {hasattr(rs3, 'best_params_')}")
++print(f"   Has best_estimator_: {hasattr(rs3, 'best_estimator_')}")
++print(f"   Has refit_time_: {hasattr(rs3, 'refit_time_')}")
++
++print("\n=== All tests completed successfully! ===")
+diff --git a/sklearn/model_selection/_search.py b/sklearn/model_selection/_search.py
+index 99d6096af..502c02b4a 100644
+--- a/sklearn/model_selection/_search.py
++++ b/sklearn/model_selection/_search.py
+@@ -22,6 +22,8 @@ import warnings
+ import numpy as np
+ from scipy.stats import rankdata
+ 
++import time
++
+ from ..base import BaseEstimator, is_classifier, clone
+ from ..base import MetaEstimatorMixin
+ from ._split import check_cv
+@@ -766,10 +768,12 @@ class BaseSearchCV(six.with_metaclass(ABCMeta, BaseEstimator,
+         if self.refit:
+             self.best_estimator_ = clone(base_estimator).set_params(
+                 **self.best_params_)
++            start_time = time.time()
+             if y is not None:
+                 self.best_estimator_.fit(X, y, **fit_params)
+             else:
+                 self.best_estimator_.fit(X, **fit_params)
++            self.refit_time_ = time.time() - start_time
+ 
+         # Store the only scorer not as a dict for single metric evaluation
+         self.scorer_ = scorers if self.multimetric_ else scorers['score']
+diff --git a/test_refit_false.py b/test_refit_false.py
+new file mode 100644
+index 000000000..74ee573d7
+--- /dev/null
++++ b/test_refit_false.py
+@@ -0,0 +1,23 @@
++import sklearn.datasets
++import sklearn.model_selection
++import sklearn.ensemble
++
++# Test script to verify refit_time_ attribute works when refit=False
++X, y = sklearn.datasets.load_iris(return_X_y=True)
++
++rs = sklearn.model_selection.GridSearchCV(
++    estimator=sklearn.ensemble.RandomForestClassifier(random_state=42),
++    param_grid={'n_estimators': [2, 3, 4, 5]},
++    refit=False
++)
++
++print("Fitting GridSearchCV with refit=False...")
++rs.fit(X, y)
++
++print(f"Has refit_time_ attribute: {hasattr(rs, 'refit_time_')}")
++
++# Check that we can still access best parameters (should not have them)
++try:
++    print(f"Best parameters: {rs.best_params_}")
++except Exception as e:
++    print(f"Expected error when accessing best_params_: {type(e).__name__}")
+diff --git a/test_refit_false_detailed.py b/test_refit_false_detailed.py
+new file mode 100644
+index 000000000..b21fa8cf3
+--- /dev/null
++++ b/test_refit_false_detailed.py
+@@ -0,0 +1,27 @@
++import sklearn.datasets
++import sklearn.model_selection
++import sklearn.ensemble
++
++# Test script to verify refit_time_ attribute works when refit=False
++X, y = sklearn.datasets.load_iris(return_X_y=True)
++
++rs = sklearn.model_selection.GridSearchCV(
++    estimator=sklearn.ensemble.RandomForestClassifier(random_state=42),
++    param_grid={'n_estimators': [2, 3, 4, 5]},
++    refit=False
++)
++
++print("Fitting GridSearchCV with refit=False...")
++rs.fit(X, y)
++
++print(f"Has refit_time_ attribute: {hasattr(rs, 'refit_time_')}")
++print(f"Has best_params_ attribute: {hasattr(rs, 'best_params_')}")
++print(f"Has best_estimator_ attribute: {hasattr(rs, 'best_estimator_')}")
++
++if hasattr(rs, 'best_params_'):
++    print(f"Best parameters: {rs.best_params_}")
++
++if hasattr(rs, 'best_estimator_'):
++    print("Best estimator exists")
++else:
++    print("Best estimator does not exist (as expected)")
+diff --git a/test_refit_time.py b/test_refit_time.py
+new file mode 100644
+index 000000000..d698fb1d1
+--- /dev/null
++++ b/test_refit_time.py
+@@ -0,0 +1,40 @@
++import sklearn.datasets
++import sklearn.model_selection
++import sklearn.ensemble
++import time
++
++# Test script to verify refit_time_ attribute works
++X, y = sklearn.datasets.load_iris(return_X_y=True)
++
++rs = sklearn.model_selection.GridSearchCV(
++    estimator=sklearn.ensemble.RandomForestClassifier(random_state=42),
++    param_grid={'n_estimators': [2, 3, 4, 5]},
++    refit=True
++)
++
++print("Fitting GridSearchCV...")
++start_total = time.time()
++rs.fit(X, y)
++total_time = time.time() - start_total
++print(f"Total fitting time: {total_time:.4f} seconds")
++
++print(f"Best parameters: {rs.best_params_}")
++print(f"Refit time: {rs.refit_time_:.4f} seconds")
++
++# Also test that the attribute exists and is accessible
++print(f"Has refit_time_ attribute: {hasattr(rs, 'refit_time_')}")
++
++# Test with n_jobs != 1
++print("\nTesting with n_jobs=2...")
++rs_parallel = sklearn.model_selection.GridSearchCV(
++    estimator=sklearn.ensemble.RandomForestClassifier(random_state=42),
++    param_grid={'n_estimators': [2, 3, 4, 5]},
++    refit=True,
++    n_jobs=2
++)
++
++start_total_parallel = time.time()
++rs_parallel.fit(X, y)
++total_time_parallel = time.time() - start_total_parallel
++print(f"Total fitting time (parallel): {total_time_parallel:.4f} seconds")
++print(f"Refit time (parallel): {rs_parallel.refit_time_:.4f} seconds")

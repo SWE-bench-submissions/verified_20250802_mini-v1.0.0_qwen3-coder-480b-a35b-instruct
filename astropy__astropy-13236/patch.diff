@@ -1,0 +1,182 @@
+diff --git a/astropy/table/table.py b/astropy/table/table.py
+index 5afe2127a3..207b0da42d 100644
+--- a/astropy/table/table.py
++++ b/astropy/table/table.py
+@@ -1243,9 +1243,9 @@ class Table:
+         # mixin class
+         if (not isinstance(data, Column) and not data_is_mixin
+                 and isinstance(data, np.ndarray) and len(data.dtype) > 1):
++            warnings.warn("Automatically converting a structured numpy array to NdarrayMixin is deprecated. In the future (astropy 5.2), structured arrays will be added as Column instances. To avoid this warning, explicitly wrap the data in a Column instance.", FutureWarning, stacklevel=3)
+             data = data.view(NdarrayMixin)
+             data_is_mixin = True
+-
+         # Get the final column name using precedence.  Some objects may not
+         # have an info attribute. Also avoid creating info as a side effect.
+         if not name:
+diff --git a/debug_detailed.py b/debug_detailed.py
+new file mode 100644
+index 0000000000..6eafc2f9f1
+--- /dev/null
++++ b/debug_detailed.py
+@@ -0,0 +1,22 @@
++import numpy as np
++from astropy.table import Table
++
++# Create a regular array
++regular_data = np.array([1, 2, 3, 4])
++
++# Test with regular array - let's trace what happens
++print("Creating table...")
++t1 = Table()
++
++print("Adding column...")
++# Let's manually call _convert_data_to_col to see what happens
++import warnings
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    result = t1._convert_data_to_col(regular_data, name='col', copy=True, default_name='col')
++    if w:
++        print(f"Warning issued during _convert_data_to_col: {w[0].message}")
++    else:
++        print("No warning issued during _convert_data_to_col")
++        
++print("Done.")
+diff --git a/debug_test.py b/debug_test.py
+new file mode 100644
+index 0000000000..8f13d17a7a
+--- /dev/null
++++ b/debug_test.py
+@@ -0,0 +1,29 @@
++import numpy as np
++from astropy.table import Table
++
++# Create a regular array and check its properties
++regular_data = np.array([1, 2, 3, 4])
++print(f"Regular data dtype: {regular_data.dtype}")
++print(f"Length of dtype: {len(regular_data.dtype)}")
++print(f"Is structured: {len(regular_data.dtype) > 1}")
++
++# Create a structured array and check its properties
++structured_data = np.array([(1, 2.0), (3, 4.0)], dtype=[('a', 'i4'), ('b', 'f8')])
++print(f"Structured data dtype: {structured_data.dtype}")
++print(f"Length of dtype: {len(structured_data.dtype)}")
++print(f"Is structured: {len(structured_data.dtype) > 1}")
++
++# Test with regular array
++print("\nTesting with regular array:")
++t1 = Table()
++t1['col'] = regular_data
++
++# Test with structured array
++print("\nTesting with structured array:")
++import warnings
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    t2 = Table()
++    t2['col'] = structured_data
++    if w:
++        print(f"Warning issued: {w[0].message}")
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..239b39a814
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,44 @@
++import numpy as np
++import warnings
++from astropy.table import Table
++
++print("=== Testing with regular array ===")
++# Create a regular array
++regular_data = np.array([1, 2, 3, 4])
++print(f"Regular data dtype: {regular_data.dtype}")
++print(f"Length of dtype: {len(regular_data.dtype)}")
++print(f"Is structured: {len(regular_data.dtype) > 1}")
++
++# Create a table and add the regular array - this should NOT trigger the warning
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    t1 = Table()
++    t1['regular_col'] = regular_data
++    
++    # Check if our specific warning was issued
++    structured_warnings = [warning for warning in w if "structured numpy array" in str(warning.message)]
++    if structured_warnings:
++        print(f"ERROR: Warning was incorrectly issued for regular array: {structured_warnings[0].message}")
++    else:
++        print("SUCCESS: No warning issued for regular array")
++
++print("\n=== Testing with structured array ===")
++# Create a structured array
++structured_data = np.array([(1, 2.0), (3, 4.0)], dtype=[('a', 'i4'), ('b', 'f8')])
++print(f"Structured data dtype: {structured_data.dtype}")
++print(f"Length of dtype: {len(structured_data.dtype)}")
++print(f"Is structured: {len(structured_data.dtype) > 1}")
++
++# Create a table and add the structured array - this SHOULD trigger the warning
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    t2 = Table()
++    t2['structured_col'] = structured_data
++    
++    # Check if our specific warning was issued
++    structured_warnings = [warning for warning in w if "structured numpy array" in str(warning.message)]
++    if structured_warnings:
++        print("SUCCESS: Warning was properly issued for structured array")
++        print(f"Warning message: {structured_warnings[0].message}")
++    else:
++        print("ERROR: Warning was not issued for structured array")
+diff --git a/pyproject.toml b/pyproject.toml
+index 4e84dd196b..3c3d00c32d 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,5 +1,5 @@
+ [build-system]
+-requires = ["setuptools",
++requires = ["setuptools==68.0.0",
+             "setuptools_scm>=6.2",
+             "wheel",
+             "cython==0.29.22",
+diff --git a/test_regular_column.py b/test_regular_column.py
+new file mode 100644
+index 0000000000..b27a6c5e9b
+--- /dev/null
++++ b/test_regular_column.py
+@@ -0,0 +1,12 @@
++import numpy as np
++from astropy.table import Table
++
++# Create a regular array
++regular_data = np.array([1, 2, 3, 4])
++
++# Create a table and add the regular array - this should work without warnings
++t = Table()
++t['regular_col'] = regular_data
++
++print("SUCCESS: Regular column added without issues")
++print(t)
+diff --git a/test_structured_array_warning.py b/test_structured_array_warning.py
+new file mode 100644
+index 0000000000..4b7b2610f2
+--- /dev/null
++++ b/test_structured_array_warning.py
+@@ -0,0 +1,19 @@
++import numpy as np
++import warnings
++from astropy.table import Table
++
++# Create a structured array
++structured_data = np.array([(1, 2.0), (3, 4.0)], dtype=[('a', 'i4'), ('b', 'f8')])
++
++# Create a table and add the structured array - this should trigger the warning
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    t = Table()
++    t['structured_col'] = structured_data
++    
++    # Check if the warning was issued
++    if len(w) > 0 and issubclass(w[0].category, FutureWarning):
++        print("SUCCESS: FutureWarning was properly issued")
++        print(f"Warning message: {w[0].message}")
++    else:
++        print("ERROR: FutureWarning was not issued")

@@ -1,0 +1,194 @@
+diff --git a/django/core/management/commands/runserver.py b/django/core/management/commands/runserver.py
+index 3c39f57e4d..67a36ef2b7 100644
+--- a/django/core/management/commands/runserver.py
++++ b/django/core/management/commands/runserver.py
+@@ -147,7 +147,7 @@ class Command(BaseCommand):
+                 "version": self.get_version(),
+                 "settings": settings.SETTINGS_MODULE,
+                 "protocol": self.protocol,
+-                "addr": "[%s]" % self.addr if self._raw_ipv6 else self.addr,
++                "addr": "[%s]" % self.addr if self._raw_ipv6 else ("0.0.0.0" if self.addr == "0" else self.addr),
+                 "port": self.port,
+                 "quit_command": quit_command,
+             }
+diff --git a/test_address_format.py b/test_address_format.py
+new file mode 100644
+index 0000000000..dbca67d63f
+--- /dev/null
++++ b/test_address_format.py
+@@ -0,0 +1,32 @@
++#!/usr/bin/env python
++# Test the address formatting logic directly
++
++def format_addr_for_display(addr, _raw_ipv6=False):
++    """Simulate the address formatting logic from runserver.py"""
++    if _raw_ipv6:
++        return "[%s]" % addr
++    else:
++        return "0.0.0.0" if addr == "0" else addr
++
++# Test cases
++test_cases = [
++    ("0", False, "0.0.0.0"),
++    ("127.0.0.1", False, "127.0.0.1"),
++    ("0.0.0.0", False, "0.0.0.0"),
++    ("localhost", False, "localhost"),
++    ("0", True, "[0]"),  # IPv6 case should not be affected
++]
++
++print("Testing address formatting logic:")
++all_passed = True
++for addr, is_ipv6, expected in test_cases:
++    result = format_addr_for_display(addr, is_ipv6)
++    passed = result == expected
++    all_passed = all_passed and passed
++    status = "PASS" if passed else "FAIL"
++    print(f"  {status}: format_addr_for_display('{addr}', {is_ipv6}) = '{result}' (expected '{expected}')")
++
++if all_passed:
++    print("\nAll tests passed!")
++else:
++    print("\nSome tests failed!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..ee0471d716
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,36 @@
++#!/usr/bin/env python
++# Test edge cases for the runserver address formatting fix
++
++def format_address_display(addr, _raw_ipv6=False):
++    """Replicate the address formatting from runserver.py's inner_run method"""
++    return "[%s]" % addr if _raw_ipv6 else ("0.0.0.0" if addr == "0" else addr)
++
++# Test various edge cases
++test_cases = [
++    # (input_addr, is_ipv6, expected_output, description)
++    ("0", False, "0.0.0.0", "Main issue case: '0' should become '0.0.0.0'"),
++    ("0.0.0.0", False, "0.0.0.0", "Explicit 0.0.0.0 should remain unchanged"),
++    ("127.0.0.1", False, "127.0.0.1", "Normal IPv4 should remain unchanged"),
++    ("localhost", False, "localhost", "Hostname should remain unchanged"),
++    ("192.168.1.1", False, "192.168.1.1", "Other IPv4 should remain unchanged"),
++    ("0", True, "[0]", "IPv6 case should be bracketed but not converted"),
++    ("::1", True, "[::1]", "Normal IPv6 should be bracketed"),
++]
++
++print("Testing edge cases for runserver address formatting:")
++all_passed = True
++
++for input_addr, is_ipv6, expected, description in test_cases:
++    result = format_address_display(input_addr, is_ipv6)
++    passed = result == expected
++    all_passed = all_passed and passed
++    status = "PASS" if passed else "FAIL"
++    print(f"  {status}: {description}")
++    if not passed:
++        print(f"    Expected: {expected}, Got: {result}")
++
++if all_passed:
++    print("\nAll edge case tests passed!")
++else:
++    print("\nSome edge case tests failed!")
++    exit(1)
+diff --git a/test_runserver_fix.py b/test_runserver_fix.py
+new file mode 100644
+index 0000000000..524a6b6637
+--- /dev/null
++++ b/test_runserver_fix.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python
++import sys
++import os
++import re
++from io import StringIO
++from django.core.management.commands.runserver import Command
++
++# Mock the necessary Django components for testing
++class MockStdout:
++    def __init__(self):
++        self.buffer = StringIO()
++    
++    def write(self, text):
++        self.buffer.write(text)
++    
++    def getvalue(self):
++        return self.buffer.getvalue()
++
++# Test the fix
++def test_runserver_address_display():
++    # Create a mock command instance
++    cmd = Command()
++    cmd.stdout = MockStdout()
++    
++    # Simulate parsing "0:8000"
++    options = {
++        'addrport': '0:8000',
++        'use_ipv6': False,
++        'use_threading': True,
++        'use_reloader': False,
++        'skip_checks': True,
++        'no_color': False,
++    }
++    
++    # Call handle to parse the address
++    cmd.handle(**options)
++    
++    # Get the output
++    output = cmd.stdout.getvalue()
++    
++    # Check if the output contains the correct address format
++    if 'http://0.0.0.0:8000/' in output:
++        print("SUCCESS: Address correctly displayed as 0.0.0.0")
++        return True
++    elif 'http://0:8000/' in output:
++        print("FAILURE: Address still displayed as 0 instead of 0.0.0.0")
++        return False
++    else:
++        print(f"UNEXPECTED: Could not find expected address in output: {output}")
++        return False
++
++if __name__ == "__main__":
++    # Set up minimal Django environment
++    import django
++    from django.conf import settings
++    
++    if not settings.configured:
++        settings.configure(
++            DEBUG=True,
++            ALLOWED_HOSTS=['*'],
++            SECRET_KEY='test-secret-key-for-testing'
++        )
++    
++    django.setup()
++    
++    success = test_runserver_address_display()
++    sys.exit(0 if success else 1)
+diff --git a/verify_fix.py b/verify_fix.py
+new file mode 100644
+index 0000000000..a0a48e283b
+--- /dev/null
++++ b/verify_fix.py
+@@ -0,0 +1,22 @@
++#!/usr/bin/env python
++# Verify the runserver address formatting fix
++
++# Simulate the inner_run method's address formatting logic
++def format_address_display(addr, _raw_ipv6=False):
++    """Replicate the address formatting from runserver.py's inner_run method"""
++    return "[%s]" % addr if _raw_ipv6 else ("0.0.0.0" if addr == "0" else addr)
++
++# Test the specific case mentioned in the issue
++addr = "0"  # This is what self.addr would be when parsing "0:8000"
++formatted_addr = format_address_display(addr)
++
++print("Input addr:", repr(addr))
++print("Formatted for display:", repr(formatted_addr))
++
++# Check if the fix works
++if formatted_addr == "0.0.0.0":
++    print("SUCCESS: Fix works correctly!")
++    print("The runserver output will show http://0.0.0.0:8000/ instead of http://0:8000/")
++else:
++    print("FAILURE: Fix does not work")
++    sys.exit(1)

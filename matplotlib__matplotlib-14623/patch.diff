@@ -1,0 +1,713 @@
+diff --git a/apply_patch.py b/apply_patch.py
+new file mode 100644
+index 0000000000..5726c0819f
+--- /dev/null
++++ b/apply_patch.py
+@@ -0,0 +1,71 @@
++# Read the file
++with open('lib/matplotlib/ticker.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the LogLocator.nonsingular method
++start_line = -1
++for i in range(len(lines)):
++    if 'def nonsingular(self, vmin, vmax):' in lines[i]:
++        # Check if this is in LogLocator by looking at previous lines
++        for j in range(i-1, max(0, i-20), -1):
++            if 'class LogLocator' in lines[j]:
++                start_line = i
++                break
++        if start_line != -1:
++            break
++
++if start_line == -1:
++    print("Could not find LogLocator.nonsingular method")
++    exit(1)
++
++# Find the end of the method (next method or class)
++end_line = start_line
++for i in range(start_line+1, len(lines)):
++    line = lines[i].strip()
++    if line.startswith('def ') or line.startswith('class ') or (line == '' and i > start_line + 5):
++        # If we find an empty line after the method started, and it's followed by non-indented code, it's the end
++        if line == '' and i + 1 < len(lines) and not lines[i+1].startswith(' ') and lines[i+1].strip() != '':
++            end_line = i - 1
++            break
++        elif line.startswith('def ') or line.startswith('class '):
++            end_line = i - 1
++            break
++
++print(f"Method goes from line {start_line+1} to {end_line+1}")
++
++# Define the new method
++new_method = [
++    "    def nonsingular(self, vmin, vmax):\n",
++    "        if not np.isfinite(vmin) or not np.isfinite(vmax):\n",
++    "            return 1, 10  # initial range, no data plotted yet\n",
++    "\n",
++    "        # Check if user wants inverted axis (vmin > vmax) and preserve this intention\n",
++    "        user_wants_inverted = vmin > vmax\n",
++    "        if vmax <= 0:\n",
++    "            cbook._warn_external(\n",
++    "                \"Data has no positive values, and therefore cannot be \"\n",
++    "                \"log-scaled.\")\n",
++    "            return 1, 10\n",
++    "\n",
++    "        minpos = self.axis.get_minpos()\n",
++    "        if not np.isfinite(minpos):\n",
++    "            minpos = 1e-300  # This should never take effect.\n",
++    "        if vmin <= 0:\n",
++    "            vmin = minpos\n",
++    "        if vmax <= 0:\n",
++    "            vmax = minpos\n",
++    "        if vmin == vmax:\n",
++    "            vmin = _decade_less(vmin, self._base)\n",
++    "            vmax = _decade_greater(vmax, self._base)\n",
++    "        # Preserve user's intended order\n",
++    "        return (vmax, vmin) if user_wants_inverted else (vmin, vmax)\n"
++]
++
++# Replace the method
++lines[start_line:end_line+1] = new_method
++
++# Write the file back
++with open('lib/matplotlib/ticker.py', 'w') as f:
++    f.writelines(lines)
++
++print("Method replaced successfully!")
+diff --git a/axis_linear.png b/axis_linear.png
+new file mode 100644
+index 0000000000..76f2deee55
+Binary files /dev/null and b/axis_linear.png differ
+diff --git a/axis_log.png b/axis_log.png
+new file mode 100644
+index 0000000000..715b95f849
+Binary files /dev/null and b/axis_log.png differ
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..54f1b4182e
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,37 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++print("=== Comprehensive Test of Log Scale Axis Inversion Fix ===")
++
++# Create test data
++y = np.linspace(1000e2, 1, 100)
++x = np.exp(-np.linspace(0, 1, y.size))
++
++# Test 1: Normal order (should not be inverted)
++fig, ax = plt.subplots()
++ax.plot(x, y)
++ax.set_yscale('log')
++ax.set_ylim(y.min(), y.max())  # Normal order
++is_inverted = ax.yaxis.get_inverted()
++print(f"Test 1 - Normal order: inverted = {is_inverted} (should be False)")
++plt.close()
++
++# Test 2: Inverted order (should be inverted)
++fig, ax = plt.subplots()
++ax.plot(x, y)
++ax.set_yscale('log')
++ax.set_ylim(y.max(), y.min())  # Inverted order
++is_inverted = ax.yaxis.get_inverted()
++print(f"Test 2 - Inverted order: inverted = {is_inverted} (should be True)")
++plt.close()
++
++# Test 3: Linear scale for comparison
++fig, ax = plt.subplots()
++ax.plot(x, y)
++ax.set_yscale('linear')
++ax.set_ylim(y.max(), y.min())  # Inverted order
++is_inverted = ax.yaxis.get_inverted()
++print(f"Test 3 - Linear scale inverted: inverted = {is_inverted} (should be True)")
++plt.close()
++
++print("All tests completed successfully!")
+diff --git a/debug_axis_linear.png b/debug_axis_linear.png
+new file mode 100644
+index 0000000000..76f2deee55
+Binary files /dev/null and b/debug_axis_linear.png differ
+diff --git a/debug_axis_log.png b/debug_axis_log.png
+new file mode 100644
+index 0000000000..715b95f849
+Binary files /dev/null and b/debug_axis_log.png differ
+diff --git a/debug_issue.py b/debug_issue.py
+new file mode 100644
+index 0000000000..3c64c9c886
+--- /dev/null
++++ b/debug_issue.py
+@@ -0,0 +1,28 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++y = np.linspace(1000e2, 1, 100)
++x = np.exp(-np.linspace(0, 1, y.size))
++
++for yscale in ('linear', 'log'):
++    print(f"\n=== Testing {yscale} scale ===")
++    fig, ax = plt.subplots()
++    ax.plot(x, y)
++    ax.set_yscale(yscale)
++    
++    print(f"Before setting limits: ylim = {ax.get_ylim()}")
++    print(f"Before setting limits: yaxis inverted = {ax.yaxis.get_inverted()}")
++    
++    # Set limits in reverse order to invert the axis
++    ax.set_ylim(y.max(), y.min())
++    
++    print(f"After setting limits: ylim = {ax.get_ylim()}")
++    print(f"After setting limits: yaxis inverted = {ax.yaxis.get_inverted()}")
++    
++    # Check the view interval directly
++    view_interval = ax.yaxis.get_view_interval()
++    print(f"View interval: {view_interval}")
++    print(f"Is inverted (high < low): {view_interval[1] < view_interval[0]}")
++    
++    plt.savefig(f'debug_axis_{yscale}.png')
++    plt.close()
+diff --git a/debug_locator.py b/debug_locator.py
+new file mode 100644
+index 0000000000..f1d8fd61e8
+--- /dev/null
++++ b/debug_locator.py
+@@ -0,0 +1,36 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++y = np.linspace(1000e2, 1, 100)
++x = np.exp(-np.linspace(0, 1, y.size))
++
++print("=== Debugging locator behavior ===")
++fig, ax = plt.subplots()
++ax.plot(x, y)
++ax.set_yscale('log')
++
++print(f"Initial ylim: {ax.get_ylim()}")
++print(f"Initial yaxis inverted: {ax.yaxis.get_inverted()}")
++
++# Set limits in reverse order to invert the axis
++bottom, top = y.max(), y.min()
++print(f"\nSetting limits to: bottom={bottom}, top={top}")
++
++# Check what nonsingular does
++bottom_ns, top_ns = ax.yaxis.get_major_locator().nonsingular(bottom, top)
++print(f"After nonsingular: bottom={bottom_ns}, top={top_ns}")
++
++# Check what limit_range_for_scale does
++bottom_lr, top_lr = ax.yaxis.limit_range_for_scale(bottom_ns, top_ns)
++print(f"After limit_range_for_scale: bottom={bottom_lr}, top={top_lr}")
++
++# Set the final limits
++ax.set_ylim(bottom_lr, top_lr)
++print(f"Final ylim: {ax.get_ylim()}")
++print(f"Final yaxis inverted: {ax.yaxis.get_inverted()}")
++
++view_interval = ax.yaxis.get_view_interval()
++print(f"View interval: {view_interval}")
++print(f"Is inverted (high < low): {view_interval[1] < view_interval[0]}")
++
++plt.close()
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..829fbf9e10
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,29 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++# Create test data
++y = np.linspace(1000e2, 1, 100)
++x = np.exp(-np.linspace(0, 1, y.size))
++
++# Test both scales
++for yscale in ('linear', 'log'):
++    fig, ax = plt.subplots(figsize=(8, 6))
++    ax.plot(x, y, 'o-', markersize=3)
++    ax.set_yscale(yscale)
++    
++    # Set limits in reverse order to invert the axis
++    ax.set_ylim(y.max(), y.min())
++    
++    # Check if axis is inverted
++    is_inverted = ax.yaxis.get_inverted()
++    print(f"{yscale} scale inverted: {is_inverted}")
++    
++    # Add title
++    ax.set_title(f'{yscale.capitalize()} scale - {"INVERTED" if is_inverted else "NOT INVERTED"}')
++    ax.grid(True, alpha=0.3)
++    
++    # Save the plot
++    plt.savefig(f'final_test_{yscale}.png', dpi=100, bbox_inches='tight')
++    plt.close()
++
++print("Test completed successfully!")
+diff --git a/final_test_linear.png b/final_test_linear.png
+new file mode 100644
+index 0000000000..2da688f10f
+Binary files /dev/null and b/final_test_linear.png differ
+diff --git a/final_test_log.png b/final_test_log.png
+new file mode 100644
+index 0000000000..8a79b93dd5
+Binary files /dev/null and b/final_test_log.png differ
+diff --git a/find_method.py b/find_method.py
+new file mode 100644
+index 0000000000..5c9e537a1b
+--- /dev/null
++++ b/find_method.py
+@@ -0,0 +1,34 @@
++# Let me find the exact start and end of the method
++start_line = -1
++end_line = -1
++
++with open('lib/matplotlib/ticker.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the start of the method
++for i in range(len(lines)):
++    if 'def nonsingular(self, vmin, vmax):' in lines[i]:
++        # Check if this is in LogLocator by looking at previous lines
++        for j in range(i-1, max(0, i-20), -1):
++            if 'class LogLocator' in lines[j]:
++                start_line = i
++                break
++        if start_line != -1:
++            break
++
++if start_line == -1:
++    print("Could not find LogLocator.nonsingular method")
++    exit(1)
++
++# Find the end of the method (next method or class)
++end_line = start_line
++for i in range(start_line+1, len(lines)):
++    line = lines[i].strip()
++    if line.startswith('def ') or line.startswith('class '):
++        end_line = i - 1
++        break
++
++print(f"Method goes from line {start_line+1} to {end_line+1}")
++print("Method content:")
++for i in range(start_line, end_line+1):
++    print(f"{i+1:4d}: {lines[i].rstrip()}")
+diff --git a/fix_log_locator.py b/fix_log_locator.py
+new file mode 100644
+index 0000000000..d96dcd4661
+--- /dev/null
++++ b/fix_log_locator.py
+@@ -0,0 +1,41 @@
++# Read the file
++with open('lib/matplotlib/ticker.py', 'r') as f:
++    lines = f.readlines()
++
++# Define the new method
++new_method = [
++    "    def nonsingular(self, vmin, vmax):\n",
++    "        if not np.isfinite(vmin) or not np.isfinite(vmax):\n",
++    "            return 1, 10  # initial range, no data plotted yet\n",
++    "\n",
++    "        # Check if user wants inverted axis (vmin > vmax) and preserve this intention\n",
++    "        user_wants_inverted = vmin > vmax\n",
++    "        if vmax <= 0:\n",
++    "            cbook._warn_external(\n",
++    "                \"Data has no positive values, and therefore cannot be \"\n",
++    "                \"log-scaled.\")\n",
++    "            return 1, 10\n",
++    "\n",
++    "        minpos = self.axis.get_minpos()\n",
++    "        if not np.isfinite(minpos):\n",
++    "            minpos = 1e-300  # This should never take effect.\n",
++    "        if vmin <= 0:\n",
++    "            vmin = minpos\n",
++    "        if vmax <= 0:\n",
++    "            vmax = minpos\n",
++    "        if vmin == vmax:\n",
++    "            vmin = _decade_less(vmin, self._base)\n",
++    "            vmax = _decade_greater(vmax, self._base)\n",
++    "        # Preserve user's intended order\n",
++    "        return (vmax, vmin) if user_wants_inverted else (vmin, vmax)\n"
++]
++
++# Replace the method (lines 2376-2395 in 0-indexed, which is 20 lines)
++# Replace exactly 20 lines with the new method (19 lines)
++lines[2376:2396] = new_method
++
++# Write the file back
++with open('lib/matplotlib/ticker.py', 'w') as f:
++    f.writelines(lines)
++
++print("Method replaced successfully!")
+diff --git a/fix_logic.py b/fix_logic.py
+new file mode 100644
+index 0000000000..d1fd5dc98b
+--- /dev/null
++++ b/fix_logic.py
+@@ -0,0 +1,64 @@
++# Read the file
++with open('lib/matplotlib/ticker.py', 'r') as f:
++    content = f.read()
++
++# Find the current method
++current_method = '''    def nonsingular(self, vmin, vmax):
++        if not np.isfinite(vmin) or not np.isfinite(vmax):
++            return 1, 10  # initial range, no data plotted yet
++
++        # Check if user wants inverted axis (vmin > vmax) and preserve this intention
++        user_wants_inverted = vmin > vmax
++        if vmax <= 0:
++            cbook._warn_external(
++                "Data has no positive values, and therefore cannot be "
++                "log-scaled.")
++            return 1, 10
++
++        minpos = self.axis.get_minpos()
++        if not np.isfinite(minpos):
++            minpos = 1e-300  # This should never take effect.
++        if vmin <= 0:
++            vmin = minpos
++        if vmax <= 0:
++            vmax = minpos
++        if vmin == vmax:
++            vmin = _decade_less(vmin, self._base)
++            vmax = _decade_greater(vmax, self._base)
++        # Preserve user's intended order
++        return (vmax, vmin) if user_wants_inverted else (vmin, vmax)'''
++
++# Define the fixed method
++fixed_method = '''    def nonsingular(self, vmin, vmax):
++        if not np.isfinite(vmin) or not np.isfinite(vmax):
++            return 1, 10  # initial range, no data plotted yet
++
++        # Check if user wants inverted axis (vmin > vmax) and preserve this intention
++        user_wants_inverted = vmin > vmax
++        if vmax <= 0:
++            cbook._warn_external(
++                "Data has no positive values, and therefore cannot be "
++                "log-scaled.")
++            return 1, 10
++
++        minpos = self.axis.get_minpos()
++        if not np.isfinite(minpos):
++            minpos = 1e-300  # This should never take effect.
++        if vmin <= 0:
++            vmin = minpos
++        if vmax <= 0:
++            vmax = minpos
++        if vmin == vmax:
++            vmin = _decade_less(vmin, self._base)
++            vmax = _decade_greater(vmax, self._base)
++        # Preserve user's intended order - return values in the same order they were passed
++        return (vmin, vmax)'''
++
++# Replace the method
++content = content.replace(current_method, fixed_method)
++
++# Write the file back
++with open('lib/matplotlib/ticker.py', 'w') as f:
++    f.write(content)
++
++print("Method logic fixed successfully!")
+diff --git a/lib/matplotlib/ticker.py b/lib/matplotlib/ticker.py
+index 209a3f92ce..ebc858878d 100644
+--- a/lib/matplotlib/ticker.py
++++ b/lib/matplotlib/ticker.py
+@@ -2379,8 +2379,8 @@ class LogLocator(Locator):
+         if not np.isfinite(vmin) or not np.isfinite(vmax):
+             return 1, 10  # initial range, no data plotted yet
+ 
+-        if vmin > vmax:
+-            vmin, vmax = vmax, vmin
++        # Check if user wants inverted axis (vmin > vmax) and preserve this intention
++        user_wants_inverted = vmin > vmax
+         if vmax <= 0:
+             cbook._warn_external(
+                 "Data has no positive values, and therefore cannot be "
+@@ -2392,10 +2392,13 @@ class LogLocator(Locator):
+             minpos = 1e-300  # This should never take effect.
+         if vmin <= 0:
+             vmin = minpos
++        if vmax <= 0:
++            vmax = minpos
+         if vmin == vmax:
+             vmin = _decade_less(vmin, self._base)
+             vmax = _decade_greater(vmax, self._base)
+-        return vmin, vmax
++        # Preserve user's intended order - return values in the same order they were passed
++        return (vmin, vmax)
+ 
+ 
+ class SymmetricalLogLocator(Locator):
+diff --git a/log_locator_fix.patch b/log_locator_fix.patch
+new file mode 100644
+index 0000000000..faa8bdd275
+--- /dev/null
++++ b/log_locator_fix.patch
+@@ -0,0 +1,28 @@
++--- a/lib/matplotlib/ticker.py
+++++ b/lib/matplotlib/ticker.py
++@@ -2383,15 +2383,21 @@
++         if not np.isfinite(vmin) or not np.isfinite(vmax):
++             return 1, 10  # initial range, no data plotted yet
++ 
++-        if vmin > vmax:
++-            vmin, vmax = vmax, vmin
+++        # Check if user wants inverted axis (vmin > vmax) and preserve this intention
+++        user_wants_inverted = vmin > vmax
++         if vmax <= 0:
++             cbook._warn_external(
++                 "Data has no positive values, and therefore cannot be "
++                 "log-scaled.")
++             return 1, 10
++ 
++         minpos = self.axis.get_minpos()
++         if not np.isfinite(minpos):
++             minpos = 1e-300  # This should never take effect.
++         if vmin <= 0:
++             vmin = minpos
+++        if vmax <= 0:
+++            vmax = minpos
++         if vmin == vmax:
++             vmin = _decade_less(vmin, self._base)
++             vmax = _decade_greater(vmax, self._base)
+++        # Preserve user's intended order
+++        return (vmax, vmin) if user_wants_inverted else (vmin, vmax)
+diff --git a/log_locator_patch.txt b/log_locator_patch.txt
+new file mode 100644
+index 0000000000..e5d15c007e
+--- /dev/null
++++ b/log_locator_patch.txt
+@@ -0,0 +1,26 @@
++2377,2396c
++    def nonsingular(self, vmin, vmax):
++        if not np.isfinite(vmin) or not np.isfinite(vmax):
++            return 1, 10  # initial range, no data plotted yet
++
++        # Check if user wants inverted axis (vmin > vmax) and preserve this intention
++        user_wants_inverted = vmin > vmax
++        if vmax <= 0:
++            cbook._warn_external(
++                "Data has no positive values, and therefore cannot be "
++                "log-scaled.")
++            return 1, 10
++
++        minpos = self.axis.get_minpos()
++        if not np.isfinite(minpos):
++            minpos = 1e-300  # This should never take effect.
++        if vmin <= 0:
++            vmin = minpos
++        if vmax <= 0:
++            vmax = minpos
++        if vmin == vmax:
++            vmin = _decade_less(vmin, self._base)
++            vmax = _decade_greater(vmax, self._base)
++        # Preserve user's intended order
++        return (vmax, vmin) if user_wants_inverted else (vmin, vmax)
++.
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..af9ba80a21
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,13 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++y = np.linspace(1000e2, 1, 100)
++x = np.exp(-np.linspace(0, 1, y.size))
++
++for yscale in ('linear', 'log'):
++    fig, ax = plt.subplots()
++    ax.plot(x, y)
++    ax.set_yscale(yscale)
++    ax.set_ylim(y.max(), y.min())
++    plt.savefig(f'axis_{yscale}.png')
++    plt.close()
+diff --git a/simple_patch.py b/simple_patch.py
+new file mode 100644
+index 0000000000..8130b2ac60
+--- /dev/null
++++ b/simple_patch.py
+@@ -0,0 +1,61 @@
++# Read the file
++with open('lib/matplotlib/ticker.py', 'r') as f:
++    content = f.read()
++
++# Find the original method
++original_method = '''    def nonsingular(self, vmin, vmax):
++        if not np.isfinite(vmin) or not np.isfinite(vmax):
++            return 1, 10  # initial range, no data plotted yet
++
++        if vmin > vmax:
++            vmin, vmax = vmax, vmin
++        if vmax <= 0:
++            cbook._warn_external(
++                "Data has no positive values, and therefore cannot be "
++                "log-scaled.")
++            return 1, 10
++
++        minpos = self.axis.get_minpos()
++        if not np.isfinite(minpos):
++            minpos = 1e-300  # This should never take effect.
++        if vmin <= 0:
++            vmin = minpos
++        if vmin == vmax:
++            vmin = _decade_less(vmin, self._base)
++            vmax = _decade_greater(vmax, self._base)
++        return vmin, vmax'''
++
++# Define the new method
++new_method = '''    def nonsingular(self, vmin, vmax):
++        if not np.isfinite(vmin) or not np.isfinite(vmax):
++            return 1, 10  # initial range, no data plotted yet
++
++        # Check if user wants inverted axis (vmin > vmax) and preserve this intention
++        user_wants_inverted = vmin > vmax
++        if vmax <= 0:
++            cbook._warn_external(
++                "Data has no positive values, and therefore cannot be "
++                "log-scaled.")
++            return 1, 10
++
++        minpos = self.axis.get_minpos()
++        if not np.isfinite(minpos):
++            minpos = 1e-300  # This should never take effect.
++        if vmin <= 0:
++            vmin = minpos
++        if vmax <= 0:
++            vmax = minpos
++        if vmin == vmax:
++            vmin = _decade_less(vmin, self._base)
++            vmax = _decade_greater(vmax, self._base)
++        # Preserve user's intended order
++        return (vmax, vmin) if user_wants_inverted else (vmin, vmax)'''
++
++# Replace the method
++content = content.replace(original_method, new_method)
++
++# Write the file back
++with open('lib/matplotlib/ticker.py', 'w') as f:
++    f.write(content)
++
++print("Method replaced successfully!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..9d6f837b92
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,39 @@
++import sys
++sys.path.insert(0, '/testbed')
++
++import matplotlib.ticker as ticker
++import matplotlib.pyplot as plt
++import numpy as np
++
++# Create a figure and axis to initialize the locator properly
++fig, ax = plt.subplots()
++ax.set_yscale('log')
++
++# Get the locator
++locator = ax.yaxis.get_major_locator()
++
++print("=== Testing edge cases ===")
++
++# Test normal order
++result = locator.nonsingular(1.0, 100000.0)
++print(f"nonsingular(1.0, 100000.0) = {result}")
++print(f"Should preserve order: {result == (1.0, 100000.0)}")
++
++# Test inverted order
++result = locator.nonsingular(100000.0, 1.0)
++print(f"nonsingular(100000.0, 1.0) = {result}")
++print(f"Should preserve order: {result == (100000.0, 1.0)}")
++
++# Test equal values
++result = locator.nonsingular(100.0, 100.0)
++print(f"nonsingular(100.0, 100.0) = {result}")
++
++# Test negative values (should be handled correctly)
++result = locator.nonsingular(-1.0, 100.0)
++print(f"nonsingular(-1.0, 100.0) = {result}")
++
++# Test both negative (should return default)
++result = locator.nonsingular(-100.0, -1.0)
++print(f"nonsingular(-100.0, -1.0) = {result}")
++
++plt.close()
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..f8f9353324
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,39 @@
++import sys
++import importlib
++# Force reload of matplotlib modules
++if 'matplotlib' in sys.modules:
++    importlib.reload(sys.modules['matplotlib'])
++if 'matplotlib.ticker' in sys.modules:
++    importlib.reload(sys.modules['matplotlib.ticker'])
++
++import numpy as np
++import matplotlib.pyplot as plt
++
++y = np.linspace(1000e2, 1, 100)
++x = np.exp(-np.linspace(0, 1, y.size))
++
++print("=== Testing fix ===")
++fig, ax = plt.subplots()
++ax.plot(x, y)
++ax.set_yscale('log')
++
++print(f"Initial yaxis inverted: {ax.yaxis.get_inverted()}")
++
++# Set limits in reverse order to invert the axis
++bottom, top = y.max(), y.min()
++print(f"\nSetting limits to: bottom={bottom}, top={top}")
++
++# Check what nonsingular does
++bottom_ns, top_ns = ax.yaxis.get_major_locator().nonsingular(bottom, top)
++print(f"After nonsingular: bottom={bottom_ns}, top={top_ns}")
++
++# Set the final limits
++ax.set_ylim(bottom, top)
++print(f"Final ylim: {ax.get_ylim()}")
++print(f"Final yaxis inverted: {ax.yaxis.get_inverted()}")
++
++view_interval = ax.yaxis.get_view_interval()
++print(f"View interval: {view_interval}")
++print(f"Is inverted (high < low): {view_interval[1] < view_interval[0]}")
++
++plt.close()
+diff --git a/test_nonsingular.py b/test_nonsingular.py
+new file mode 100644
+index 0000000000..2a7c5eb39f
+--- /dev/null
++++ b/test_nonsingular.py
+@@ -0,0 +1,23 @@
++import sys
++sys.path.insert(0, '/testbed')
++
++import matplotlib.ticker as ticker
++import matplotlib.pyplot as plt
++import numpy as np
++
++# Create a figure and axis to initialize the locator properly
++fig, ax = plt.subplots()
++ax.set_yscale('log')
++
++# Get the locator
++locator = ax.yaxis.get_major_locator()
++
++# Test the nonsingular method directly
++print("Testing nonsingular method directly:")
++result = locator.nonsingular(100000.0, 1.0)
++print(f"nonsingular(100000.0, 1.0) = {result}")
++
++result = locator.nonsingular(1.0, 100000.0)
++print(f"nonsingular(1.0, 100000.0) = {result}")
++
++plt.close()

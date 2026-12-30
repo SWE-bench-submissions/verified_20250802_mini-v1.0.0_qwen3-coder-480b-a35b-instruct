@@ -1,0 +1,190 @@
+diff --git a/django/db/models/expressions.py b/django/db/models/expressions.py
+index 2b59dd301a..ee82e8ea6d 100644
+--- a/django/db/models/expressions.py
++++ b/django/db/models/expressions.py
+@@ -552,11 +552,14 @@ class ResolvedOuterRef(F):
+     """
+     contains_aggregate = False
+ 
+-    def as_sql(self, *args, **kwargs):
+-        raise ValueError(
+-            'This queryset contains a reference to an outer query and may '
+-            'only be used in a subquery.'
+-        )
++    def as_sql(self, compiler, connection):
++        if not getattr(compiler.query, "subquery", False):
++            raise ValueError(
++                "This queryset contains a reference to an outer query and may "
++                "only be used in a subquery."
++            )
++        # When used in a subquery, ResolvedOuterRef should be treated like a regular F expression
++        return super().as_sql(compiler, connection)
+ 
+     def relabeled_clone(self, relabels):
+         return self
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..4875e21614
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,112 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models import OuterRef, Exists, Q
++
++# Define simple models for testing
++class Category(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++class Tag(models.Model):
++    name = models.CharField(max_length=100)
++    category = models.ForeignKey(Category, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test'
++
++class Item(models.Model):
++    name = models.CharField(max_length=100)
++    tags = models.ManyToManyField(Tag)
++    
++    class Meta:
++        app_label = 'test'
++
++class Number(models.Model):
++    num = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++
++def create_tables():
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(Category)
++        schema_editor.create_model(Tag)
++        schema_editor.create_model(Item)
++        schema_editor.create_model(Number)
++
++create_tables()
++
++# Test the fix
++def test_exists_exclude():
++    print("Testing fix for OuterRef in exclude() or ~Q()...")
++    
++    try:
++        # This should work (original working case)
++        qs = Number.objects.annotate(
++            foo=Exists(
++                Item.objects.filter(tags__category_id=OuterRef('pk'))
++            )
++        ).filter(foo=True)
++        print("OK filter() with OuterRef works")
++        str(qs)  # Force SQL generation
++        print("OK SQL generation for filter() with OuterRef works")
++    except Exception as e:
++        print(f"FAIL filter() with OuterRef failed: {e}")
++    
++    try:
++        # This should now work (previously failing case)
++        qs = Number.objects.annotate(
++            foo=Exists(
++                Item.objects.exclude(tags__category_id=OuterRef('pk'))
++            )
++        ).filter(foo=True)
++        print("OK exclude() with OuterRef works")
++        str(qs)  # Force SQL generation
++        print("OK SQL generation for exclude() with OuterRef works")
++    except Exception as e:
++        print(f"FAIL exclude() with OuterRef failed: {e}")
++    
++    try:
++        # This should now work (previously failing case)
++        qs = Number.objects.annotate(
++            foo=Exists(
++                Item.objects.filter(~Q(tags__category_id=OuterRef('pk')))
++            )
++        ).filter(foo=True)
++        print("OK ~Q() with OuterRef works")
++        str(qs)  # Force SQL generation
++        print("OK SQL generation for ~Q() with OuterRef works")
++    except Exception as e:
++        print(f"FAIL ~Q() with OuterRef failed: {e}")
++
++if __name__ == "__main__":
++    test_exists_exclude()
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..1dfaf768a6
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,42 @@
++from django.db.models import OuterRef, Exists, Q
++from django.db.models.query import QuerySet
++from django.db.models.sql.query import Query
++
++# Mock models for testing
++class MockModel:
++    class _meta:
++        def get_field(self, name):
++            return MockField(name)
++
++class MockField:
++    def __init__(self, name):
++        self.name = name
++
++# Create a mock query to test
++outer_query = Query(MockModel())
++inner_query = Query(MockModel())
++
++# Test case 1: Normal filter with OuterRef (should work)
++try:
++    q_obj = Q(tags__category_id=OuterRef('pk'))
++    clause, _ = inner_query._add_q(q_obj, set())
++    print("Test 1 passed: Normal filter with OuterRef")
++except Exception as e:
++    print(f"Test 1 failed: {e}")
++
++# Test case 2: Exclude with OuterRef (should fail according to issue)
++try:
++    q_obj = ~Q(tags__category_id=OuterRef('pk'))
++    clause, _ = inner_query._add_q(q_obj, set())
++    print("Test 2 passed: Exclude with OuterRef")
++except Exception as e:
++    print(f"Test 2 failed: {e}")
++
++# Test case 3: Direct negated Q with OuterRef (should fail according to issue)
++try:
++    q_obj = Q(tags__category_id=OuterRef('pk'))
++    negated_q = ~q_obj
++    clause, _ = inner_query._add_q(negated_q, set())
++    print("Test 3 passed: Direct negated Q with OuterRef")
++except Exception as e:
++    print(f"Test 3 failed: {e}")

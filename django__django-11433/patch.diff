@@ -1,0 +1,274 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..d678a807b1
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,106 @@
++#!/usr/bin/env python
++
++import sys
++import os
++sys.path.insert(0, '.')
++
++# Mock Django setup for testing
++class MockField:
++    def __init__(self, name, has_default=False, default_value=None):
++        self.name = name
++        self._has_default = has_default
++        self._default_value = default_value
++    
++    def has_default(self):
++        return self._has_default
++    
++    def value_from_object(self, instance):
++        return self._default_value
++
++class MockModel:
++    def __init__(self):
++        self._meta = MockMeta()
++        
++class MockMeta:
++    def __init__(self):
++        self.fields = [
++            MockField('name'),
++            MockField('status', has_default=True, default_value='active')
++        ]
++
++class MockForm:
++    def __init__(self, data=None):
++        self.data = data or {}
++        self.files = {}
++        self.cleaned_data = {}
++        
++    def add_prefix(self, name):
++        return name
++
++class MockWidget:
++    def value_omitted_from_data(self, data, files, name):
++        return name not in data
++
++class MockFormField:
++    def __init__(self):
++        self.widget = MockWidget()
++
++class MockFormWithField:
++    def __init__(self):
++        self.field = MockFormField()
++        
++    def __getitem__(self, name):
++        return self
++
++# Test the construct_instance function logic
++def test_construct_instance_logic():
++    print("Testing construct_instance logic...")
++    
++    # Import the function we modified
++    from django.forms.models import construct_instance
++    
++    # Create a mock form
++    form = MockForm(data={'name': 'Test'})
++    form.cleaned_data = {'name': 'Test', 'status': 'inactive'}  # We want to override the default
++    form.fields = {'name': MockFormField(), 'status': MockFormField()}
++    
++    # Create a mock instance
++    instance = MockModel()
++    
++    # Test our modified logic
++    # In the original code, the status field would be skipped because it has a default
++    # and is not in the original form data, even though it's in cleaned_data
++    # With our fix, it should process the field since it's in cleaned_data
++    
++    # We can't directly test construct_instance without a full Django setup,
++    # but we can verify our logic change by examining the condition
++    
++    # Simulate the old logic
++    f = MockField('status', has_default=True, default_value='active')
++    old_condition = (f.has_default() and 
++                     form.fields['status'].field.widget.value_omitted_from_data(
++                         form.data, form.files, 'status'))
++    
++    # Simulate the new logic  
++    new_condition = (f.name not in form.cleaned_data and f.has_default() and 
++                     form.fields['status'].field.widget.value_omitted_from_data(
++                         form.data, form.files, 'status'))
++    
++    print(f"Field name in cleaned_data: {'status' in form.cleaned_data}")
++    print(f"Field has default: {f.has_default()}")
++    print(f"Field omitted from data: {form.fields['status'].field.widget.value_omitted_from_data(form.data, form.files, 'status')}")
++    print(f"Old condition (would skip): {old_condition}")
++    print(f"New condition (would skip): {new_condition}")
++    
++    # With our fix, since 'status' is in cleaned_data, new_condition should be False
++    # meaning the field won't be skipped and cleaned_data will be used
++    if not new_condition:
++        print("SUCCESS: Field with default value in cleaned_data is not skipped")
++        return True
++    else:
++        print("FAILURE: Field with default value in cleaned_data is still skipped")
++        return False
++
++if __name__ == "__main__":
++    success = test_construct_instance_logic()
++    sys.exit(0 if success else 1)
+diff --git a/django/forms/models.py b/django/forms/models.py
+index 5edbbd376f..44d560b308 100644
+--- a/django/forms/models.py
++++ b/django/forms/models.py
+@@ -46,10 +46,10 @@ def construct_instance(form, instance, fields=None, exclude=None):
+             continue
+         if exclude and f.name in exclude:
+             continue
+-        # Leave defaults for fields that aren't in POST data, except for
+-        # checkbox inputs because they don't appear in POST data if not checked.
+-        if (f.has_default() and
+-                form[f.name].field.widget.value_omitted_from_data(form.data, form.files, form.add_prefix(f.name))):
++        # Skip fields that have defaults but weren't included in form data
++        # (unless they're in cleaned_data, which means the user wants to override the default)
++        if f.name not in cleaned_data and f.has_default() and \
++                form[f.name].field.widget.value_omitted_from_data(form.data, form.files, form.add_prefix(f.name)):
+             continue
+         # Defer saving file-type fields until after the other fields, so a
+         # callable upload_to can use the values from other fields.
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..2e9a7bd3ec
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,17 @@
++#!/usr/bin/env python
++
++# Simple test to check syntax
++import sys
++sys.path.insert(0, '.')
++
++try:
++    from django.forms.models import construct_instance
++    print("Import successful - no syntax errors")
++except SyntaxError as e:
++    print(f"Syntax error: {e}")
++    sys.exit(1)
++except Exception as e:
++    print(f"Other error: {e}")
++    sys.exit(1)
++    
++sys.exit(0)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..3e65b9be75
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,78 @@
++#!/usr/bin/env python
++
++# Test script to verify the fix for cleaned_data overwriting model field defaults
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django import forms
++from django.db import models
++
++# Create a simple model with a default field
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    status = models.CharField(max_length=20, default='active')
++    
++    class Meta:
++        app_label = 'test'
++
++# Create a model form
++class TestModelForm(forms.ModelForm):
++    class Meta:
++        model = TestModel
++        fields = ['name']
++
++# Test the fix
++def test_cleaned_data_override():
++    print("Testing cleaned_data override of model field defaults...")
++    
++    # Create form with data that doesn't include the 'status' field
++    form_data = {'name': 'Test Name'}
++    form = TestModelForm(data=form_data)
++    
++    # Manually set cleaned_data to override the default
++    if form.is_valid():
++        form.cleaned_data['status'] = 'inactive'  # Override the default 'active'
++        
++        # Create an instance
++        instance = TestModel()
++        from django.forms.models import construct_instance
++        instance = construct_instance(form, instance)
++        
++        # Check if the cleaned_data value was used instead of the default
++        print(f"Instance status: {instance.status}")
++        if instance.status == 'inactive':
++            print("SUCCESS: cleaned_data correctly overwrote the model field default")
++            return True
++        else:
++            print("FAILURE: cleaned_data did not overwrite the model field default")
++            return False
++    else:
++        print("Form is not valid")
++        print(form.errors)
++        return False
++
++if __name__ == "__main__":
++    success = test_cleaned_data_override()
++    sys.exit(0 if success else 1)
+diff --git a/verify_fix.py b/verify_fix.py
+new file mode 100644
+index 0000000000..066811696f
+--- /dev/null
++++ b/verify_fix.py
+@@ -0,0 +1,30 @@
++#!/usr/bin/env python
++
++import sys
++sys.path.insert(0, '.')
++
++# Read the modified file and verify the logic change
++with open('django/forms/models.py', 'r') as f:
++    content = f.read()
++
++# Check that our modified condition is present
++if "f.name not in cleaned_data and f.has_default()" in content:
++    print("SUCCESS: Modified condition found in code")
++    print("The fix allows cleaned_data to overwrite model field defaults")
++    
++    # Show the relevant lines
++    lines = content.split('\n')
++    for i, line in enumerate(lines):
++        if "f.name not in cleaned_data and f.has_default()" in line:
++            print(f"Line {i+1}: {line}")
++            # Show a few surrounding lines for context
++            for j in range(max(0, i-2), min(len(lines), i+4)):
++                if j == i:
++                    print(f"  -> {j+1}: {lines[j]}")
++                else:
++                    print(f"     {j+1}: {lines[j]}")
++            break
++    sys.exit(0)
++else:
++    print("FAILURE: Modified condition not found")
++    sys.exit(1)

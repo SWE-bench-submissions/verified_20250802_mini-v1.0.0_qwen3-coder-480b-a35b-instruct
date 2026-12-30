@@ -1,0 +1,233 @@
+diff --git a/django/forms/models.py b/django/forms/models.py
+index 422bc5d178..eb58d93957 100644
+--- a/django/forms/models.py
++++ b/django/forms/models.py
+@@ -1131,7 +1131,7 @@ class InlineForeignKeyField(Field):
+         else:
+             orig = self.parent_instance.pk
+         if str(value) != str(orig):
+-            raise ValidationError(self.error_messages['invalid_choice'], code='invalid_choice')
++            raise ValidationError(self.error_messages['invalid_choice'], code='invalid_choice', params={'value': value})
+         return self.parent_instance
+ 
+     def has_changed(self, initial, data):
+@@ -1188,7 +1188,7 @@ class ModelChoiceField(ChoiceField):
+     # This class is a subclass of ChoiceField for purity, but it doesn't
+     # actually use any of ChoiceField's implementation.
+     default_error_messages = {
+-        'invalid_choice': _('Select a valid choice. That choice is not one of'
++        'invalid_choice': _('Select a valid choice. %(value)s is not one of'
+                             ' the available choices.'),
+     }
+     iterator = ModelChoiceIterator
+@@ -1284,7 +1284,7 @@ class ModelChoiceField(ChoiceField):
+                 value = getattr(value, key)
+             value = self.queryset.get(**{key: value})
+         except (ValueError, TypeError, self.queryset.model.DoesNotExist):
+-            raise ValidationError(self.error_messages['invalid_choice'], code='invalid_choice')
++            raise ValidationError(self.error_messages['invalid_choice'], code='invalid_choice', params={'value': value})
+         return value
+ 
+     def validate(self, value):
+diff --git a/test_choice_field.py b/test_choice_field.py
+new file mode 100644
+index 0000000000..e8adeb484a
+--- /dev/null
++++ b/test_choice_field.py
+@@ -0,0 +1,50 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django import forms
++from django.core.exceptions import ValidationError
++
++# Test ChoiceField
++class TestForm(forms.Form):
++    choice_field = forms.ChoiceField(choices=[('1', 'Option 1'), ('2', 'Option 2')])
++
++# Test with invalid value
++form = TestForm({'choice_field': 'invalid_value'})
++
++if not form.is_valid():
++    print("Validation error messages:")
++    for field, errors in form.errors.items():
++        for error in errors:
++            print(f"  {field}: {error}")
++else:
++    print("Form is valid (unexpected)")
++
++# Test with valid value
++form2 = TestForm({'choice_field': '1'})
++
++if form2.is_valid():
++    print("\nValid choice works correctly")
++else:
++    print("\nValid choice failed unexpectedly:")
++    for field, errors in form2.errors.items():
++        for error in errors:
++            print(f"  {field}: {error}")
+diff --git a/test_model_choice_field.py b/test_model_choice_field.py
+new file mode 100644
+index 0000000000..d7df6f4287
+--- /dev/null
++++ b/test_model_choice_field.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django import forms
++from django.db import models
++from django.core.exceptions import ValidationError
++
++# Create a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Create some test instances
++obj1 = TestModel.objects.create(name="Object 1")
++obj2 = TestModel.objects.create(name="Object 2")
++
++# Test ModelChoiceField
++class TestForm(forms.Form):
++    choice_field = forms.ModelChoiceField(queryset=TestModel.objects.all())
++
++# Test with invalid value
++form = TestForm({'choice_field': 'invalid_value'})
++
++if not form.is_valid():
++    print("Validation error messages:")
++    for field, errors in form.errors.items():
++        for error in errors:
++            print(f"  {field}: {error}")
++else:
++    print("Form is valid (unexpected)")
++
++# Test with valid value
++form2 = TestForm({'choice_field': str(obj1.pk)})
++
++if form2.is_valid():
++    print("\nValid choice works correctly")
++else:
++    print("\nValid choice failed unexpectedly:")
++    for field, errors in form2.errors.items():
++        for error in errors:
++            print(f"  {field}: {error}")
+diff --git a/test_model_multiple_choice_field.py b/test_model_multiple_choice_field.py
+new file mode 100644
+index 0000000000..cf60374302
+--- /dev/null
++++ b/test_model_multiple_choice_field.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django import forms
++from django.db import models
++from django.core.exceptions import ValidationError
++
++# Create a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Create some test instances
++obj1 = TestModel.objects.create(name="Object 1")
++obj2 = TestModel.objects.create(name="Object 2")
++
++# Test ModelMultipleChoiceField
++class TestForm(forms.Form):
++    choice_field = forms.ModelMultipleChoiceField(queryset=TestModel.objects.all())
++
++# Test with invalid value
++form = TestForm({'choice_field': ['invalid_value']})
++
++if not form.is_valid():
++    print("Validation error messages:")
++    for field, errors in form.errors.items():
++        for error in errors:
++            print(f"  {field}: {error}")
++else:
++    print("Form is valid (unexpected)")
++
++# Test with valid value
++form2 = TestForm({'choice_field': [str(obj1.pk)]})
++
++if form2.is_valid():
++    print("\nValid choice works correctly")
++else:
++    print("\nValid choice failed unexpectedly:")
++    for field, errors in form2.errors.items():
++        for error in errors:
++            print(f"  {field}: {error}")

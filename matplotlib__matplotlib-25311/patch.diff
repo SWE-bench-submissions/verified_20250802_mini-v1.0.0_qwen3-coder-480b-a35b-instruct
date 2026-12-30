@@ -1,0 +1,589 @@
+diff --git a/add_restore_method.py b/add_restore_method.py
+new file mode 100644
+index 0000000000..72e12a7e96
+--- /dev/null
++++ b/add_restore_method.py
+@@ -0,0 +1,35 @@
++import re
++
++# Read the current offsetbox.py file
++with open('lib/matplotlib/offsetbox.py', 'r') as f:
++    content = f.read()
++
++# Add the _restore_canvas method right after the __setstate__ method
++pattern = r'(    def __setstate__\(self, state\):[\s\S]*?# This happens when the legend is made draggable again\n\s*\})'
++replacement = r'''\1
++
++    def _restore_canvas(self):
++        """
++        Restore the canvas reference and reconnect callbacks if needed.
++        
++        This is called when the draggable object is used after unpickling.
++        """
++        # If canvas is None, restore it from the ref_artist
++        if self.canvas is None and self.ref_artist.figure is not None:
++            self.canvas = self.ref_artist.figure.canvas
++            # Reconnect the callbacks
++            self.cids = [
++                self.canvas.callbacks._connect_picklable(
++                    'pick_event', self.on_pick),
++                self.canvas.callbacks._connect_picklable(
++                    'button_release_event', self.on_release),
++            ]
++            # Reset blit support
++            self._use_blit = getattr(self, '_use_blit_original', False) and self.canvas.supports_blit'''
++
++# Apply the replacement
++new_content = re.sub(pattern, replacement, content, count=1)
++
++# Write the modified content back to the file
++with open('lib/matplotlib/offsetbox.py', 'w') as f:
++    f.write(new_content)
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..97130e66af
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,23 @@
++import matplotlib
++matplotlib.use('Agg')  # Use Agg backend for headless environment
++import matplotlib.pyplot as plt
++import pickle
++
++fig = plt.figure()
++ax = fig.add_subplot(111)
++
++time=[0,1,2,3,4]
++speed=[40,43,45,47,48]
++
++ax.plot(time,speed,label="speed")
++
++leg=ax.legend()
++leg.set_draggable(True) #pickling works after removing this line 
++
++try:
++    result = pickle.dumps(fig)
++    print("SUCCESS: Pickling successful")
++except Exception as e:
++    print(f"FAILED: Pickling failed with error: {e}")
++
++plt.close('all')
+diff --git a/lib/matplotlib/offsetbox.py b/lib/matplotlib/offsetbox.py
+index 1dee8a23d9..222a8312f4 100644
+--- a/lib/matplotlib/offsetbox.py
++++ b/lib/matplotlib/offsetbox.py
+@@ -1507,6 +1507,8 @@ class DraggableBase:
+         self.got_artist = False
+         self.canvas = self.ref_artist.figure.canvas
+         self._use_blit = use_blit and self.canvas.supports_blit
++        # Store original blit setting for use after unpickling
++        self._use_blit_original = use_blit
+         self.cids = [
+             self.canvas.callbacks._connect_picklable(
+                 'pick_event', self.on_pick),
+@@ -1514,7 +1516,13 @@ class DraggableBase:
+                 'button_release_event', self.on_release),
+         ]
+ 
++    def _ensure_canvas_connected(self):
++        """Ensure the canvas is connected, restoring it if needed."""
++        if self.canvas is None:
++            self._restore_canvas()
++
+     def on_motion(self, evt):
++        self._ensure_canvas_connected()
+         if self._check_still_parented() and self.got_artist:
+             dx = evt.x - self.mouse_x
+             dy = evt.y - self.mouse_y
+@@ -1527,7 +1535,13 @@ class DraggableBase:
+             else:
+                 self.canvas.draw()
+ 
++    def _ensure_canvas_connected(self):
++        """Ensure the canvas is connected, restoring it if needed."""
++        if self.canvas is None:
++            self._restore_canvas()
++
+     def on_pick(self, evt):
++        self._ensure_canvas_connected()
+         if self._check_still_parented() and evt.artist == self.ref_artist:
+             self.mouse_x = evt.mouseevent.x
+             self.mouse_y = evt.mouseevent.y
+@@ -1544,7 +1558,13 @@ class DraggableBase:
+                 "motion_notify_event", self.on_motion)
+             self.save_offset()
+ 
++    def _ensure_canvas_connected(self):
++        """Ensure the canvas is connected, restoring it if needed."""
++        if self.canvas is None:
++            self._restore_canvas()
++
+     def on_release(self, event):
++        self._ensure_canvas_connected()
+         if self._check_still_parented() and self.got_artist:
+             self.finalize_offset()
+             self.got_artist = False
+@@ -1560,7 +1580,13 @@ class DraggableBase:
+         else:
+             return True
+ 
++    def _ensure_canvas_connected(self):
++        """Ensure the canvas is connected, restoring it if needed."""
++        if self.canvas is None:
++            self._restore_canvas()
++
+     def disconnect(self):
++        self._ensure_canvas_connected()
+         """Disconnect the callbacks."""
+         for cid in self.cids:
+             self.canvas.mpl_disconnect(cid)
+@@ -1570,6 +1596,41 @@ class DraggableBase:
+             pass
+         else:
+             self.canvas.mpl_disconnect(c1)
++        try:
++            c1 = self._c1
++        except AttributeError:
++            pass
++        else:
++            self.canvas.mpl_disconnect(c1)
++
++    def __getstate__(self):
++        """
++        Get the state of the object for pickling.
++        
++        Exclude canvas and callback references which cannot be pickled.
++        """
++        state = self.__dict__.copy()
++        # Remove the canvas and callback IDs which cannot be pickled
++        state['canvas'] = None
++        state['cids'] = []
++        # Remove the _c1 callback if it exists
++        if '_c1' in state:
++            state['_c1'] = None
++        # Remove the background if it exists (it's a canvas-specific object)
++        if 'background' in state:
++            state['background'] = None
++        return state
++
++    def __setstate__(self, state):
++        """
++        Restore the state of the object from pickling.
++        
++        The canvas and callbacks will be restored when the object is used.
++        """
++        # Restore the state
++        self.__dict__.update(state)
++        # Note: Canvas and callbacks will be reconnected when needed
++        # This happens when the legend is made draggable again
+ 
+     def save_offset(self):
+         pass
+@@ -1605,6 +1666,25 @@ class DraggableOffsetBox(DraggableBase):
+         loc_in_canvas = (ox + bbox.x0, oy + bbox.y0)
+         return loc_in_canvas
+ 
++    def _restore_canvas(self):
++        """
++        Restore the canvas reference and reconnect callbacks if needed.
++        
++        This is called when the draggable object is used after unpickling.
++        """
++        # If canvas is None, restore it from the ref_artist
++        if self.canvas is None and self.ref_artist.figure is not None:
++            self.canvas = self.ref_artist.figure.canvas
++            # Reconnect the callbacks
++            self.cids = [
++                self.canvas.callbacks._connect_picklable(
++                    'pick_event', self.on_pick),
++                self.canvas.callbacks._connect_picklable(
++                    'button_release_event', self.on_release),
++            ]
++            # Reset blit support
++            self._use_blit = getattr(self, '_use_blit_original', False) and self.canvas.supports_blit
++
+ 
+ class DraggableAnnotation(DraggableBase):
+     def __init__(self, annotation, use_blit=False):
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..d2c3e914cd
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,23 @@
++import matplotlib
++matplotlib.use('QtAgg')  # Force Qt backend
++import matplotlib.pyplot as plt
++import pickle
++
++fig = plt.figure()
++ax = fig.add_subplot(111)
++
++time=[0,1,2,3,4]
++speed=[40,43,45,47,48]
++
++ax.plot(time,speed,label="speed")
++
++leg=ax.legend()
++leg.set_draggable(True) #pickling works after removing this line 
++
++try:
++    pickle.dumps(fig)
++    print("Pickling successful")
++except Exception as e:
++    print(f"Pickling failed with error: {e}")
++
++plt.show()
+diff --git a/test_annotation_pickle.py b/test_annotation_pickle.py
+new file mode 100644
+index 0000000000..d3d08fda1b
+--- /dev/null
++++ b/test_annotation_pickle.py
+@@ -0,0 +1,48 @@
++import matplotlib
++# Use a backend that's available in headless environment
++matplotlib.use('Agg')
++import matplotlib.pyplot as plt
++import pickle
++
++# Create a figure with a draggable annotation
++fig = plt.figure()
++ax = fig.add_subplot(111)
++
++time=[0,1,2,3,4]
++speed=[40,43,45,47,48]
++
++ax.plot(time,speed,label="speed")
++
++# Add a draggable annotation
++annotation = ax.annotate('test', xy=(2, 45), xytext=(3, 47),
++                        arrowprops=dict(facecolor='black', shrink=0.05))
++annotation.draggable()
++
++# Try to pickle the figure
++try:
++    pickled_data = pickle.dumps(fig)
++    print("Pickling successful")
++    
++    # Try to unpickle the figure
++    unpickled_fig = pickle.loads(pickled_data)
++    print("Unpickling successful")
++    
++    # Check if the annotation is still there
++    unpickled_ax = unpickled_fig.get_axes()[0]
++    annotations = unpickled_ax.texts  # Annotations are stored as texts
++    draggable_annotations = [ann for ann in annotations if hasattr(ann, '_draggable') and ann._draggable is not None]
++    
++    if draggable_annotations:
++        print(f"Found {len(draggable_annotations)} draggable annotation(s)")
++        draggable = draggable_annotations[0]._draggable
++        print(f"Draggable object has canvas: {hasattr(draggable, 'canvas')}")
++        print(f"Canvas is None: {draggable.canvas is None}")
++    else:
++        print("No draggable annotations found")
++        
++except Exception as e:
++    print(f"Error: {e}")
++    import traceback
++    traceback.print_exc()
++
++plt.close('all')
+diff --git a/test_functionality_restore.py b/test_functionality_restore.py
+new file mode 100644
+index 0000000000..2bed0b35b8
+--- /dev/null
++++ b/test_functionality_restore.py
+@@ -0,0 +1,40 @@
++import matplotlib
++# Use a backend that's available in headless environment
++matplotlib.use('Agg')
++import matplotlib.pyplot as plt
++import pickle
++
++# Create a figure with a draggable legend
++fig = plt.figure()
++ax = fig.add_subplot(111)
++
++time=[0,1,2,3,4]
++speed=[40,43,45,47,48]
++
++ax.plot(time,speed,label="speed")
++
++leg=ax.legend()
++leg.set_draggable(True)
++
++# Pickle and unpickle
++pickled_data = pickle.dumps(fig)
++unpickled_fig = pickle.loads(pickled_data)
++
++# Get the legend from the unpickled figure
++unpickled_ax = unpickled_fig.get_axes()[0]
++unpickled_leg = unpickled_ax.get_legend()
++draggable = unpickled_leg._draggable
++
++# Check that canvas is None initially
++print(f"Canvas is None before restoration: {draggable.canvas is None}")
++
++# Call a method that should trigger canvas restoration
++# We'll simulate this by calling _ensure_canvas_connected directly
++try:
++    draggable._ensure_canvas_connected()
++    print(f"Canvas is None after restoration: {draggable.canvas is None}")
++    print("Canvas restoration successful")
++except Exception as e:
++    print(f"Error during canvas restoration: {e}")
++
++plt.close('all')
+diff --git a/test_pickle_comprehensive.py b/test_pickle_comprehensive.py
+new file mode 100644
+index 0000000000..54e87db8b9
+--- /dev/null
++++ b/test_pickle_comprehensive.py
+@@ -0,0 +1,57 @@
++import matplotlib
++# Use a backend that's available in headless environment
++matplotlib.use('Agg')
++import matplotlib.pyplot as plt
++import pickle
++
++# Create a figure with a draggable legend
++fig = plt.figure()
++ax = fig.add_subplot(111)
++
++time=[0,1,2,3,4]
++speed=[40,43,45,47,48]
++
++ax.plot(time,speed,label="speed")
++
++leg=ax.legend()
++leg.set_draggable(True)
++
++# Verify that the legend has a _draggable attribute
++print(f"Original legend draggable: {leg.get_draggable()}")
++
++# Try to pickle the figure
++try:
++    pickled_data = pickle.dumps(fig)
++    print("Pickling successful")
++    
++    # Try to unpickle the figure
++    unpickled_fig = pickle.loads(pickled_data)
++    print("Unpickling successful")
++    
++    # Check the legend in the unpickled figure
++    unpickled_ax = unpickled_fig.get_axes()[0]
++    unpickled_leg = unpickled_ax.get_legend()
++    
++    if unpickled_leg:
++        print("Legend found in unpickled figure")
++        print(f"Unpickled legend draggable: {unpickled_leg.get_draggable()}")
++        
++        # Try to access the _draggable object
++        draggable = unpickled_leg._draggable
++        if draggable:
++            print("Draggable object found")
++            # Check if it has the necessary attributes
++            print(f"Has ref_artist: {hasattr(draggable, 'ref_artist')}")
++            print(f"Has canvas: {hasattr(draggable, 'canvas')}")
++            print(f"Canvas is None: {draggable.canvas is None}")
++        else:
++            print("No draggable object found")
++    else:
++        print("No legend found in unpickled figure")
++        
++except Exception as e:
++    print(f"Error: {e}")
++    import traceback
++    traceback.print_exc()
++
++plt.close('all')
+diff --git a/test_pickle_fix.py b/test_pickle_fix.py
+new file mode 100644
+index 0000000000..0e37672bf3
+--- /dev/null
++++ b/test_pickle_fix.py
+@@ -0,0 +1,42 @@
++import matplotlib
++# Use a backend that's available in headless environment
++matplotlib.use('Agg')
++import matplotlib.pyplot as plt
++import pickle
++
++# Create a figure with a draggable legend
++fig = plt.figure()
++ax = fig.add_subplot(111)
++
++time=[0,1,2,3,4]
++speed=[40,43,45,47,48]
++
++ax.plot(time,speed,label="speed")
++
++leg=ax.legend()
++leg.set_draggable(True)
++
++# Try to pickle the figure
++try:
++    pickled_data = pickle.dumps(fig)
++    print("Pickling successful")
++    
++    # Try to unpickle the figure
++    unpickled_fig = pickle.loads(pickled_data)
++    print("Unpickling successful")
++    
++    # Try to make the legend draggable again on the unpickled figure
++    unpickled_ax = unpickled_fig.get_axes()[0]
++    unpickled_leg = unpickled_ax.get_legend()
++    if unpickled_leg:
++        # This should work without errors
++        print("Legend found in unpickled figure")
++    else:
++        print("No legend found in unpickled figure")
++        
++except Exception as e:
++    print(f"Error: {e}")
++    import traceback
++    traceback.print_exc()
++
++plt.close('all')
+diff --git a/tmp_offsetbox.py b/tmp_offsetbox.py
+new file mode 100644
+index 0000000000..777cc2cab4
+--- /dev/null
++++ b/tmp_offsetbox.py
+@@ -0,0 +1,53 @@
++import re
++
++# Read the current offsetbox.py file
++with open('lib/matplotlib/offsetbox.py', 'r') as f:
++    content = f.read()
++
++# Find the DraggableBase class and add __getstate__ and __setstate__ methods
++# We'll add these methods right after the disconnect method
++
++pattern = r'(    def disconnect\(self\):[\s\S]*?)(\n\s*def|\n\nclass|\n$)'
++replacement = r'''\1
++        try:
++            c1 = self._c1
++        except AttributeError:
++            pass
++        else:
++            self.canvas.mpl_disconnect(c1)
++
++    def __getstate__(self):
++        """
++        Get the state of the object for pickling.
++        
++        Exclude canvas and callback references which cannot be pickled.
++        """
++        state = self.__dict__.copy()
++        # Remove the canvas and callback IDs which cannot be pickled
++        state['canvas'] = None
++        state['cids'] = []
++        # Remove the _c1 callback if it exists
++        if '_c1' in state:
++            state['_c1'] = None
++        # Remove the background if it exists (it's a canvas-specific object)
++        if 'background' in state:
++            state['background'] = None
++        return state
++
++    def __setstate__(self, state):
++        """
++        Restore the state of the object from pickling.
++        
++        The canvas and callbacks will be restored when the object is used.
++        """
++        # Restore the state
++        self.__dict__.update(state)
++        # Note: Canvas and callbacks will be reconnected when needed
++        # This happens when the legend is made draggable again\2'''
++
++# Apply the replacement
++new_content = re.sub(pattern, replacement, content, count=1)
++
++# Write the modified content back to the file
++with open('lib/matplotlib/offsetbox.py', 'w') as f:
++    f.write(new_content)
+diff --git a/tmp_offsetbox2.py b/tmp_offsetbox2.py
+new file mode 100644
+index 0000000000..268518bf6d
+--- /dev/null
++++ b/tmp_offsetbox2.py
+@@ -0,0 +1,44 @@
++import re
++
++# Read the current offsetbox.py file
++with open('lib/matplotlib/offsetbox.py', 'r') as f:
++    content = f.read()
++
++# Find the __setstate__ method and add a _restore_canvas method after it
++pattern = r'(    def __setstate__\(self, state\):[\s\S]*?self\.__dict__\.update\(state\)\n\s*# Note: Canvas and callbacks will be reconnected when needed\n\s*# This happens when the legend is made draggable again\n\s*\})'
++replacement = r'''\1
++
++    def _restore_canvas(self):
++        """
++        Restore the canvas reference and reconnect callbacks if needed.
++        
++        This is called when the draggable object is used after unpickling.
++        """
++        # If canvas is None, restore it from the ref_artist
++        if self.canvas is None and self.ref_artist.figure is not None:
++            self.canvas = self.ref_artist.figure.canvas
++            # Reconnect the callbacks
++            self.cids = [
++                self.canvas.callbacks._connect_picklable(
++                    'pick_event', self.on_pick),
++                self.canvas.callbacks._connect_picklable(
++                    'button_release_event', self.on_release),
++            ]
++            # Reset blit support
++            self._use_blit = getattr(self, '_use_blit_original', False) and self.canvas.supports_blit'''
++
++# Apply the replacement
++new_content = re.sub(pattern, replacement, content, count=1)
++
++# Now I need to modify the __init__ method to store the original blit setting
++pattern2 = r'(        self\._use_blit = use_blit and self\.canvas\.supports_blit)'
++replacement2 = r'''\1
++        # Store original blit setting for use after unpickling
++        self._use_blit_original = use_blit'''
++
++# Apply the second replacement
++new_content = re.sub(pattern2, replacement2, new_content, count=1)
++
++# Write the modified content back to the file
++with open('lib/matplotlib/offsetbox.py', 'w') as f:
++    f.write(new_content)
+diff --git a/tmp_offsetbox3.py b/tmp_offsetbox3.py
+new file mode 100644
+index 0000000000..0354dad2ef
+--- /dev/null
++++ b/tmp_offsetbox3.py
+@@ -0,0 +1,27 @@
++import re
++
++# Read the current offsetbox.py file
++with open('lib/matplotlib/offsetbox.py', 'r') as f:
++    content = f.read()
++
++# Modify methods to call _restore_canvas first
++methods_to_modify = [
++    'on_motion', 'on_pick', 'on_release', 'disconnect'
++]
++
++for method in methods_to_modify:
++    pattern = f'(    def {method}\(.*\):)'
++    replacement = f'''    def _ensure_canvas_connected(self):
++        """Ensure the canvas is connected, restoring it if needed."""
++        if self.canvas is None:
++            self._restore_canvas()
++
++{pattern}
++        self._ensure_canvas_connected()'''
++    
++    # Apply the replacement
++    content = re.sub(pattern, replacement, content, count=1)
++
++# Write the modified content back to the file
++with open('lib/matplotlib/offsetbox.py', 'w') as f:
++    f.write(content)

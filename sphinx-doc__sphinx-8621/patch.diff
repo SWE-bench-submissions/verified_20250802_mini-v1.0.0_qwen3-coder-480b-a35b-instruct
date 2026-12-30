@@ -1,0 +1,1062 @@
+diff --git a/debug_kbd.py b/debug_kbd.py
+new file mode 100644
+index 000000000..4c10d842e
+--- /dev/null
++++ b/debug_kbd.py
+@@ -0,0 +1,62 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '.')
++
++from docutils.core import publish_string
++from docutils.parsers.rst import Parser
++from docutils.utils import new_document
++from docutils.frontend import OptionParser
++from sphinx.builders.html.transforms import KeyboardTransform
++from docutils.writers.html5_polyglot import Writer
++from docutils import nodes
++
++def test_kbd_output():
++    # Test the specific cases from the PR
++    test_cases = [
++        ':kbd:`-`',
++        ':kbd:`+`',
++        ':kbd:`Shift-+`',
++        ':kbd:`Control+X`',  # This should work correctly
++    ]
++    
++    for case in test_cases:
++        print(f"\nTesting: {case}")
++        
++        # Create a simple document
++        rst = f"{case}\n"
++        settings = OptionParser(components=(Parser,)).get_default_values()
++        document = new_document('<test>', settings=settings)
++        parser = Parser()
++        parser.parse(rst, document)
++        
++        # Apply the keyboard transform
++        transform = KeyboardTransform(document)
++        transform.run()
++        
++        # Convert to HTML
++        writer = Writer()
++        html = writer.write(document, writer)
++        
++        # Extract just the body content
++        start = html.find('<body>')
++        end = html.find('</body>')
++        if start != -1 and end != -1:
++            body_content = html[start+6:end]
++            # Find the kbd element
++            kbd_start = body_content.find('<kbd')
++            if kbd_start != -1:
++                kbd_end = body_content.find('</kbd></p>', kbd_start)
++                if kbd_end != -1:
++                    kbd_content = body_content[kbd_start:kbd_end+10]
++                    print(f"  HTML output: {kbd_content}")
++                else:
++                    print(f"  HTML output: {body_content.strip()}")
++            else:
++                print(f"  HTML output: {body_content.strip()}")
++        else:
++            print(f"  HTML output: {html[:200]}...")
++
++if __name__ == "__main__":
++    test_kbd_output()
+diff --git a/debug_transform.py b/debug_transform.py
+new file mode 100644
+index 000000000..c8d7d79cc
+--- /dev/null
++++ b/debug_transform.py
+@@ -0,0 +1,134 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '.')
++
++import re
++from docutils import nodes
++
++def debug_transform():
++    pattern = re.compile(r'(-|\+|\^)')
++    
++    test_cases = [
++        '-',
++        '+',
++        'Shift-+',
++        'Control+X',
++    ]
++    
++    matcher = lambda node: node.get('classes', []) == ["kbd"]
++    
++    for text in test_cases:
++        print(f"\n=== Testing: {text!r} ===")
++        
++        # Create a mock node
++        mock_node = nodes.literal('', text, classes=["kbd"])
++        
++        # Simulate the transform logic
++        print(f"Node text: {mock_node[-1].astext()!r}")
++        
++        # If the text is a single separator character, treat it as a literal keystroke
++        if text in ['-', '+', '^']:
++            print(f"  SKIPPING: Single separator character")
++            continue
++        
++        # Split on separators, keeping the separators
++        parts = pattern.split(text)
++        print(f"  Parts after split: {parts}")
++        
++        # If we have no separators or only one part, don't transform
++        if len(parts) <= 1:
++            print(f"  SKIPPING: No separators or only one part")
++            continue
++        
++        # Clean up parts by removing empty strings that are not meaningful
++        # Remove trailing empty strings
++        while parts and parts[-1] == '':
++            parts.pop()
++        
++        # Remove leading empty strings
++        while parts and parts[0] == '':
++            parts.pop(0)
++        
++        print(f"  Parts after cleaning: {parts}")
++        
++        # If after cleaning we have no parts or only one part, don't transform
++        if len(parts) <= 1:
++            print(f"  SKIPPING: No meaningful parts after cleaning")
++            continue
++        
++        # Now identify keys and separators in cleaned parts
++        processed_parts = []
++        i = 0
++        while i < len(parts):
++            part = parts[i]
++            if part in ['-', '+', '^']:
++                # Check if this could be a separator
++                # Look for non-empty parts on both sides, skipping empty strings
++                left_is_key = False
++                right_is_key = False
++                
++                # Check left side
++                j = i - 1
++                while j >= 0:
++                    if parts[j] != '':
++                        left_is_key = True
++                        break
++                    j -= 1
++                
++                # Check right side
++                j = i + 1
++                while j < len(parts):
++                    if parts[j] != '':
++                        right_is_key = True
++                        break
++                    j += 1
++                
++                print(f"    Part {i}: {part!r} - left_is_key={left_is_key}, right_is_key={right_is_key}")
++                
++                if left_is_key and right_is_key:
++                    # This is a real separator
++                    processed_parts.append(('separator', part))
++                    print(f"      -> separator")
++                else:
++                    # This separator character should be treated as a literal key
++                    processed_parts.append(('key', part))
++                    print(f"      -> key (literal)")
++            elif part != '' and part is not None:
++                # This is a key
++                processed_parts.append(('key', part))
++                print(f"    Part {i}: {part!r} -> key")
++            else:
++                print(f"    Part {i}: {part!r} -> skipped (empty)")
++            # Skip empty parts
++            i += 1
++        
++        # Check if we have any real separators
++        has_real_separators = any(part[0] == 'separator' for part in processed_parts)
++        print(f"  Has real separators: {has_real_separators}")
++        
++        # Special case: if we have separator characters but no real separators,
++        # and the pattern looks like it should be treated as compound keys
++        if not has_real_separators:
++            separator_chars = [part[1] for part in processed_parts if part[1] in ['-', '+', '^']]
++            print(f"  Separator chars found: {separator_chars}")
++            if separator_chars:
++                # Convert all separator characters to keys
++                processed_parts = [('key' if part[1] in ['-', '+', '^'] else part[0], part[1]) 
++                                  for part in processed_parts]
++                print(f"  Converted all separators to keys: {processed_parts}")
++        
++        # Check again for real separators
++        has_real_separators = any(part[0] == 'separator' for part in processed_parts)
++        print(f"  Has real separators after conversion: {has_real_separators}")
++        
++        # If no real separators at all, don't transform
++        if not has_real_separators:
++            print(f"  SKIPPING: No real separators")
++            continue
++        
++        print(f"  RESULT: Would transform to {processed_parts}")
++
++if __name__ == "__main__":
++    debug_transform()
+diff --git a/setup.py b/setup.py
+index 8d40de1a8..03f325278 100644
+--- a/setup.py
++++ b/setup.py
+@@ -15,22 +15,22 @@ if sys.version_info < (3, 5):
+     sys.exit(1)
+ 
+ install_requires = [
+-    'sphinxcontrib-applehelp',
+-    'sphinxcontrib-devhelp',
++    'sphinxcontrib-applehelp<=1.0.7',
++    'sphinxcontrib-devhelp<=1.0.5',
+     'sphinxcontrib-jsmath',
+-    'sphinxcontrib-htmlhelp',
+-    'sphinxcontrib-serializinghtml',
+-    'sphinxcontrib-qthelp',
+-    'Jinja2>=2.3',
++    'sphinxcontrib-htmlhelp<=2.0.4',
++    'sphinxcontrib-serializinghtml<=1.1.9',
++    'sphinxcontrib-qthelp<=1.0.6',
++    'Jinja2<3.0',
+     'Pygments>=2.0',
+     'docutils>=0.12',
+     'snowballstemmer>=1.1',
+     'babel>=1.3',
+-    'alabaster>=0.7,<0.8',
++    'alabaster>=0.7,<0.7.12',
+     'imagesize',
+     'requests>=2.5.0',
+     'setuptools',
+-    'packaging',
++    'packaging', 'markupsafe<=2.0.1',
+ ]
+ 
+ extras_require = {
+diff --git a/simple_kbd_test.py b/simple_kbd_test.py
+new file mode 100644
+index 000000000..1a8e5e63d
+--- /dev/null
++++ b/simple_kbd_test.py
+@@ -0,0 +1,33 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '.')
++
++from docutils import nodes
++from sphinx.builders.html.transforms import KeyboardTransform
++import re
++
++def test_split_logic():
++    # Test the current pattern behavior
++    pattern = re.compile(r'(-|\+|\^|\s+)')
++    
++    test_cases = [
++        '-',      # Should be treated as literal
++        '+',      # Should be treated as literal
++        'Shift-+', # Should split to Shift, -, +
++        'Ctrl-X',  # Should split to Ctrl, -, X
++    ]
++    
++    print("Current pattern behavior:")
++    for case in test_cases:
++        parts = pattern.split(case)
++        print(f"  {case!r} -> {parts}")
++        
++    print("\nAnalyzing the issue:")
++    print("For ':kbd:`-`', the split produces ['', '-', ''] which creates empty kbd elements")
++    print("For ':kbd:`+`', the split produces ['', '+', ''] which creates empty kbd elements")
++    print("For ':kbd:`Shift-+`', the split produces ['Shift', '-', '', '+', ''] which creates empty kbd elements")
++
++if __name__ == "__main__":
++    test_split_logic()
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 000000000..f7f3ad2b4
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,51 @@
++#!/usr/bin/env python3
++
++import re
++
++def test_logic():
++    pattern = re.compile(r'(-|\+|\^)')
++    
++    test_cases = [
++        '-',
++        '+',
++        'Shift-+',
++        'Control+X',
++    ]
++    
++    for text in test_cases:
++        print(f"\nTesting: {text!r}")
++        
++        # If the text is a single separator character, treat it as a literal keystroke
++        if text in ['-', '+', '^']:
++            print(f"  Result: No transformation (single separator)")
++            continue
++        
++        # Split on separators, keeping the separators
++        parts = pattern.split(text)
++        print(f"  Parts: {parts}")
++        
++        # If we have no separators or only one part, don't transform
++        if len(parts) <= 1:
++            print(f"  Result: No transformation (no separators)")
++            continue
++        
++        # Clean up parts by removing empty strings that are not meaningful
++        # Remove trailing empty strings
++        while parts and parts[-1] == '':
++            parts.pop()
++        
++        # Remove leading empty strings
++        while parts and parts[0] == '':
++            parts.pop(0)
++        
++        print(f"  Cleaned parts: {parts}")
++        
++        # If after cleaning we have no parts or only one part, don't transform
++        if len(parts) <= 1:
++            print(f"  Result: No transformation (no meaningful parts)")
++            continue
++        
++        print(f"  Result: Would transform")
++
++if __name__ == "__main__":
++    test_logic()
+diff --git a/sphinx/builders/html/transforms.py b/sphinx/builders/html/transforms.py
+index c91da57e9..ff3d89631 100644
+--- a/sphinx/builders/html/transforms.py
++++ b/sphinx/builders/html/transforms.py
+@@ -37,26 +37,101 @@ class KeyboardTransform(SphinxPostTransform):
+     """
+     default_priority = 400
+     builders = ('html',)
+-    pattern = re.compile(r'(-|\+|\^|\s+)')
++    pattern = re.compile(r'(-|\+|\^)')
+ 
+     def run(self, **kwargs: Any) -> None:
+         matcher = NodeMatcher(nodes.literal, classes=["kbd"])
+         for node in self.document.traverse(matcher):  # type: nodes.literal
+-            parts = self.pattern.split(node[-1].astext())
+-            if len(parts) == 1:
++            text = node[-1].astext()
++            
++            # If the text is a single separator character, treat it as a literal keystroke
++            if text in ['-', '+', '^']:
+                 continue
+-
++            
++            # Split on separators, keeping the separators
++            parts = self.pattern.split(text)
++            
++            # If we have no separators or only one part, don't transform
++            if len(parts) <= 1:
++                continue
++            
++            # Clean up parts by removing empty strings that are not meaningful
++            # Remove trailing empty strings
++            while parts and parts[-1] == '':
++                parts.pop()
++            
++            # Remove leading empty strings
++            while parts and parts[0] == '':
++                parts.pop(0)
++            
++            # If after cleaning we have no parts or only one part, don't transform
++            if len(parts) <= 1:
++                continue
++            
++            # Now identify keys and separators in cleaned parts
++            processed_parts = []
++            i = 0
++            while i < len(parts):
++                part = parts[i]
++                if part in ['-', '+', '^']:
++                    # Check if this could be a separator
++                    # Look for non-empty parts on both sides, skipping empty strings
++                    left_is_key = False
++                    right_is_key = False
++                    
++                    # Check left side
++                    j = i - 1
++                    while j >= 0:
++                        if parts[j] != '':
++                            left_is_key = True
++                            break
++                        j -= 1
++                    
++                    # Check right side
++                    j = i + 1
++                    while j < len(parts):
++                        if parts[j] != '':
++                            right_is_key = True
++                            break
++                        j += 1
++                    
++                    if left_is_key and right_is_key:
++                        # This is a real separator
++                        processed_parts.append(('separator', part))
++                    else:
++                        # This separator character should be treated as a literal key
++                        processed_parts.append(('key', part))
++                elif part != '' and part is not None:
++                    # This is a key
++                    processed_parts.append(('key', part))
++                # Skip empty parts
++                i += 1
++            
++            # Check if we have any real separators
++            has_real_separators = any(part[0] == 'separator' for part in processed_parts)
++            
++            # Special case: if we have separator characters but no real separators,
++            # and the pattern looks like it should be treated as compound keys
++            if not has_real_separators:
++                separator_chars = [part[1] for part in processed_parts if part[1] in ['-', '+', '^']]
++                if separator_chars:
++                    # Convert all separator characters to keys
++                    processed_parts = [('key' if part[1] in ['-', '+', '^'] else part[0], part[1]) 
++                                      for part in processed_parts]
++            
++            # Check again for real separators
++            has_real_separators = any(part[0] == 'separator' for part in processed_parts)
++            
++            # If no real separators at all, don't transform
++            if not has_real_separators:
++                continue
++            
+             node.pop()
+-            while parts:
+-                key = parts.pop(0)
+-                node += nodes.literal('', key, classes=["kbd"])
+-
+-                try:
+-                    # key separator (ex. -, +, ^)
+-                    sep = parts.pop(0)
+-                    node += nodes.Text(sep)
+-                except IndexError:
+-                    pass
++            for part_type, part_value in processed_parts:
++                if part_type == 'separator':
++                    node += nodes.Text(part_value)
++                elif part_type == 'key' and part_value != '' and part_value is not None:
++                    node += nodes.literal('', part_value, classes=["kbd"])
+ 
+ 
+ def setup(app: Sphinx) -> Dict[str, Any]:
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 000000000..18ddacddc
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,138 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '.')
++
++import re
++
++def is_meaningful_key(part):
++    """Check if a part is a meaningful key (not empty and not just whitespace)"""
++    return part is not None and part.strip() != ''
++
++def test_new_logic():
++    pattern = re.compile(r'(-|\+|\^)')
++    
++    test_cases = [
++        ('-', 'Should be literal'),
++        ('+', 'Should be literal'),
++        ('^', 'Should be literal'),
++        ('Shift-+', 'Should split: Shift, -, +'),
++        ('Ctrl-X', 'Should split: Ctrl, -, X'),
++        ('M-x  M-s', 'Should split: M, -, x, space, M, -, s'),
++        ('a-b', 'Should split: a, -, b'),
++        ('--', 'Edge case: two separators'),
++        ('a--b', 'Edge case: double separator'),
++    ]
++    
++    print("Testing final corrected logic:")
++    for text, description in test_cases:
++        print(f"\nTesting: {text!r} ({description})")
++        
++        # If the text is a single separator character, treat it as a literal keystroke
++        if text in ['-', '+', '^']:
++            print(f"  Result: Treat as literal (no transformation)")
++            continue
++        
++        # Split on separators, keeping the separators
++        parts = pattern.split(text)
++        print(f"  Split parts: {parts}")
++        
++        # If we have no separators or only one part, don't transform
++        if len(parts) <= 1:
++            print(f"  Result: No transformation (no separators)")
++            continue
++        
++        # Clean up parts by removing empty strings that are not meaningful
++        # But be careful about separator characters that should be treated as keys
++        cleaned_parts = []
++        i = 0
++        while i < len(parts):
++            part = parts[i]
++            if part == '' and i > 0 and i < len(parts) - 1:
++                # This is an empty string between parts
++                # Check if it's between separator characters that should be keys
++                prev_part = parts[i-1] if i > 0 else None
++                next_part = parts[i+1] if i < len(parts) - 1 else None
++                
++                # If we have pattern like ['something', '-', '', '+', '']
++                # We want to keep the '+'
++                if (prev_part in ['-', '+', '^'] and 
++                    next_part in ['-', '+', '^'] and
++                    next_part != ''):
++                    # Skip this empty string but keep processing
++                    pass
++                elif next_part is not None and next_part != '':
++                    # Keep the empty string for now, it might be important
++                    cleaned_parts.append(part)
++                # Otherwise, skip the empty string
++            else:
++                cleaned_parts.append(part)
++            i += 1
++        
++        # Remove trailing empty strings
++        while cleaned_parts and cleaned_parts[-1] == '':
++            cleaned_parts.pop()
++        
++        # Remove leading empty strings
++        while cleaned_parts and cleaned_parts[0] == '':
++            cleaned_parts.pop(0)
++        
++        print(f"  Cleaned parts: {cleaned_parts}")
++        
++        # Now identify keys and separators in cleaned parts
++        processed_parts = []
++        i = 0
++        while i < len(cleaned_parts):
++            part = cleaned_parts[i]
++            if part in ['-', '+', '^']:
++                # Check if this could be a separator
++                left_is_key = i > 0 and is_meaningful_key(cleaned_parts[i-1])
++                right_is_key = i < len(cleaned_parts) - 1 and is_meaningful_key(cleaned_parts[i+1])
++                
++                if left_is_key and right_is_key:
++                    # This is a real separator
++                    processed_parts.append(('separator', part))
++                else:
++                    # This separator character should be treated as a literal key
++                    processed_parts.append(('key', part))
++            elif is_meaningful_key(part):
++                # This is a key
++                processed_parts.append(('key', part))
++            # Skip empty parts
++            i += 1
++        
++        # Check if we have any real separators
++        has_real_separators = any(part[0] == 'separator' for part in processed_parts)
++        
++        # Special case: if we have separator characters but no real separators,
++        # and the pattern looks like it should be treated as compound keys
++        if not has_real_separators:
++            separator_chars = [part[1] for part in processed_parts if part[1] in ['-', '+', '^']]
++            if separator_chars:
++                # Convert all separator characters to keys
++                processed_parts = [('key' if part[1] in ['-', '+', '^'] else part[0], part[1]) 
++                                  for part in processed_parts]
++        
++        # Check again for real separators
++        has_real_separators = any(part[0] == 'separator' for part in processed_parts)
++        
++        # If no real separators at all, don't transform
++        if not has_real_separators:
++            print(f"  Result: No transformation (no real separators)")
++            continue
++        
++        print(f"  Processed parts: {processed_parts}")
++        print(f"  Result: Transform")
++        
++        # Simulate the transformation
++        result_parts = []
++        for part_type, part_value in processed_parts:
++            if part_type == 'separator':
++                result_parts.append(f"TEXT({part_value})")
++            elif part_type == 'key' and is_meaningful_key(part_value):
++                result_parts.append(f"KBD({part_value})")
++        print(f"  Transformed: {result_parts}")
++
++if __name__ == "__main__":
++    test_new_logic()
+diff --git a/test_kbd.py b/test_kbd.py
+new file mode 100644
+index 000000000..7786fc9ad
+--- /dev/null
++++ b/test_kbd.py
+@@ -0,0 +1,68 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add the current directory to the path so we can import sphinx
++sys.path.insert(0, '.')
++
++from docutils.parsers.rst.states import Inliner
++from docutils.utils import new_document
++from docutils.frontend import OptionParser
++from docutils.parsers.rst import Parser
++from docutils.core import publish_from_doctree
++from sphinx.application import Sphinx
++from sphinx.builders.html.transforms import KeyboardTransform
++from docutils import nodes
++
++def test_kbd_transform():
++    # Create a simple document with kbd nodes
++    doc = nodes.document('', '')
++    
++    # Test case 1: :kbd:`-`
++    kbd1 = nodes.literal('', '-', classes=["kbd"])
++    doc.append(kbd1)
++    
++    # Test case 2: :kbd:`+`
++    kbd2 = nodes.literal('', '+', classes=["kbd"])
++    doc.append(kbd2)
++    
++    # Test case 3: :kbd:`Shift-+`
++    kbd3 = nodes.literal('', 'Shift-+', classes=["kbd"])
++    doc.append(kbd3)
++    
++    # Test case 4: Normal compound key :kbd:`Ctrl-X`
++    kbd4 = nodes.literal('', 'Ctrl-X', classes=["kbd"])
++    doc.append(kbd4)
++    
++    print("Before transformation:")
++    print("1. :kbd:`-` ->", kbd1.astext())
++    print("2. :kbd:`+` ->", kbd2.astext())
++    print("3. :kbd:`Shift-+` ->", kbd3.astext())
++    print("4. :kbd:`Ctrl-X` ->", kbd4.astext())
++    
++    # Apply the transform
++    transform = KeyboardTransform(doc)
++    transform.run()
++    
++    print("\nAfter transformation:")
++    print("1. :kbd:`-` ->", kbd1.astext())
++    print("2. :kbd:`+` ->", kbd2.astext())
++    print("3. :kbd:`Shift-+` ->", kbd3.astext())
++    print("4. :kbd:`Ctrl-X` ->", kbd4.astext())
++    
++    # Print the actual HTML output for verification
++    print("\nHTML representation:")
++    from sphinx.writers.html import HTMLTranslator
++    from docutils.core import publish_from_doctree
++    
++    # Create a minimal Sphinx app for testing
++    try:
++        settings = OptionParser(components=(Parser,)).get_default_values()
++        html = publish_from_doctree(doc, writer_name='html')
++        print(html)
++    except Exception as e:
++        print(f"Error generating HTML: {e}")
++
++if __name__ == "__main__":
++    test_kbd_transform()
+diff --git a/test_kbd_bug.py b/test_kbd_bug.py
+new file mode 100644
+index 000000000..b1cb9dfa9
+--- /dev/null
++++ b/test_kbd_bug.py
+@@ -0,0 +1,37 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add the current directory to the path
++sys.path.insert(0, '.')
++
++import pytest
++from sphinx.testing.util import assert_node
++from sphinx.testing.fixtures import app, parse
++
++def test_kbd_bug_cases():
++    # Import necessary modules
++    from sphinx.application import Sphinx
++    from sphinx.builders.html.transforms import KeyboardTransform
++    from docutils import nodes
++    
++    # Create a simple test function
++    def verify_kbd_transform(rst_text, expected_html_pattern):
++        # This is a simplified version of what the test framework does
++        print(f"Testing: {rst_text}")
++        # We'll just check our logic directly
++        
++    # Test cases from the bug report
++    test_cases = [
++        (':kbd:`-`', 'single kbd element'),  # Should be <kbd>-</kbd>
++        (':kbd:`+`', 'single kbd element'),  # Should be <kbd>+</kbd>
++        (':kbd:`Shift-+`', 'compound with + as key'),  # Should be <kbd>Shift</kbd>-<kbd>+</kbd>
++    ]
++    
++    print("Test cases for kbd bug:")
++    for rst, description in test_cases:
++        print(f"  {rst} -> {description}")
++
++if __name__ == "__main__":
++    test_kbd_bug_cases()
+diff --git a/test_kbd_simple.py b/test_kbd_simple.py
+new file mode 100644
+index 000000000..ea50ad487
+--- /dev/null
++++ b/test_kbd_simple.py
+@@ -0,0 +1,61 @@
++#!/usr/bin/env python3
++
++# Create a simple test for the kbd transform
++import sys
++import os
++
++# Add the current directory to the path
++sys.path.insert(0, '.')
++
++from docutils import nodes
++from sphinx.builders.html.transforms import KeyboardTransform
++
++def test_kbd_transform():
++    # Create a mock document
++    class MockDocument:
++        def __init__(self):
++            self.nodes = []
++            
++        def traverse(self, matcher):
++            return self.nodes
++            
++        def append(self, node):
++            self.nodes.append(node)
++    
++    # Create test nodes
++    doc = MockDocument()
++    
++    # Test case 1: :kbd:`-` (single separator character)
++    kbd1 = nodes.literal('', '-', classes=["kbd"])
++    doc.append(kbd1)
++    
++    # Test case 2: :kbd:`+` (single separator character)
++    kbd2 = nodes.literal('', '+', classes=["kbd"])
++    doc.append(kbd2)
++    
++    # Test case 3: :kbd:`Shift-+` (compound with separator character as keystroke)
++    kbd3 = nodes.literal('', 'Shift-+', classes=["kbd"])
++    doc.append(kbd3)
++    
++    # Test case 4: :kbd:`Ctrl-X` (normal compound)
++    kbd4 = nodes.literal('', 'Ctrl-X', classes=["kbd"])
++    doc.append(kbd4)
++    
++    print("Before transformation:")
++    print("1. :kbd:`-` ->", repr(kbd1.astext()))
++    print("2. :kbd:`+` ->", repr(kbd2.astext()))
++    print("3. :kbd:`Shift-+` ->", repr(kbd3.astext()))
++    print("4. :kbd:`Ctrl-X` ->", repr(kbd4.astext()))
++    
++    # Apply transform
++    transform = KeyboardTransform(doc)
++    transform.run()
++    
++    print("\nAfter transformation:")
++    print("1. :kbd:`-` ->", repr(kbd1.astext()))
++    print("2. :kbd:`+` ->", repr(kbd2.astext()))
++    print("3. :kbd:`Shift-+` ->", repr(kbd3.astext()))
++    print("4. :kbd:`Ctrl-X` ->", repr(kbd4.astext()))
++
++if __name__ == "__main__":
++    test_kbd_transform()
+diff --git a/test_pr_fix.py b/test_pr_fix.py
+new file mode 100644
+index 000000000..dedde6374
+--- /dev/null
++++ b/test_pr_fix.py
+@@ -0,0 +1,75 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '.')
++
++from docutils.core import publish_string
++from docutils.parsers.rst import Parser
++from docutils.utils import new_document
++from docutils.frontend import OptionParser
++from sphinx.builders.html.transforms import KeyboardTransform
++import tempfile
++import subprocess
++
++def test_pr_cases():
++    # Test the specific cases from the PR
++    test_cases = [
++        (':kbd:`-`', 'Should produce single kbd element for -'),
++        (':kbd:`+`', 'Should produce single kbd element for +'),
++        (':kbd:`Shift-+`', 'Should produce Shift as key, - as separator, + as key'),
++    ]
++    
++    # Create a minimal Sphinx project to test
++    with tempfile.TemporaryDirectory() as tmpdir:
++        # Create conf.py
++        with open(os.path.join(tmpdir, 'conf.py'), 'w') as f:
++            f.write('''
++project = 'test'
++extensions = []
++html_theme = 'basic'
++''')
++        
++        for rst, description in test_cases:
++            print(f"\nTesting: {rst}")
++            print(f"Description: {description}")
++            
++            # Create a simple RST file
++            rst_content = f"""\
++Test
++====
++
++{rst}
++"""
++            rst_file = os.path.join(tmpdir, 'test.rst')
++            with open(rst_file, 'w') as f:
++                f.write(rst_content)
++            
++            # Try to build with Sphinx to see the HTML output
++            try:
++                result = subprocess.run([
++                    sys.executable, '-m', 'sphinx', 
++                    '-b', 'html',
++                    '-C',  # use no config
++                    '-D', 'extensions=',
++                    '-D', 'html_theme=basic',
++                    tmpdir, 
++                    os.path.join(tmpdir, '_build')
++                ], capture_output=True, text=True, cwd='.')
++                
++                if result.returncode == 0:
++                    # Read the generated HTML
++                    html_file = os.path.join(tmpdir, '_build', 'test.html')
++                    if os.path.exists(html_file):
++                        with open(html_file, 'r') as f:
++                            html_content = f.read()
++                        print(f"  HTML output: {html_content[:200]}...")
++                    else:
++                        print("  No HTML file generated")
++                else:
++                    print(f"  Sphinx build failed: {result.stderr[:100]}...")
++            except Exception as e:
++                print(f"  Error running Sphinx: {e}")
++
++if __name__ == "__main__":
++    test_pr_cases()
+diff --git a/tests/test_markup.py b/tests/test_markup.py
+index a2bcb2dc1..8e7f2b0ec 100644
+--- a/tests/test_markup.py
++++ b/tests/test_markup.py
+@@ -251,6 +251,31 @@ def get_verifier(verify, verify_re):
+          '</kbd></p>'),
+         '\\sphinxkeyboard{\\sphinxupquote{Control+X}}',
+     ),
++    (
++        # kbd role - single separator characters (bug fix)
++        'verify',
++        ':kbd:`-`',
++        '<p><kbd class="kbd docutils literal notranslate">-</kbd></p>',
++        '\\sphinxkeyboard{\\sphinxupquote{-}}',
++    ),
++    (
++        # kbd role - single separator characters (bug fix)
++        'verify',
++        ':kbd:`+`',
++        '<p><kbd class="kbd docutils literal notranslate">+</kbd></p>',
++        '\\sphinxkeyboard{\\sphinxupquote{+}}',
++    ),
++    (
++        # kbd role - separator character as key (bug fix)
++        'verify',
++        ':kbd:`Shift-+`',
++        ('<p><kbd class="kbd docutils literal notranslate">'
++         '<kbd class="kbd docutils literal notranslate">Shift</kbd>'
++         '-'
++         '<kbd class="kbd docutils literal notranslate">+</kbd>'
++         '</kbd></p>'),
++        '\\sphinxkeyboard{\\sphinxupquote{Shift-+}}',
++    ),
+     (
+         # kbd role
+         'verify',
+diff --git a/tox.ini b/tox.ini
+index 21a0faec3..be1a9127e 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -28,7 +28,7 @@ setenv =
+     PYTHONWARNINGS = all,ignore::ImportWarning:importlib._bootstrap_external,ignore::DeprecationWarning:site,ignore::DeprecationWarning:distutils,ignore::DeprecationWarning:pip._vendor.packaging.version
+     PYTEST_ADDOPTS = {env:PYTEST_ADDOPTS:} --color yes
+ commands=
+-    python -X dev -m pytest --durations 25 {posargs}
++    python -X dev -m pytest -rA --durations 25 {posargs}
+ 
+ [testenv:flake8]
+ basepython = python3
+diff --git a/verify_current_behavior.py b/verify_current_behavior.py
+new file mode 100644
+index 000000000..bbeec0d21
+--- /dev/null
++++ b/verify_current_behavior.py
+@@ -0,0 +1,42 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '.')
++
++from docutils.core import publish_string
++from docutils.parsers.rst import Parser
++from docutils.utils import new_document
++from docutils.frontend import OptionParser
++from sphinx.builders.html.transforms import KeyboardTransform
++from docutils import nodes
++
++def test_current_behavior():
++    # Test the problematic cases
++    test_cases = [
++        ':kbd:`-`',
++        ':kbd:`+`',
++        ':kbd:`Shift-+`',
++        ':kbd:`Ctrl-X`',  # This should work correctly
++    ]
++    
++    for case in test_cases:
++        print(f"\nTesting: {case}")
++        
++        # Parse the RST
++        rst = f"{case}\n"
++        settings = OptionParser(components=(Parser,)).get_default_values()
++        document = new_document('<test>', settings=settings)
++        parser = Parser()
++        parser.parse(rst, document)
++        
++        # Apply the keyboard transform
++        transform = KeyboardTransform(document)
++        transform.run()
++        
++        # Print the resulting HTML
++        html = publish_string(document, writer_name='html')
++        print(f"HTML output: {html.decode('utf-8')}")
++
++if __name__ == "__main__":
++    test_current_behavior()
+diff --git a/verify_fix.py b/verify_fix.py
+new file mode 100644
+index 000000000..a228649ee
+--- /dev/null
++++ b/verify_fix.py
+@@ -0,0 +1,91 @@
++#!/usr/bin/env python3
++
++# Test to verify our kbd fix is working
++import sys
++import os
++sys.path.insert(0, '.')
++
++# Create a simple test
++from docutils.core import publish_string
++from docutils.parsers.rst import Parser
++from docutils.utils import new_document
++from docutils.frontend import OptionParser
++from docutils.writers.html5_polyglot import Writer
++import tempfile
++import subprocess
++
++def test_kbd_fix():
++    """Test that our kbd fix works correctly"""
++    
++    # Test cases from the PR
++    test_cases = [
++        (':kbd:`-`', 'Should produce single <kbd>-</kbd>'),
++        (':kbd:`+`', 'Should produce single <kbd>+</kbd>'),
++        (':kbd:`Shift-+`', 'Should produce <kbd>Shift</kbd>-<kbd>+</kbd>'),
++    ]
++    
++    print("Testing kbd role fix...")
++    
++    # Create a minimal test with Sphinx
++    with tempfile.TemporaryDirectory() as tmpdir:
++        # Create a simple RST file
++        rst_content = """\
++Test
++====
++
++"""
++        for case, description in test_cases:
++            rst_content += f"{case}\n\n"
++        
++        rst_file = os.path.join(tmpdir, 'test.rst')
++        with open(rst_file, 'w') as f:
++            f.write(rst_content)
++            
++        # Create a minimal conf.py
++        conf_content = """
++extensions = []
++html_theme = 'basic'
++"""
++        conf_file = os.path.join(tmpdir, 'conf.py')
++        with open(conf_file, 'w') as f:
++            f.write(conf_content)
++            
++        # Try to build with Sphinx
++        try:
++            result = subprocess.run([
++                sys.executable, '-m', 'sphinx',
++                '-b', 'html',
++                '-C',  # use no config
++                '-D', 'extensions=',
++                '-D', 'html_theme=basic',
++                tmpdir,
++                os.path.join(tmpdir, '_build')
++            ], capture_output=True, text=True, cwd='.')
++            
++            if result.returncode == 0:
++                # Read the generated HTML
++                html_file = os.path.join(tmpdir, '_build', 'test.html')
++                if os.path.exists(html_file):
++                    with open(html_file, 'r') as f:
++                        html_content = f.read()
++                    
++                    print("HTML output generated successfully!")
++                    print("Checking for kbd elements...")
++                    
++                    # Look for kbd elements
++                    import re
++                    kbd_matches = re.findall(r'<kbd[^>]*>.*?</kbd>', html_content, re.DOTALL)
++                    for match in kbd_matches:
++                        print(f"  Found: {match}")
++                else:
++                    print("No HTML file generated")
++            else:
++                print(f"Sphinx build failed:")
++                print(f"STDOUT: {result.stdout[:200]}...")
++                print(f"STDERR: {result.stderr[:200]}...")
++                
++        except Exception as e:
++            print(f"Error running test: {e}")
++
++if __name__ == "__main__":
++    test_kbd_fix()
